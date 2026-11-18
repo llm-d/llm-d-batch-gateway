@@ -90,6 +90,13 @@ func (m mediaRules) check(line []byte, endpoint string) error {
 }
 
 func (m mediaRules) checkAudio(body map[string]json.RawMessage) error {
+	if raw, ok := body["file"]; !ok || string(raw) == "null" {
+		var gcsURI string
+		if err := json.Unmarshal(body["gcs_uri"], &gcsURI); err == nil && gcsURI != "" {
+			return checkResponseFormat(body["response_format"], "json", "verbose_json")
+		}
+		return errors.New("audio requests require body.gcs_uri or body.file")
+	}
 	var ref string
 	if err := json.Unmarshal(body["file"], &ref); err != nil {
 		return errors.New("file must be an s3:// reference or a data: URL")
