@@ -162,15 +162,16 @@ func (m mediaRules) checkRef(ref, dataPrefix string) error {
 	if !ok || bucket == "" || key == "" {
 		return fmt.Errorf("%q is not an s3://bucket/key reference", ref)
 	}
-	if bucket != m.bucket {
-		return nil
-	}
 	// A "." or ".." segment could step out of the prefix if any hop between
-	// here and the store normalizes the path.
-	for _, seg := range strings.Split(key, "/") {
+	// here and the store normalizes the path, and some stores treat "\" as "/".
+	// Checked for every bucket, as the transform does.
+	for _, seg := range strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if seg == "." || seg == ".." {
 			return fmt.Errorf("%q has a relative path segment", ref)
 		}
+	}
+	if bucket != m.bucket {
+		return nil
 	}
 	if !strings.HasPrefix(key, m.tenantPrefix) {
 		return fmt.Errorf("%q is outside this tenant's files", ref)
