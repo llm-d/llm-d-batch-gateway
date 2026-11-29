@@ -91,6 +91,11 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "malformed data URL", endpoint: transcribe, body: `"file":"data:garbage"`, wantErr: "malformed data URL"},
 		{name: "data URL not base64", endpoint: transcribe, body: `"file":"data:audio/wav,QUJD"`, wantErr: "must be base64-encoded"},
 		{name: "data URL with invalid base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,!!!"`, wantErr: "invalid base64"},
+		{name: "data URL with padding mid-data", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD=QUJD"`, wantErr: "invalid base64"},
+		// base64.NewDecoder alone accepts padding that ends a 1024-byte chunk.
+		{name: "data URL with padding at a decoder chunk boundary", endpoint: transcribe, body: `"file":"data:audio/wav;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"`, wantErr: "invalid base64"},
+		{name: "image data URL with padding at a decoder chunk boundary", endpoint: edit, body: `"images":[{"image_url":"data:image/png;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"}]`, wantErr: "invalid base64"},
+		{name: "data URL long enough to span decoder chunks", endpoint: transcribe, body: `"file":"data:audio/wav;base64,` + strings.Repeat("QUJD", 600) + `QQ=="`},
 		{name: "data URL with invalid media type", endpoint: transcribe, body: `"file":"data:a b;base64,QUJD"`, wantErr: "invalid media type"},
 
 		// Image edits.

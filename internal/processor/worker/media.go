@@ -195,6 +195,11 @@ func checkDataURL(ref string) error {
 			return fmt.Errorf("data URL has an invalid media type: %w", err)
 		}
 	}
+	// base64.NewDecoder decodes in chunks and accepts padding that ends a chunk
+	// mid-data, which the transform rejects: "=" may only end the data.
+	if i := strings.IndexByte(data, '='); i >= 0 && strings.TrimRight(data[i:], "=\r\n") != "" {
+		return errors.New("data URL has invalid base64: padding before the end")
+	}
 	// Decode in chunks: this checks the encoding without holding the file.
 	if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
 		return fmt.Errorf("data URL has invalid base64: %w", err)
