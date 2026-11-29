@@ -1230,8 +1230,9 @@ func v4GCSURI(expiresAt time.Time, signature string) string {
 }
 
 func v4GCSURIWithAlgorithm(expiresAt time.Time, algorithm, signature string) string {
-	date := expiresAt.UTC().Add(-time.Hour).Format("20060102T150405Z")
-	seconds := int(time.Until(expiresAt).Seconds())
+	activeAt := time.Now().UTC().Add(-time.Minute)
+	date := activeAt.Format("20060102T150405Z")
+	seconds := int(expiresAt.Sub(activeAt).Seconds())
 	return "https://storage.googleapis.com/bucket/audio.wav" +
 		"?X-Goog-Algorithm=" + algorithm +
 		"&X-Goog-Credential=test%2Ftest" +
@@ -1239,6 +1240,18 @@ func v4GCSURIWithAlgorithm(expiresAt time.Time, algorithm, signature string) str
 		"&X-Goog-Expires=" + strconv.Itoa(seconds) +
 		"&X-Goog-SignedHeaders=host" +
 		"&X-Goog-Signature=" + signature
+}
+
+func v4GCSURIWithDate(expiresAt, activeAt time.Time, signature string) string {
+	uri := v4GCSURI(expiresAt, signature)
+	parsed, err := url.ParseRequestURI(uri)
+	if err != nil {
+		panic(err)
+	}
+	query := parsed.Query()
+	query.Set("X-Goog-Date", activeAt.UTC().Format("20060102T150405Z"))
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func v4SignatureQuery(expiresAt time.Time) string {
@@ -1336,6 +1349,9 @@ func TestValidateGCSURI(t *testing.T) {
 		{name: "lifetime over seven days", uri: v4GCSURIWithExpires(deadline.Add(time.Hour), "604801"), wantErr: "invalid expiry"},
 		{name: "lifetime that would overflow a duration", uri: v4GCSURIWithExpires(deadline.Add(time.Hour), "9223372036854775807"), wantErr: "invalid expiry"},
 		{name: "lifetime beyond int range", uri: v4GCSURIWithExpires(deadline.Add(time.Hour), "99999999999999999999"), wantErr: "invalid expiry"},
+		{name: "active within the 15-minute window", uri: v4GCSURIWithDate(deadline.Add(time.Hour), time.Now().UTC().Add(14*time.Minute), strings.Repeat("a", 512))},
+		{name: "active after the 15-minute window", uri: v4GCSURIWithDate(deadline.Add(time.Hour), time.Now().UTC().Add(16*time.Minute), strings.Repeat("a", 512)), wantErr: "not active"},
+		{name: "malformed query pair", uri: v4GCSURI(deadline.Add(time.Hour), strings.Repeat("a", 512)) + "&x=%ZZ", wantErr: "query"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1351,6 +1367,28 @@ func TestValidateGCSURI(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), tt.uri) || strings.Contains(err.Error(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
 				t.Fatal("validateGCSURI() leaked the signed URL or signature")
+			}
+		})
+	}
+}
+
+func TestValidateGCSURI_RejectsDuplicateRequiredFields(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	hosts := []string{"storage.googleapis.com"}
+	signature := strings.Repeat("a", 512)
+
+	for _, field := range []string{
+		"X-Goog-Algorithm",
+		"X-Goog-Credential",
+		"X-Goog-Date",
+		"X-Goog-Expires",
+		"X-Goog-SignedHeaders",
+		"X-Goog-Signature",
+	} {
+		t.Run(field, func(t *testing.T) {
+			uri := v4GCSURI(deadline.Add(time.Hour), signature) + "&" + field + "=duplicate"
+			if err := validateGCSURI(uri, hosts, deadline); err == nil {
+				t.Fatal("validateGCSURI() error = nil, want duplicate field rejection")
 			}
 		})
 	}
@@ -1437,6 +1475,20 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 		)
 		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 			t.Fatalf("validateLineForDispatch() error = %v, want mutually exclusive error", err)
+		}
+	})
+
+	t.Run("gcs_uri and non-string file_base64 rejected", func(t *testing.T) {
+		p := newProcessor(config.DispatchModeAsync)
+		for _, value := range []string{"123", "null"} {
+			_, err := p.validateLineForDispatch(
+				line("/v1/audio/transcriptions", `{"model":"whisper","gcs_uri":"`+validURI+`","file_base64":`+value+`,"language":"en"}`),
+				"/v1/audio/transcriptions",
+				deadline,
+			)
+			if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+				t.Fatalf("validateLineForDispatch() with file_base64 %s error = %v, want mutually exclusive error", value, err)
+			}
 		}
 	})
 

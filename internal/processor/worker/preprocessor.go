@@ -392,7 +392,7 @@ func (p *Processor) validateLineForDispatch(line []byte, batchEndpoint string, d
 	}
 	gcsURI, hasGCSURI := body["gcs_uri"]
 	_, hasFileKey := body["file"]
-	fileBase64, _ := body["file_base64"].(string)
+	_, hasFileBase64 := body["file_base64"]
 
 	if isAudioEndpoint(batchEndpoint) {
 		if format, ok := body["response_format"].(string); ok && isPlainTextAudioFormat(format) {
@@ -401,7 +401,7 @@ func (p *Processor) validateLineForDispatch(line []byte, batchEndpoint string, d
 	}
 
 	if hasGCSURI {
-		if hasFileKey || fileBase64 != "" {
+		if hasFileKey || hasFileBase64 {
 			return requestMeta{}, fmt.Errorf("body.gcs_uri is mutually exclusive with body.file and body.file_base64")
 		}
 		if !isAudioEndpoint(batchEndpoint) {
@@ -468,15 +468,18 @@ func validateGCSURI(signedURL string, hosts []string, deadline time.Time) error 
 	}
 
 	// Only V4 signed URLs are accepted. The legacy "Signature" form is rejected.
-	query := parsed.Query()
-	signature := query.Get("X-Goog-Signature")
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return fmt.Errorf("gcs_uri has an invalid query string")
+	}
+	signature := singleQueryValue(query, "X-Goog-Signature")
 	if signature == "" {
 		return fmt.Errorf("gcs_uri is missing a signature")
 	}
-	if query.Get("X-Goog-Date") == "" || query.Get("X-Goog-Expires") == "" {
+	if singleQueryValue(query, "X-Goog-Date") == "" || singleQueryValue(query, "X-Goog-Expires") == "" {
 		return fmt.Errorf("gcs_uri is missing required V4 expiry fields")
 	}
-	switch query.Get("X-Goog-Algorithm") {
+	switch singleQueryValue(query, "X-Goog-Algorithm") {
 	case "GOOG4-RSA-SHA256":
 		if !isHexSignature(signature) || len(signature)%2 != 0 {
 			return fmt.Errorf("gcs_uri has an invalid signature")
@@ -489,13 +492,16 @@ func validateGCSURI(signedURL string, hosts []string, deadline time.Time) error 
 	default:
 		return fmt.Errorf("gcs_uri has an invalid signature")
 	}
-	if query.Get("X-Goog-Credential") == "" || query.Get("X-Goog-SignedHeaders") == "" {
+	if singleQueryValue(query, "X-Goog-Credential") == "" || singleQueryValue(query, "X-Goog-SignedHeaders") == "" {
 		return fmt.Errorf("gcs_uri has an invalid signature")
 	}
 
-	expiry, err := signedGCSURLExpiry(query)
+	activeAt, expiry, err := signedGCSURLTimes(query)
 	if err != nil {
 		return fmt.Errorf("gcs_uri has an invalid expiry")
+	}
+	if activeAt.After(time.Now().UTC().Add(gcsV4ActivationSkew)) {
+		return fmt.Errorf("gcs_uri is not active yet")
 	}
 	if !expiry.After(deadline) {
 		return fmt.Errorf("gcs_uri expires at or before the request deadline")
@@ -542,24 +548,38 @@ func isHexSignature(signature string) bool {
 	return true
 }
 
+// singleQueryValue returns the only value for name, or an empty string when it
+// is missing or duplicated. Async rejects duplicated V4 fields.
+func singleQueryValue(query url.Values, name string) string {
+	values := query[name]
+	if len(values) != 1 {
+		return ""
+	}
+	return values[0]
+}
+
+// GCS accepts a signed URL 15 minutes before its active datetime.
+const gcsV4ActivationSkew = 15 * time.Minute
+
 // maxGCSV4ExpiresSeconds is the longest X-Goog-Expires value GCS accepts for a
 // V4 signed URL (seven days).
 const maxGCSV4ExpiresSeconds = 604800
 
-// signedGCSURLExpiry returns the expiry time of a V4 signed URL: X-Goog-Date
-// plus X-Goog-Expires seconds. The caller checks both fields are present.
-func signedGCSURLExpiry(query url.Values) (time.Time, error) {
-	start, err := time.Parse("20060102T150405Z", query.Get("X-Goog-Date"))
+// signedGCSURLTimes returns the active and expiry times of a V4 signed URL:
+// X-Goog-Date and X-Goog-Date plus X-Goog-Expires seconds. The caller checks
+// both fields are present.
+func signedGCSURLTimes(query url.Values) (time.Time, time.Time, error) {
+	start, err := time.Parse("20060102T150405Z", singleQueryValue(query, "X-Goog-Date"))
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, time.Time{}, err
 	}
 	// The upper bound is checked before the multiplication below, so a huge
 	// value cannot overflow time.Duration.
-	seconds, err := strconv.Atoi(query.Get("X-Goog-Expires"))
+	seconds, err := strconv.Atoi(singleQueryValue(query, "X-Goog-Expires"))
 	if err != nil || seconds <= 0 || seconds > maxGCSV4ExpiresSeconds {
-		return time.Time{}, fmt.Errorf("invalid expiry duration")
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid expiry duration")
 	}
-	return start.Add(time.Duration(seconds) * time.Second), nil
+	return start, start.Add(time.Duration(seconds) * time.Second), nil
 }
 
 func writeModelMappings(jobRootDir string, modelToSafe map[string]string, lineCount, rejectedCount int64) error {
