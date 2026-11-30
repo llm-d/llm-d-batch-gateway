@@ -50,6 +50,12 @@ if [[ "${1:-}" == "--case" ]]; then
                 done
                 printf '{"items":[{"metadata":{"name":"%s-pod"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}\n' "${release}"
                 ;;
+            'get pod dispatcher-media-pod '*'.imageID}')
+                printf '%s\n' "${MEDIA_RUNTIME_IMAGE_ID:-${DISPATCHER_MEDIA_IMAGE}}"
+                ;;
+            'get pod dispatcher-media-pod '*'.image}')
+                printf '%s\n' "${DISPATCHER_MEDIA_IMAGE}"
+                ;;
             'get pod '*'.imageID}')
                 printf '%s\n' "${RUNTIME_IMAGE_ID:-${DISPATCHER_IMAGE}}"
                 ;;
@@ -124,7 +130,7 @@ if [[ "${1:-}" == "--case" ]]; then
     for fn in build_images pull_images ensure_cluster install_exchange install_postgresql \
         create_secret create_tls_secret install_seaweedfs create_pvc load_images \
         install_jaeger install_prometheus install_grafana install_vllm_sim \
-        install_gie_crds install_gie_epp create_inference_objectives \
+        install_gie_crds install_gie_epp create_inference_objectives install_media_echo \
         verify_deployment create_nodeport_services print_usage; do
         eval "${fn}() { record '${fn}' \"\$@\"; }"
     done
@@ -226,6 +232,26 @@ for existing in false true; do
 done
 
 DIGEST=sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c
+MEDIA_DIGEST=sha256:73310e1013798b4984add00b46f4f47a452d6efcf50dadaeb5aa9b8129c112d8
+run_case 'media release runs the pinned media image, others keep DISPATCHER_IMAGE' ok \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
+    MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}"
+assert_log 'install_media_echo'
+assert_log "/test/e2e/dispatcher/helm-values-media.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=5cd151b@${MEDIA_DIGEST}"
+assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+assert_log '/test/e2e/dispatcher/helm-values-scrape.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+assert_log '/test/e2e/dispatcher/helm-values-prometheus.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+assert_log 'kubectl get pod dispatcher-media-pod --namespace default -o jsonpath={.status.containerStatuses[?(@.name=="llm-d-async")].imageID}'
+assert_log '/test/e2e/dispatcher/processor-media-values.yaml'
+
+run_case 'media runtime digest mismatch rejected' runtime-digest-error \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
+    MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}"
+
+run_case 'media image without a tag rejected' 'DISPATCHER_MEDIA_IMAGE must include a tag' \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
+    DISPATCHER_MEDIA_IMAGE="ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}"
+
 run_case 'digest parsing preserves gateway image tag' ok \
     ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \

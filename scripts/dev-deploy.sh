@@ -71,9 +71,14 @@ ENABLE_GIE="${ENABLE_GIE:-false}"
 ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
 # Set ENABLE_DISPATCHER_MEDIA=true (with ENABLE_DISPATCHER=true) to also deploy the
 # multipart media fixtures: the media-echo test backend and the dispatcher-media release.
-# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548,
-# so set DISPATCHER_SOURCE or DISPATCHER_IMAGE; the pinned release image lacks it.
+# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548:
+# the dispatcher-media release runs DISPATCHER_MEDIA_IMAGE (a pinned build that has
+# it), or the DISPATCHER_SOURCE build.
 ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
+# No llm-d-async release includes #548 yet: this is the main-branch build of its
+# merge commit. Replace it with the first release that includes it. The other
+# dispatcher releases keep DISPATCHER_IMAGE, which the hard-kill test pins.
+DISPATCHER_MEDIA_IMAGE="${DISPATCHER_MEDIA_IMAGE:-ghcr.io/llm-d/llm-d-async:5cd151b@sha256:73310e1013798b4984add00b46f4f47a452d6efcf50dadaeb5aa9b8129c112d8}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
@@ -144,8 +149,10 @@ check_prerequisites() {
         if [ "${ENABLE_DISPATCHER}" != "true" ]; then
             die "ENABLE_DISPATCHER_MEDIA=true requires ENABLE_DISPATCHER=true: the media endpoints only work through async dispatch."
         fi
-        if [ -z "${DISPATCHER_SOURCE:-}" ] && [ -z "${DISPATCHER_IMAGE:-}" ]; then
-            die "ENABLE_DISPATCHER_MEDIA=true needs an llm-d-async with the s3_multipart transform (llm-d/llm-d-async#548): set DISPATCHER_SOURCE or DISPATCHER_IMAGE."
+        # The chart renders repository:tag, so the image needs a tag (a digest may follow).
+        local media_ref="${DISPATCHER_MEDIA_IMAGE%%@*}"
+        if [ -z "${DISPATCHER_SOURCE:-}" ] && [[ "${media_ref##*/}" != *:* ]]; then
+            die "DISPATCHER_MEDIA_IMAGE must include a tag so the llm-d-async chart can render it: ${DISPATCHER_MEDIA_IMAGE}"
         fi
         # test/e2e/dispatcher/helm-values-media.yaml reads the gateway's files store.
         local media_setting
