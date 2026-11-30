@@ -127,8 +127,11 @@ func TestMergeHeaders(t *testing.T) {
 			logger:   logr.Discard(),
 		}
 		h := s.mergeHeaders(nil, "m1")
-		if h[fairnessIDHeader] != "tenant-x" {
-			t.Fatalf("fairness header = %q, want %q", h[fairnessIDHeader], "tenant-x")
+		if got := h["x-llm-d-inference-fairness-id"]; got != "tenant-x" {
+			t.Fatalf("fairness header = %q, want %q", got, "tenant-x")
+		}
+		if _, ok := h["x-gateway-inference-fairness-id"]; ok {
+			t.Fatal("deprecated fairness header alias should not be sent")
 		}
 	})
 

@@ -298,7 +298,7 @@ type ProcessorConfig struct {
 	ProgressUpdateInterval time.Duration `yaml:"progress_update_interval"`
 
 	// SendFairnessHeader controls whether the processor sends
-	// x-gateway-inference-fairness-id on inference requests.
+	// x-llm-d-inference-fairness-id on inference requests.
 	// false (default) omits the fairness header.
 	SendFairnessHeader bool `yaml:"send_fairness_header"`
 
