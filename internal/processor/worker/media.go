@@ -34,7 +34,7 @@ import (
 const s3Scheme = "s3://"
 
 // mediaRules checks request bodies for the multipart media endpoints, which
-// llm-d-async's s3_multipart transform rewrites. The transform enforces the same
+// llm-d-async's transforms rewrite. The transforms enforce the same
 // shapes, but checking here fails the batch before any request is dispatched.
 //
 // The transform resolves s3:// references with the processor's storage
@@ -90,11 +90,10 @@ func (m mediaRules) check(line []byte, endpoint string) error {
 }
 
 func (m mediaRules) checkAudio(body map[string]json.RawMessage) error {
+	if _, hasGCSURI := body["gcs_uri"]; hasGCSURI {
+		return checkResponseFormat(body["response_format"], "json", "verbose_json")
+	}
 	if raw, ok := body["file"]; !ok || string(raw) == "null" {
-		var gcsURI string
-		if err := json.Unmarshal(body["gcs_uri"], &gcsURI); err == nil && gcsURI != "" {
-			return checkResponseFormat(body["response_format"], "json", "verbose_json")
-		}
 		return errors.New("audio requests require body.gcs_uri or body.file")
 	}
 	var ref string

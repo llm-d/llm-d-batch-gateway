@@ -261,10 +261,11 @@ Redis-equivalent recovery.
 ### Signed GCS audio media
 
 For `/v1/audio/transcriptions` and `/v1/audio/translations`, `body.gcs_uri` may
-reference private GCS media with a signed HTTPS URL. The processor validates the
-URL host, signature, and expiry before dispatch, requires `dispatchMode: async`,
-and sends the model's `provider` value as async request metadata. The processor
-does not download the object; llm-d-async downloads it before inference.
+reference private GCS media with a signed HTTPS URL. Before dispatch, the
+processor checks the allowed host, required V4 fields, signature format, and
+expiry. It requires `dispatchMode: async` and sends the model's `provider`
+value as async request metadata. The processor does not download the object;
+llm-d-async downloads it before inference.
 For now, `http://`, `gs://`, and all other schemes are rejected.
 Both GCS V4 signing algorithms are accepted: `GOOG4-RSA-SHA256` and
 `GOOG4-HMAC-SHA256`.
@@ -274,6 +275,7 @@ Batch results must be JSON. Audio requests with `response_format` set to
 ```yaml
 processor:
   config:
+    dispatchMode: async
     asyncDispatch:
       gcsSignedURLHosts:
         - storage.googleapis.com
@@ -302,9 +304,9 @@ The transform downloads the GCS object with the signed URL, writes the bytes to
 the multipart `file` field, and removes `gcs_uri` from the request sent to vLLM.
 Keep `allowedHosts` aligned with `gcsSignedURLHosts`; for a virtual-hosted URL,
 list the exact bucket hostname in both fields. Audio requests must use
-`body.gcs_uri`; inline `body.file` and `body.file_base64` media are not supported
-on these endpoints. Other endpoint request bodies are unchanged. Treat signed
-URLs as secrets; do not copy complete URLs into logs.
+`body.gcs_uri`; `body.file` and `body.file_base64` are not accepted on these
+endpoints. Other endpoint request bodies are unchanged. Treat signed URLs as
+secrets; do not copy complete URLs into logs.
 
 ## Usage
 

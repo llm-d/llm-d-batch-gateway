@@ -80,7 +80,7 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "https URL", endpoint: transcribe, body: `"file":"https://example.com/a.wav"`, wantErr: "must be an s3:// reference"},
 		{name: "s3 reference without a key", endpoint: transcribe, body: `"file":"s3://files"`, wantErr: "not an s3://bucket/key reference"},
 		{name: "s3 reference with an empty key", endpoint: transcribe, body: `"file":"s3://media/"`, wantErr: "not an s3://bucket/key reference"},
-		{name: "missing file", endpoint: transcribe, body: `"language":"en"`, wantErr: "file must be"},
+		{name: "missing file", endpoint: transcribe, body: `"language":"en"`, wantErr: "audio requests require body.gcs_uri or body.file"},
 		{name: "file not a string", endpoint: transcribe, body: `"file":42`, wantErr: "file must be"},
 		{name: "verbose_json", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":"verbose_json"`},
 		{name: "null response_format", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":null`},

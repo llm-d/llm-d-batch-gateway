@@ -1485,6 +1485,7 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 				line("/v1/audio/transcriptions", `{"model":"whisper","gcs_uri":"`+validURI+`","file_base64":`+value+`,"language":"en"}`),
 				"/v1/audio/transcriptions",
 				deadline,
+				mediaRules{},
 			)
 			if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 				t.Fatalf("validateLineForDispatch() with file_base64 %s error = %v, want mutually exclusive error", value, err)

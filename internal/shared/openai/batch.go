@@ -33,19 +33,17 @@ type Endpoint string
 
 // Supported batch API endpoints
 const (
-	EndpointResponses           Endpoint = "/v1/responses"
-	EndpointChatCompletions     Endpoint = "/v1/chat/completions"
-	EndpointEmbeddings          Endpoint = "/v1/embeddings"
-	EndpointCompletions         Endpoint = "/v1/completions"
-	EndpointModerations         Endpoint = "/v1/moderations"
-	EndpointAudioTranscriptions Endpoint = "/v1/audio/transcriptions"
-	EndpointAudioTranslations   Endpoint = "/v1/audio/translations"
+	EndpointResponses       Endpoint = "/v1/responses"
+	EndpointChatCompletions Endpoint = "/v1/chat/completions"
+	EndpointEmbeddings      Endpoint = "/v1/embeddings"
+	EndpointCompletions     Endpoint = "/v1/completions"
+	EndpointModerations     Endpoint = "/v1/moderations"
 )
 
 // Media endpoints whose backends (vLLM's speech-to-text, vllm-omni's image
 // edits) accept only multipart/form-data. Batch lines are JSON, so these work
-// only through async dispatch, where llm-d-async's s3_multipart request
-// transform rewrites each request. They are not default endpoints and must be
+// only through async dispatch, where llm-d-async's multipart transforms rewrite
+// each request. Audio endpoints are enabled by default; image edits must be
 // enabled through extra_endpoints.
 const (
 	EndpointAudioTranscriptions Endpoint = "/v1/audio/transcriptions"
@@ -69,7 +67,7 @@ func IsMultipartMediaEndpoint(endpoint Endpoint) bool {
 }
 
 // EndpointAllowlist reports which batch endpoints are accepted. The zero value accepts
-// exactly the OpenAI Batch API endpoints.
+// the built-in batch endpoints.
 type EndpointAllowlist struct {
 	extra map[Endpoint]struct{}
 }
