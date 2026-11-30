@@ -1541,3 +1541,65 @@ func TestBroadcaster_ResidueDurableVerification(t *testing.T) {
 		})
 	})
 }
+
+// TestBroadcaster_IdlePollResetsBackoff covers a failure that follows an idle
+// poll. The idle poll shows the transport is healthy, so the failure must wait
+// the initial backoff, not the one an earlier failure streak had grown to.
+func TestBroadcaster_IdlePollResetsBackoff(t *testing.T) {
+	const pollTimeout = 5 * time.Second
+	// Three failures grow the backoff (100ms, 200ms, 400ms, next 800ms), then
+	// one idle poll, one more failure, and a result.
+	var calls atomic.Int32
+	client := &fakeAsyncClientWithErrors{
+		getResult: func(ctx context.Context) (*inference.GenerateResponse, error) {
+			switch n := calls.Add(1); {
+			case n <= 3, n == 5:
+				return nil, errors.New("transport down")
+			case n == 4:
+				select {
+				case <-time.After(pollTimeout):
+					return nil, context.DeadlineExceeded
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case n == 6:
+				return durableResponse("req-1"), nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		broadcaster := NewResultBroadcaster(client, logr.Discard())
+		resultCh := make(chan ResultItem, 1)
+		broadcaster.Subscribe(resultCh, nil)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		go broadcaster.Run(ctx)
+
+		// 700ms of backoff, the idle poll, then the initial 100ms. Without
+		// the reset the last failure waits 800ms and the result is not here yet.
+		time.Sleep(700*time.Millisecond + pollTimeout + 100*time.Millisecond + time.Millisecond)
+		synctest.Wait()
+
+		select {
+		case result := <-resultCh:
+			if result.RequestID != "req-1" {
+				t.Fatalf("RequestID = %q, want %q", result.RequestID, "req-1")
+			}
+		default:
+			t.Fatal("result not delivered: the failure after an idle poll waited the grown backoff")
+		}
+
+		cancel()
+		for {
+			synctest.Wait()
+			select {
+			case <-resultCh:
+			default:
+				return
+			}
+		}
+	})
+}
