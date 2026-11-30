@@ -260,17 +260,34 @@ Redis-equivalent recovery.
 
 ### Signed GCS audio media
 
-For `/v1/audio/transcriptions` and `/v1/audio/translations`, `body.gcs_uri` may
-reference private GCS media with a signed HTTPS URL. Before dispatch, the
-processor checks the allowed host, required V4 fields, signature format, and
-expiry. It requires `dispatchMode: async` and sends the model's `provider`
-value as async request metadata. The processor does not download the object;
-llm-d-async downloads it before inference.
-For now, `http://`, `gs://`, and all other schemes are rejected.
-Both GCS V4 signing algorithms are accepted: `GOOG4-RSA-SHA256` and
-`GOOG4-HMAC-SHA256`.
-Batch results must be JSON. Audio requests with `response_format` set to
-`text`, `srt`, or `vtt` are rejected; use `json` or `verbose_json`.
+Each line in the uploaded JSONL file describes one batch request. Its `body` object is the request's JSON HTTP body;
+put the signed GCS URL in `body.gcs_uri`:
+
+```json
+{
+  "custom_id": "audio-1",
+  "method": "POST",
+  "url": "/v1/audio/transcriptions",
+  "body": {
+    "model": "whisper",
+    "gcs_uri": "https://storage.googleapis.com/<bucket>/<object>?<signed-query>",
+    "response_format": "json"
+  }
+}
+```
+
+For `/v1/audio/transcriptions` and `/v1/audio/translations`, the Batch Gateway processor
+requires `dispatchMode: async` and keep `asyncDispatch.gcsSignedURLHosts` aligned with the transform's `parameters.allowedHosts`
+It also checks the required V4 fields, signature format, and expiry.
+Only signed `https://` GCS URLs from the configured hosts are supported.
+Both GCS V4 signing algorithms are accepted: `GOOG4-RSA-SHA256` and `GOOG4-HMAC-SHA256`.
+
+Set each model's Batch Gateway `provider` value to exactly match an entry in the downstream transform's `providers` list.
+The processor passes that value as request metadata so llm-d-async can select the correct transform.
+The Batch Gateway processor validates the signed URL but does not fetch the object;
+llm-d-async's `gcs_file_multipart` transform downloads it and sends the bytes to vLLM as multipart `file` data.
+Audio requests must use `body.gcs_uri`; `body.file` and `body.file_base64` are not accepted on these endpoints. Other endpoint request bodies are unchanged. Treat signed URLs as secrets; do not copy complete URLs into logs.
+Audio results are stored as JSON in the Batch output file. When set, `body.response_format` may be `json` or `verbose_json`; `text`, `srt`, and `vtt` are rejected because they return plain text or subtitles.
 
 ```yaml
 processor:
@@ -285,8 +302,7 @@ processor:
           provider: whisper
 ```
 
-Configure the llm-d-async transform on the separately deployed chart. The
-llm-d-async version must include `gcs_file_multipart`:
+Configure the llm-d-async transform on the separately deployed chart which must include `type: gcs_file_multipart`:
 
 ```yaml
 ap:
@@ -300,13 +316,8 @@ ap:
           maxFileBytes: "4194304"
 ```
 
-The transform downloads the GCS object with the signed URL, writes the bytes to
-the multipart `file` field, and removes `gcs_uri` from the request sent to vLLM.
-Keep `allowedHosts` aligned with `gcsSignedURLHosts`; for a virtual-hosted URL,
-list the exact bucket hostname in both fields. Audio requests must use
-`body.gcs_uri`; `body.file` and `body.file_base64` are not accepted on these
-endpoints. Other endpoint request bodies are unchanged. Treat signed URLs as
-secrets; do not copy complete URLs into logs.
+The transform downloads the GCS object with the signed URL, writes the bytes to the multipart `file` field,
+and removes `gcs_uri` from the request sent to vLLM. For a virtual-hosted URL, list the exact bucket hostname in both fields.
 
 ## Usage
 
