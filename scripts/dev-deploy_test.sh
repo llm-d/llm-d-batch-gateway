@@ -233,24 +233,50 @@ done
 
 DIGEST=sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c
 MEDIA_DIGEST=sha256:73310e1013798b4984add00b46f4f47a452d6efcf50dadaeb5aa9b8129c112d8
-run_case 'media release runs the pinned media image, others keep DISPATCHER_IMAGE' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
+MEDIA_REF="ghcr.io/llm-d/llm-d-async:5cd151b@${MEDIA_DIGEST}"
+MEDIA_VALUES='/test/e2e/dispatcher/helm-values-media.yaml'
+run_case 'media release defaults to the pinned media image, others to v1.0.0' ok \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_IMAGE= \
+    RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}" \
     MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}"
 assert_log 'install_media_echo'
-assert_log "/test/e2e/dispatcher/helm-values-media.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=5cd151b@${MEDIA_DIGEST}"
-assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
-assert_log '/test/e2e/dispatcher/helm-values-scrape.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
-assert_log '/test/e2e/dispatcher/helm-values-prometheus.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+assert_log "${MEDIA_VALUES} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=5cd151b@${MEDIA_DIGEST} --set-string ap.imagePullPolicy=IfNotPresent"
+assert_log "/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
+assert_log "/test/e2e/dispatcher/helm-values-scrape.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
+assert_log "/test/e2e/dispatcher/helm-values-prometheus.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
 assert_log 'kubectl get pod dispatcher-media-pod --namespace default -o jsonpath={.status.containerStatuses[?(@.name=="llm-d-async")].imageID}'
 assert_log '/test/e2e/dispatcher/processor-media-values.yaml'
 
+run_case 'media release follows an explicit DISPATCHER_IMAGE' ok \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true
+assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test"
+assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+
+run_case 'DISPATCHER_MEDIA_IMAGE overrides only the media release' ok \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE=localhost:5001/media:media-test
+assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5001/media --set-string ap.image.tag=media-test"
+assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+
+MEDIA_SOURCE="${TEST_TMP}/llm-d-async"
+mkdir -p "${MEDIA_SOURCE}/charts/llm-d-async"
+touch "${MEDIA_SOURCE}/charts/llm-d-async/Chart.yaml"
+run_case 'DISPATCHER_SOURCE build runs in the media release too' ok \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE="${MEDIA_SOURCE}" \
+    DISPATCHER_MEDIA_IMAGE=not-a-valid-ref
+assert_log "${MEDIA_VALUES} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=dev-local --set-string ap.imagePullPolicy=Never"
+
 run_case 'media runtime digest mismatch rejected' runtime-digest-error \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${MEDIA_REF}" \
     MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}"
 
-run_case 'media image without a tag rejected' 'DISPATCHER_MEDIA_IMAGE must include a tag' \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true \
-    DISPATCHER_MEDIA_IMAGE="ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}"
+for bad in "ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}" 'ghcr.io/llm-d/llm-d-async:' 'localhost:5000/async'; do
+    run_case "media image without a tag rejected: ${bad}" 'DISPATCHER_MEDIA_IMAGE must include a tag' \
+        ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${bad}"
+done
+for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${MEDIA_DIGEST}@${DIGEST}" "x:t@${MEDIA_DIGEST^^}"; do
+    run_case "malformed media digest rejected: ${bad}" 'DISPATCHER_MEDIA_IMAGE digest must be sha256:' \
+        ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${bad}"
+done
 
 run_case 'digest parsing preserves gateway image tag' ok \
     ENABLE_DISPATCHER=true \

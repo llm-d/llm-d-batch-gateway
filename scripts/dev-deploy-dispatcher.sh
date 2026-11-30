@@ -17,6 +17,7 @@ DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VER
 DISPATCHER_CHART="${DISPATCHER_CHART:-oci://ghcr.io/llm-d/charts/llm-d-async}"
 DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.0.0}"
 # DISPATCHER_MEDIA_IMAGE, for the dispatcher-media release, is set in dev-deploy.sh.
+# split_image_ref is in dev-common.sh.
 DISPATCHER_REDIS_PORT="${DISPATCHER_REDIS_PORT:-6399}"
 DISPATCHER_REDIS_NODE_PORT="${DISPATCHER_REDIS_NODE_PORT:-${REDIS_NODE_PORT:-30479}}"
 PID_FILE="${REPO_ROOT}/.dispatcher-port-forward.pid"
@@ -77,26 +78,6 @@ fi
 DISPATCHER_SCRAPE_RELEASE="${DISPATCHER_SCRAPE_RELEASE:-dispatcher-scrape}"
 HELM_VALUES_SCRAPE="${REPO_ROOT}/test/e2e/dispatcher/helm-values-scrape.yaml"
 
-# split_image_ref NAME PREFIX sets PREFIX_REPO, PREFIX_TAG and PREFIX_DIGEST
-# from the image in variable NAME. The chart renders repository:tag, so split on
-# the tag separator in the final path segment and keep any @sha256:digest suffix
-# as part of the tag value. This also handles registries with an explicit port.
-split_image_ref() {
-    local name="$1" prefix="$2"
-    local image="${!name}"
-    local without_digest="${image%%@*}"
-    if [[ "${without_digest##*/}" != *:* ]]; then
-        die "${name} must include a tag so chart ${DISPATCHER_CHART_VERSION} can render it: ${image}"
-    fi
-    local tag="${without_digest##*:}" digest=""
-    if [[ "${image}" == *@* ]]; then
-        digest="${image#*@}"
-        tag="${tag}@${digest}"
-    fi
-    printf -v "${prefix}_REPO" '%s' "${without_digest%:*}"
-    printf -v "${prefix}_TAG" '%s' "${tag}"
-    printf -v "${prefix}_DIGEST" '%s' "${digest}"
-}
 split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
 DISPATCHER_EXPECTED_DIGEST="${DISPATCHER_IMAGE_DIGEST}"
 if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
