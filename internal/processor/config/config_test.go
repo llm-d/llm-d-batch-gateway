@@ -1052,9 +1052,10 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		mutate  func(*ProcessorConfig)
-		wantErr bool
+		name           string
+		mutate         func(*ProcessorConfig)
+		wantErr        bool
+		wantErrContain string
 	}{
 		{
 			name:    "valid async config",
@@ -1205,11 +1206,12 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "async GCS host with URL rejected",
+			name:           "async GCS host with URL rejected",
+			wantErr:        true,
+			wantErrContain: `invalid value "https://storage.googleapis.com" for Helm field processor.config.asyncDispatch.gcsSignedURLHosts`,
 			mutate: func(c *ProcessorConfig) {
 				c.AsyncDispatchConfig.GCSSignedURLHosts = []string{"https://storage.googleapis.com"}
 			},
-			wantErr: true,
 		},
 		{
 			name: "async GCS host with path rejected",
@@ -1227,6 +1229,9 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			err := c.Validate()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() error = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErrContain != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrContain)) {
+				t.Fatalf("Validate() error = %v, want it to contain %q", err, tt.wantErrContain)
 			}
 		})
 	}

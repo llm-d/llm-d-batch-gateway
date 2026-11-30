@@ -712,7 +712,7 @@ func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 	}
 	for _, host := range c.AsyncDispatchConfig.GCSSignedURLHosts {
 		if host == "" || strings.ContainsAny(host, ":/?#") {
-			return fmt.Errorf("async_dispatch.gcs_signed_url_hosts entries must be non-empty hostnames without a scheme, port, path, query, or fragment")
+			return fmt.Errorf("invalid value %q for Helm field processor.config.asyncDispatch.gcsSignedURLHosts: use a non-empty host without a scheme, port, path, query, or fragment", host)
 		}
 	}
 	return nil
