@@ -62,7 +62,7 @@ if [[ "${1:-}" == "--case" ]]; then
                 printf '%s\n' "${RUNTIME_IMAGE_ID:-${DISPATCHER_IMAGE}}"
                 ;;
             'get pod '*'.image}')
-                printf '%s\n' "${DISPATCHER_IMAGE}"
+                printf '%s\n' "${RUNTIME_IMAGE:-${DISPATCHER_IMAGE}}"
                 ;;
             'get configmap '*)
                 printf '%s\n' 'vllm-sim' # Scrape job already exists.
@@ -163,6 +163,9 @@ run_case() {
         printf 'ok   - %s\n' "${name}"
     elif [[ "${expected}" == runtime-digest-error && "${status}" != 0 ]] && \
         grep -Fq 'expected digest sha256:' "${TEST_TMP}/output"; then
+        printf 'ok   - %s (runtime verification rejected image)\n' "${name}"
+    elif [[ "${expected}" == runtime-image-error && "${status}" != 0 ]] && \
+        grep -Fq "image is ${RUNTIME_IMAGE_EXPECTED_IN_ERROR}, expected " "${TEST_TMP}/output"; then
         printf 'ok   - %s (runtime verification rejected image)\n' "${name}"
     elif [[ "${expected}" == resolve-error || "${expected}" == invalid-digest-error || "${expected}" == buildx-error ]] && \
         [[ "${status}" != 0 ]] && \
@@ -298,6 +301,16 @@ run_case 'runtime digest mismatch rejected' runtime-digest-error \
     ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
     RUNTIME_IMAGE_ID='docker-pullable://localhost:5000/async@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+assert_no_log 'helm install batch-gateway '
+assert_no_log 'helm upgrade batch-gateway '
+
+# Same digest, different tag: what a chart that ignores the requested tag renders.
+RUNTIME_IMAGE_EXPECTED_IN_ERROR="localhost:5000/async:v0.9.0@${DIGEST}"
+run_case 'runtime image mismatch rejected' runtime-image-error \
+    ENABLE_DISPATCHER=true \
+    DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
+    RUNTIME_IMAGE="${RUNTIME_IMAGE_EXPECTED_IN_ERROR}" \
+    RUNTIME_IMAGE_ID="docker-pullable://localhost:5000/async@${DIGEST}"
 assert_no_log 'helm install batch-gateway '
 assert_no_log 'helm upgrade batch-gateway '
 
