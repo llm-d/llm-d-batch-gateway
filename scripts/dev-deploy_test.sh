@@ -284,9 +284,6 @@ for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${DIGEST}@${DIGEST}" "x:t@${DIGEST^^}"; 
     run_case "malformed dispatcher digest rejected: ${bad}" 'DISPATCHER_IMAGE digest must be sha256:' \
         ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
 done
-run_case 'removed DISPATCHER_VERSION rejected before cluster work' 'DISPATCHER_VERSION is no longer used' \
-    ENABLE_DISPATCHER=true DISPATCHER_VERSION=v1.0.0
-
 run_case 'digest parsing preserves gateway image tag' ok \
     ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \

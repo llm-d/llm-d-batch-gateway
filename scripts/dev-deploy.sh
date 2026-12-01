@@ -115,9 +115,6 @@ check_prerequisites() {
         *) die "ENABLE_DISPATCHER must be true or false." ;;
     esac
     if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        if [ -n "${DISPATCHER_VERSION:-}" ]; then
-            die "DISPATCHER_VERSION is no longer used. Set DISPATCHER_IMAGE and DISPATCHER_CHART_VERSION instead."
-        fi
         if [ "${ENABLE_GIE}" = "true" ]; then
             die "ENABLE_GIE=true cannot be combined with ENABLE_DISPATCHER=true. Use 'make dev-deploy-gie' or ENABLE_DISPATCHER=false ENABLE_GIE=true make dev-deploy for sync Router EPP."
         fi
