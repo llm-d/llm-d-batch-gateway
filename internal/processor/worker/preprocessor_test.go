@@ -1460,8 +1460,8 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 			deadline,
 			mediaRules{},
 		)
-		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
-			t.Fatalf("validateLineForDispatch() error = %v, want mutually exclusive error", err)
+		if err == nil || !strings.Contains(err.Error(), "cannot be combined with body.file") {
+			t.Fatalf("validateLineForDispatch() error = %v, want body.file conflict error", err)
 		}
 	})
 
@@ -1473,8 +1473,21 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 			deadline,
 			mediaRules{},
 		)
-		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
-			t.Fatalf("validateLineForDispatch() error = %v, want mutually exclusive error", err)
+		if err == nil || !strings.Contains(err.Error(), "non-empty body.file_base64") {
+			t.Fatalf("validateLineForDispatch() error = %v, want non-empty body.file_base64 conflict error", err)
+		}
+	})
+
+	t.Run("empty file_base64 is accepted with gcs_uri", func(t *testing.T) {
+		p := newProcessor(config.DispatchModeAsync)
+		_, err := p.validateLineForDispatch(
+			line("/v1/audio/transcriptions", `{"model":"whisper","gcs_uri":"`+validURI+`","file_base64":""}`),
+			"/v1/audio/transcriptions",
+			deadline,
+			mediaRules{},
+		)
+		if err != nil {
+			t.Fatalf("validateLineForDispatch() error = %v, want nil", err)
 		}
 	})
 
@@ -1487,8 +1500,8 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 				deadline,
 				mediaRules{},
 			)
-			if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
-				t.Fatalf("validateLineForDispatch() with file_base64 %s error = %v, want mutually exclusive error", value, err)
+			if err == nil || !strings.Contains(err.Error(), "body.file_base64 must be a string") {
+				t.Fatalf("validateLineForDispatch() with file_base64 %s error = %v, want file_base64 type error", value, err)
 			}
 		}
 	})
@@ -1548,8 +1561,8 @@ func TestValidateLineForDispatch_GCSURI(t *testing.T) {
 			deadline,
 			mediaRules{},
 		)
-		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
-			t.Fatalf("validateLineForDispatch() error = %v, want mutually exclusive error", err)
+		if err == nil || !strings.Contains(err.Error(), "cannot be combined with body.file") {
+			t.Fatalf("validateLineForDispatch() error = %v, want body.file conflict error", err)
 		}
 	})
 

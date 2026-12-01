@@ -392,7 +392,6 @@ func (p *Processor) validateLineForDispatch(line []byte, batchEndpoint string, d
 	}
 	gcsURI, hasGCSURI := body["gcs_uri"]
 	_, hasFileKey := body["file"]
-	_, hasFileBase64 := body["file_base64"]
 
 	if isAudioEndpoint(batchEndpoint) {
 		if format, ok := body["response_format"].(string); ok && isPlainTextAudioFormat(format) {
@@ -401,8 +400,17 @@ func (p *Processor) validateLineForDispatch(line []byte, batchEndpoint string, d
 	}
 
 	if hasGCSURI {
-		if hasFileKey || hasFileBase64 {
-			return requestMeta{}, fmt.Errorf("body.gcs_uri is mutually exclusive with body.file and body.file_base64")
+		if hasFileKey {
+			return requestMeta{}, fmt.Errorf("body.gcs_uri cannot be combined with body.file")
+		}
+		if rawFileBase64, exists := body["file_base64"]; exists {
+			fileBase64, ok := rawFileBase64.(string)
+			if !ok {
+				return requestMeta{}, fmt.Errorf("body.file_base64 must be a string")
+			}
+			if fileBase64 != "" {
+				return requestMeta{}, fmt.Errorf("body.gcs_uri cannot be combined with non-empty body.file_base64")
+			}
 		}
 		if !isAudioEndpoint(batchEndpoint) {
 			return requestMeta{}, fmt.Errorf("gcs_uri is supported only on audio endpoints")
