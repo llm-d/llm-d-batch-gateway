@@ -12,12 +12,8 @@ fi
 # ── Configuration ────────────────────────────────────────────────────────────
 KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-batch-gateway-dev}"
 DISPATCHER_RELEASE="${DISPATCHER_RELEASE:-dispatcher}"
-DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.0.0}"
-DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}@sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c}"
 DISPATCHER_CHART="${DISPATCHER_CHART:-oci://ghcr.io/llm-d/charts/llm-d-async}"
-DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.0.0}"
-# DISPATCHER_MEDIA_IMAGE, for the dispatcher-media release, is set in dev-deploy.sh.
-# split_image_ref is in dev-common.sh.
+DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v0}"
 DISPATCHER_REDIS_PORT="${DISPATCHER_REDIS_PORT:-6399}"
 DISPATCHER_REDIS_NODE_PORT="${DISPATCHER_REDIS_NODE_PORT:-${REDIS_NODE_PORT:-30479}}"
 PID_FILE="${REPO_ROOT}/.dispatcher-port-forward.pid"
@@ -47,7 +43,6 @@ if [[ -n "${DISPATCHER_SOURCE}" ]]; then
         die "DISPATCHER_SOURCE directory not found: ${DISPATCHER_SOURCE}"
     fi
     DISPATCHER_IMAGE="ghcr.io/llm-d/llm-d-async:dev-local"
-    DISPATCHER_MEDIA_IMAGE="${DISPATCHER_IMAGE}"
     DISPATCHER_CHART="${DISPATCHER_SOURCE}/charts/llm-d-async"
     unset DISPATCHER_CHART_VERSION
     step "Building async-processor image from ${DISPATCHER_SOURCE}..."
@@ -80,9 +75,6 @@ HELM_VALUES_SCRAPE="${REPO_ROOT}/test/e2e/dispatcher/helm-values-scrape.yaml"
 
 split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
 DISPATCHER_EXPECTED_DIGEST="${DISPATCHER_IMAGE_DIGEST}"
-if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
-    split_image_ref DISPATCHER_MEDIA_IMAGE DISPATCHER_MEDIA_IMAGE
-fi
 
 HELM_VERSION_FLAG=()
 if [[ -n "${DISPATCHER_CHART_VERSION:-}" ]]; then
@@ -136,8 +128,8 @@ if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
         "${HELM_VERSION_FLAG[@]}" \
         --namespace "${NAMESPACE}" \
         --values "${REPO_ROOT}/test/e2e/dispatcher/helm-values-media.yaml" \
-        --set-string "ap.image.repository=${DISPATCHER_MEDIA_IMAGE_REPO}" \
-        --set-string "ap.image.tag=${DISPATCHER_MEDIA_IMAGE_TAG}" \
+        --set-string "ap.image.repository=${DISPATCHER_IMAGE_REPO}" \
+        --set-string "ap.image.tag=${DISPATCHER_IMAGE_TAG}" \
         --set-string "ap.imagePullPolicy=${DISPATCHER_IMAGE_PULL_POLICY}" \
         --timeout=120s
 fi
@@ -191,7 +183,7 @@ verify_dispatcher_runtime_image "${DISPATCHER_RELEASE}"
 verify_dispatcher_runtime_image "${DISPATCHER_SCRAPE_RELEASE}"
 verify_dispatcher_runtime_image "${DISPATCHER_PROM_RELEASE}"
 if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
-    verify_dispatcher_runtime_image "${DISPATCHER_MEDIA_RELEASE}" "${DISPATCHER_MEDIA_IMAGE}" "${DISPATCHER_MEDIA_IMAGE_DIGEST}"
+    verify_dispatcher_runtime_image "${DISPATCHER_MEDIA_RELEASE}"
 fi
 
 # ── Add vllm-sim to Prometheus scrape targets ────────────────────────────────

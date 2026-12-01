@@ -85,7 +85,7 @@ make test-e2e
 | `TEST_SIM_CONTROL_PORT`   | `8001`                           | vllm-vcr control API port on the simulator services        |
 | `TEST_DISPATCHER_RELEASE` | `dispatcher`                     | Helm release of the Async dispatcher (builds the default pod selector) |
 | `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=$TEST_DISPATCHER_RELEASE,app.kubernetes.io/name=llm-d-async` | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes |
-| `TEST_DISPATCHER_IMAGE`   | the pinned v1.0.0 release image  | Async image `BatchAPIHardKillRecovery` requires on the Async pods; must be `image@sha256:<64 hex>`, and the runtime imageID must carry that digest |
+| `TEST_DISPATCHER_IMAGE`   | image from the dispatcher Deployment | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
 | `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` |
 | `TEST_CHART_PATH`         | `../../charts/batch-gateway`     | Path to the Helm chart (used by HelmUpgrade tests)         |
 
@@ -111,28 +111,24 @@ ENABLE_DISPATCHER=true make dev-deploy
 ENABLE_DISPATCHER=true make test-e2e TEST_RUN=TestDispatcher
 ```
 
-The harness pins the official llm-d Async v1.0.0 release image, including its multi-architecture manifest digest: `ghcr.io/llm-d/llm-d-async:v1.0.0@sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c`. It also pins chart v1.0.0 and verifies that every running dispatcher pod has both the expected image reference and runtime `imageID` (the `dispatcher-media` pod against its own image, described below). Local source builds remain preloaded into Kind with `imagePullPolicy: Never`; the released image uses `IfNotPresent` so Kubernetes resolves the immutable `tag@digest` reference.
+The harness uses the llm-d Async `main` image and the chart published from `main` as `v0`. Before any cluster work, it resolves the image tag to a SHA-256 digest and deploys that immutable artifact to every dispatcher release. The hard-kill test reads the deployed image when `TEST_DISPATCHER_IMAGE` is unset, requires a digest-pinned reference, and checks that the replacement runs the same runtime image as the original pod. Set `DISPATCHER_IMAGE=registry/image:tag@sha256:<digest>` to reproduce a particular image; `DISPATCHER_CHART_VERSION` can pin a chart version. Local `DISPATCHER_SOURCE` builds remain preloaded into Kind with `imagePullPolicy: Never`. The `main` image and `v0` chart tags move independently, so release branches should pin the async image and chart used by that release.
 
 `TestDispatcher/BatchAPIHardKillRecovery` covers the composed Kubernetes path from the Files and Batch APIs through the Batch Processor, Async, inference, the Processor's replica-specific result queue, and durable output/error files. It complements llm-d Async PR #412's in-process/miniredis component coverage by force-deleting the sole Async pod only after every request is durably claimed, then verifying lease takeover, terminal counts, files, and externally visible deduplication.
 
 `TestDispatcher/QuotaPerTenant` covers per-tenant quotas end to end. The processor runs with `tenantMetadataKey: userid`, so each async request carries the job tenant, and the `sim-model-quota` queue (`sim-pool-quota`) has a `redis-quota` gate that admits one request per tenant every 10 seconds. Two tenants each submit three requests; the test checks that each tenant gets its own `quota:userid:<tenant>` key while the batches run and that neither batch finishes in under two windows.
 
-`TestDispatcherMedia` covers the multipart media endpoints. It needs an llm-d Async with the `s3_multipart` transform (llm-d/llm-d-async#548), which the v1.0.0 release lacks, so its fixtures are opt-in. CI turns them on in the dispatcher leg:
+`TestDispatcherMedia` covers the multipart media endpoints. It needs an llm-d Async with the `s3_multipart` transform (llm-d/llm-d-async#548). Its fixtures remain opt-in for local dev; CI turns them on in the dispatcher leg:
 
 ```bash
 ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true make dev-deploy
 make test-e2e TEST_RUN=TestDispatcherMedia
 ```
 
-Only the `dispatcher-media` release runs `DISPATCHER_MEDIA_IMAGE`. By default that is a digest-pinned main-branch build that includes #548, and the other releases run the v1.0.0 image, which `BatchAPIHardKillRecovery` pins. To choose the images:
-
-- `DISPATCHER_MEDIA_IMAGE=<repository>:<tag>[@sha256:<digest>]` changes only the media release.
-- `DISPATCHER_IMAGE=<ref>` changes every release, including media unless `DISPATCHER_MEDIA_IMAGE` is also set. The image must include #548 for the media test to pass.
-- `DISPATCHER_SOURCE=~/src/llm-d-async` builds a local image and runs it in every release; it takes precedence over both variables.
+All four releases use `DISPATCHER_IMAGE`. `DISPATCHER_SOURCE=~/src/llm-d-async` instead builds a local image for every release; it takes precedence over `DISPATCHER_IMAGE`. A custom image must include #548 for the media test to pass.
 
 This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-media` release with the transform (`test/e2e/dispatcher/helm-values-media.yaml`), and the media endpoints and `media-model` route (`test/e2e/dispatcher/processor-media-values.yaml`). The test uploads audio and an image through the Files API, refers to them as `s3://` references, and checks the SHA-256 that media-echo reports for every input it received, including an image it downloads through a presigned URL. It also checks that a reference to another tenant's upload fails the batch at ingestion. The test skips when the processor does not allow the media endpoints.
 
-The v1.0.0 chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
+The `v0` chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
 
 Since chart v0.8.0, the dispatcher Deployment and its immutable selector have been named `llm-d-async` instead of `async-processor`. A clean E2E deployment needs no migration, but an existing local cluster previously deployed with chart 0.7.4 must remove the three old test releases before redeploying: `helm uninstall dispatcher dispatcher-scrape dispatcher-prom --namespace default`.
 

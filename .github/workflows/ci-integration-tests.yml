@@ -50,7 +50,6 @@ jobs:
             db_client_type: postgresql
             exchange_client_type: redis
             enable_dispatcher: "true"
-            # Also deploys the media fixtures, so TestDispatcherMedia runs.
             enable_dispatcher_media: "true"
     steps:
       - uses: actions/checkout@v7

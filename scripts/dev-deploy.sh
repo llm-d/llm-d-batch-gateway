@@ -71,16 +71,9 @@ ENABLE_GIE="${ENABLE_GIE:-false}"
 ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
 # Set ENABLE_DISPATCHER_MEDIA=true (with ENABLE_DISPATCHER=true) to also deploy the
 # multipart media fixtures: the media-echo test backend and the dispatcher-media release.
-# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548:
-# the dispatcher-media release runs DISPATCHER_MEDIA_IMAGE, or the DISPATCHER_SOURCE
-# build.
+# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548.
 ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
-# DISPATCHER_MEDIA_IMAGE defaults to DISPATCHER_IMAGE when that is set, so one
-# image override still applies to every release. Otherwise it is the main-branch
-# build of #548's merge commit, because no llm-d-async release includes #548 yet;
-# replace it with the first release that does. The other dispatcher releases
-# default to the v1.0.0 image, which the hard-kill test pins.
-DISPATCHER_MEDIA_IMAGE="${DISPATCHER_MEDIA_IMAGE:-${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:5cd151b@sha256:73310e1013798b4984add00b46f4f47a452d6efcf50dadaeb5aa9b8129c112d8}}"
+DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:main}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
@@ -151,11 +144,6 @@ check_prerequisites() {
         if [ "${ENABLE_DISPATCHER}" != "true" ]; then
             die "ENABLE_DISPATCHER_MEDIA=true requires ENABLE_DISPATCHER=true: the media endpoints only work through async dispatch."
         fi
-        # Reject a malformed media image before any cluster work. A DISPATCHER_SOURCE
-        # build replaces it.
-        if [ -z "${DISPATCHER_SOURCE:-}" ]; then
-            split_image_ref DISPATCHER_MEDIA_IMAGE DISPATCHER_MEDIA_IMAGE
-        fi
         # test/e2e/dispatcher/helm-values-media.yaml reads the gateway's files store.
         local media_setting
         for media_setting in FILE_CLIENT_TYPE=s3 S3_ACCESS_KEY=s3admin S3_REGION=us-east-1 \
@@ -181,6 +169,18 @@ check_prerequisites() {
     CONTAINER_TOOL="$(detect_container_tool)"
     if [ "${ENABLE_DISPATCHER}" = "true" ] && [ "${CONTAINER_TOOL}" != "docker" ]; then
         die "Async dev image loading requires running Docker. Start Docker or set ENABLE_DISPATCHER=false for sync deployment."
+    fi
+    if [ "${ENABLE_DISPATCHER}" = "true" ] && [ -z "${DISPATCHER_SOURCE:-}" ]; then
+        split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
+        if [ -z "${DISPATCHER_IMAGE_DIGEST}" ]; then
+            local digest
+            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${DISPATCHER_IMAGE}") ||
+                die "Could not resolve DISPATCHER_IMAGE ${DISPATCHER_IMAGE}; set it to a reachable image or pin a tag@sha256 digest."
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                die "DISPATCHER_IMAGE resolved to an invalid digest: ${digest}"
+            fi
+            DISPATCHER_IMAGE="${DISPATCHER_IMAGE}@${digest}"
+        fi
     fi
     log "Container tool : ${CONTAINER_TOOL}"
     log "OS / Arch      : ${OS} / ${ARCH}"

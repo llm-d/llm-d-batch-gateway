@@ -31,6 +31,10 @@ if [[ "${1:-}" == "--case" ]]; then
             return
         fi
         record "docker $*"
+        if [[ "${1:-} ${2:-} ${3:-}" == 'buildx imagetools inspect' ]]; then
+            [[ "${RESOLVE_FAIL:-false}" != true ]] || return 1
+            printf '%s' "${MOCK_DIGEST:-sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c}"
+        fi
     }
     podman() { record "podman $*"; }
     kind() {
@@ -49,12 +53,6 @@ if [[ "${1:-}" == "--case" ]]; then
                     fi
                 done
                 printf '{"items":[{"metadata":{"name":"%s-pod"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}\n' "${release}"
-                ;;
-            'get pod dispatcher-media-pod '*'.imageID}')
-                printf '%s\n' "${MEDIA_RUNTIME_IMAGE_ID:-${DISPATCHER_MEDIA_IMAGE}}"
-                ;;
-            'get pod dispatcher-media-pod '*'.image}')
-                printf '%s\n' "${DISPATCHER_MEDIA_IMAGE}"
                 ;;
             'get pod '*'.imageID}')
                 printf '%s\n' "${RUNTIME_IMAGE_ID:-${DISPATCHER_IMAGE}}"
@@ -162,6 +160,11 @@ run_case() {
     elif [[ "${expected}" == runtime-digest-error && "${status}" != 0 ]] && \
         grep -Fq 'expected digest sha256:' "${TEST_TMP}/output"; then
         printf 'ok   - %s (runtime verification rejected image)\n' "${name}"
+    elif [[ "${expected}" == resolve-error || "${expected}" == invalid-digest-error ]] && \
+        [[ "${status}" != 0 ]] && \
+        grep -Fq "$([[ "${expected}" == resolve-error ]] && echo 'Could not resolve DISPATCHER_IMAGE' || echo 'DISPATCHER_IMAGE resolved to an invalid digest')" "${TEST_TMP}/output" && \
+        ! grep -Fq 'ensure_cluster' "${TEST_LOG}"; then
+        printf 'ok   - %s (before cluster work)\n' "${name}"
     elif [[ "${expected}" != ok && "${status}" != 0 ]] && \
         grep -Fq "${expected}" "${TEST_TMP}/output" && [[ ! -s "${TEST_LOG}" ]]; then
         printf 'ok   - %s (before any actions)\n' "${name}"
@@ -198,8 +201,9 @@ for existing in false true; do
     assert_log 'helm upgrade --install dispatcher '
     assert_log 'helm upgrade --install dispatcher-scrape '
     assert_log 'helm upgrade --install dispatcher-prom '
-    assert_log 'oci://ghcr.io/llm-d/charts/llm-d-async --version v1.0.0'
-    assert_log '--set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test --set-string ap.imagePullPolicy=IfNotPresent'
+    assert_log 'oci://ghcr.io/llm-d/charts/llm-d-async --version v0'
+    assert_log '--set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test@sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c --set-string ap.imagePullPolicy=IfNotPresent'
+    assert_log 'docker buildx imagetools inspect --format {{.Manifest.Digest}} localhost:5000/async:dispatcher-test'
     for release in dispatcher dispatcher-scrape dispatcher-prom; do
         assert_log "kubectl get pods --namespace default --selector app.kubernetes.io/instance=${release},app.kubernetes.io/name=llm-d-async --field-selector status.phase=Running -o json"
         assert_log "kubectl get pod ${release}-pod --namespace default -o jsonpath={.status.containerStatuses[?(@.name==\"llm-d-async\")].imageID}"
@@ -232,50 +236,42 @@ for existing in false true; do
 done
 
 DIGEST=sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c
-MEDIA_DIGEST=sha256:73310e1013798b4984add00b46f4f47a452d6efcf50dadaeb5aa9b8129c112d8
-MEDIA_REF="ghcr.io/llm-d/llm-d-async:5cd151b@${MEDIA_DIGEST}"
 MEDIA_VALUES='/test/e2e/dispatcher/helm-values-media.yaml'
-run_case 'media release defaults to the pinned media image, others to v1.0.0' ok \
+run_case 'all four releases use the same resolved main image' ok \
     ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_IMAGE= \
-    RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}" \
-    MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}"
+    RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}"
 assert_log 'install_media_echo'
-assert_log "${MEDIA_VALUES} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=5cd151b@${MEDIA_DIGEST} --set-string ap.imagePullPolicy=IfNotPresent"
-assert_log "/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
-assert_log "/test/e2e/dispatcher/helm-values-scrape.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
-assert_log "/test/e2e/dispatcher/helm-values-prometheus.yaml --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=v1.0.0@${DIGEST}"
+assert_log "docker buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/llm-d/llm-d-async:main"
+for values in helm-values.yaml helm-values-scrape.yaml helm-values-prometheus.yaml helm-values-media.yaml; do
+    assert_log "/test/e2e/dispatcher/${values} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=main@${DIGEST} --set-string ap.imagePullPolicy=IfNotPresent"
+done
 assert_log 'kubectl get pod dispatcher-media-pod --namespace default -o jsonpath={.status.containerStatuses[?(@.name=="llm-d-async")].imageID}'
 assert_log '/test/e2e/dispatcher/processor-media-values.yaml'
 
-run_case 'media release follows an explicit DISPATCHER_IMAGE' ok \
+run_case 'explicit DISPATCHER_IMAGE applies to media too' ok \
     ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true
-assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test"
-assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
-
-run_case 'DISPATCHER_MEDIA_IMAGE overrides only the media release' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE=localhost:5001/media:media-test
-assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5001/media --set-string ap.image.tag=media-test"
-assert_log '/test/e2e/dispatcher/helm-values.yaml --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test'
+assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test@${DIGEST}"
 
 MEDIA_SOURCE="${TEST_TMP}/llm-d-async"
 mkdir -p "${MEDIA_SOURCE}/charts/llm-d-async"
 touch "${MEDIA_SOURCE}/charts/llm-d-async/Chart.yaml"
 run_case 'DISPATCHER_SOURCE build runs in the media release too' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE="${MEDIA_SOURCE}" \
-    DISPATCHER_MEDIA_IMAGE=not-a-valid-ref
+    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE="${MEDIA_SOURCE}"
 assert_log "${MEDIA_VALUES} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=dev-local --set-string ap.imagePullPolicy=Never"
+assert_no_log 'docker buildx imagetools inspect'
 
-run_case 'media runtime digest mismatch rejected' runtime-digest-error \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${MEDIA_REF}" \
-    MEDIA_RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}"
-
-for bad in "ghcr.io/llm-d/llm-d-async@${MEDIA_DIGEST}" 'ghcr.io/llm-d/llm-d-async:' 'localhost:5000/async'; do
-    run_case "media image without a tag rejected: ${bad}" 'DISPATCHER_MEDIA_IMAGE must include a tag' \
-        ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${bad}"
+run_case 'registry resolution failure stops before cluster work' resolve-error \
+    ENABLE_DISPATCHER=true RESOLVE_FAIL=true
+run_case 'invalid resolved digest stops before cluster work' invalid-digest-error \
+    ENABLE_DISPATCHER=true MOCK_DIGEST=invalid
+assert_no_log 'ensure_cluster'
+for bad in "ghcr.io/llm-d/llm-d-async@${DIGEST}" 'ghcr.io/llm-d/llm-d-async:' 'localhost:5000/async'; do
+    run_case "dispatcher image without a tag rejected: ${bad}" 'DISPATCHER_IMAGE must include a tag' \
+        ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
 done
-for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${MEDIA_DIGEST}@${DIGEST}" "x:t@${MEDIA_DIGEST^^}"; do
-    run_case "malformed media digest rejected: ${bad}" 'DISPATCHER_MEDIA_IMAGE digest must be sha256:' \
-        ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_MEDIA_IMAGE="${bad}"
+for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${DIGEST}@${DIGEST}" "x:t@${DIGEST^^}"; do
+    run_case "malformed dispatcher digest rejected: ${bad}" 'DISPATCHER_IMAGE digest must be sha256:' \
+        ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
 done
 
 run_case 'digest parsing preserves gateway image tag' ok \
@@ -283,6 +279,7 @@ run_case 'digest parsing preserves gateway image tag' ok \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
     RUNTIME_IMAGE_ID="docker-pullable://localhost:5000/async@${DIGEST}"
 assert_log "--set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=v1.0.0@${DIGEST}"
+assert_no_log 'docker buildx imagetools inspect'
 assert_log 'apiserver.image.tag=gateway-test'
 assert_log 'processor.image.tag=gateway-test'
 assert_log 'gc.image.tag=gateway-test'
