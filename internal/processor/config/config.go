@@ -176,6 +176,10 @@ type ResumableConfig struct {
 	// Postgres; the owner renews it at half this interval.
 	LeaseDuration time.Duration `yaml:"lease_duration"`
 
+	// CheckpointConcurrency bounds the parallel result checkpoints (one
+	// object-store PUT plus entry commits each) within one batch.
+	CheckpointConcurrency int `yaml:"checkpoint_concurrency"`
+
 	// FinalizeConcurrency bounds the parallel result-object fetches during
 	// resumable finalization.
 	FinalizeConcurrency int `yaml:"finalize_concurrency"`
@@ -194,6 +198,7 @@ type ResumableConfig struct {
 
 type ProcessorConfig struct {
 	// ExtraEndpoints adds deployment-specific inference paths to the default OpenAI endpoint allowlist.
+	// The multipart media endpoints (openai.IsMultipartMediaEndpoint) require dispatch_mode async.
 	ExtraEndpoints []string `yaml:"extra_endpoints"`
 
 	// TaskWaitTime is the timeout parameter used when dequeueing from the priority queue
@@ -464,10 +469,11 @@ func NewConfig() *ProcessorConfig {
 			PollInterval:      time.Second,
 		},
 		Resumable: ResumableConfig{
-			LeaseDuration:       5 * time.Minute,
-			FinalizeConcurrency: 16,
-			FinalizeTimeout:     30 * time.Minute,
-			RecoveryWindow:      5 * time.Minute,
+			LeaseDuration:         5 * time.Minute,
+			CheckpointConcurrency: 64,
+			FinalizeConcurrency:   16,
+			FinalizeTimeout:       30 * time.Minute,
+			RecoveryWindow:        5 * time.Minute,
 		},
 	}
 }
@@ -531,6 +537,9 @@ func (c *ProcessorConfig) Validate() error {
 	if c.Resumable.LeaseDuration < time.Second || c.Resumable.LeaseDuration%time.Second != 0 {
 		return fmt.Errorf("resumable.lease_duration must be a whole number of seconds >= 1s, got %s", c.Resumable.LeaseDuration)
 	}
+	if c.Resumable.CheckpointConcurrency <= 0 {
+		return fmt.Errorf("resumable.checkpoint_concurrency must be > 0")
+	}
 	if c.Resumable.FinalizeConcurrency <= 0 {
 		return fmt.Errorf("resumable.finalize_concurrency must be > 0")
 	}
@@ -557,6 +566,15 @@ func (c *ProcessorConfig) Validate() error {
 
 	if err := c.validateGateways(); err != nil {
 		return err
+	}
+	// Media endpoints reach multipart-only backends; only async dispatch, through
+	// llm-d-async's s3_multipart transform, can send them multipart bodies.
+	if !c.IsAsync() {
+		for _, e := range c.ExtraEndpoints {
+			if openai.IsMultipartMediaEndpoint(openai.Endpoint(e)) {
+				return fmt.Errorf("extra_endpoints: %s requires dispatch_mode %q", e, DispatchModeAsync)
+			}
+		}
 	}
 
 	return nil

@@ -64,6 +64,7 @@ func (p *Processor) finalizeResumableJob(
 	updater *StatusUpdater,
 	dbJob *db.BatchItem,
 	jobInfo *batch_types.JobInfo,
+	execCounts *openai.BatchRequestCounts,
 ) error {
 	logger := logr.FromContextOrDiscard(ctx)
 	logger.V(logging.INFO).Info("Starting finalization: resumable job")
@@ -83,10 +84,13 @@ func (p *Processor) finalizeResumableJob(
 	// CAS on the persisted status: a user cancel that persisted cancelling
 	// after execution finished, but before this write, wins, and the batch
 	// finalizes as cancelled from cancelling instead of being overwritten
-	// with finalizing and completed.
+	// with finalizing and completed. The write carries the execution counts:
+	// progress writes update the stored row only, so without them the
+	// document is built from dbJob's stale counts and request_counts loses
+	// the batch's progress for the whole finalization.
 	expected := openai.BatchStatusFinalizing
 	rowCancelled := false
-	rowStatus, err := updater.TransitionPersistentStatus(ioCtx, dbJob, openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+	rowStatus, err := updater.TransitionPersistentStatus(ioCtx, dbJob, openai.BatchStatusInProgress, openai.BatchStatusFinalizing, execCounts)
 	switch {
 	case err == nil:
 	case errors.Is(err, db.ErrConflict) && rowStatus == openai.BatchStatusCancelling:
