@@ -381,7 +381,7 @@ func TestTransitionPersistentStatus(t *testing.T) {
 		seedRow(t, dbClient, openai.BatchStatusInProgress, 2)
 		job := staleJob(t, 2)
 
-		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, job, openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, job, openai.BatchStatusInProgress, openai.BatchStatusFinalizing, nil)
 		if err != nil || got != openai.BatchStatusFinalizing {
 			t.Fatalf("TransitionPersistentStatus = (%s, %v), want (finalizing, nil)", got, err)
 		}
@@ -395,11 +395,30 @@ func TestTransitionPersistentStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("carries the execution counts into the transition", func(t *testing.T) {
+		dbClient := newMockBatchDBClient()
+		seedRow(t, dbClient, openai.BatchStatusInProgress, 2)
+		job := staleJob(t, 2)
+		counts := &openai.BatchRequestCounts{Total: 9, Completed: 7, Failed: 2}
+
+		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, job, openai.BatchStatusInProgress, openai.BatchStatusFinalizing, counts)
+		if err != nil || got != openai.BatchStatusFinalizing {
+			t.Fatalf("TransitionPersistentStatus = (%s, %v), want (finalizing, nil)", got, err)
+		}
+		var info openai.BatchStatusInfo
+		if err := json.Unmarshal(job.Status, &info); err != nil {
+			t.Fatalf("unmarshal dbJob status: %v", err)
+		}
+		if info.RequestCounts != *counts {
+			t.Fatalf("request counts = %+v, want %+v", info.RequestCounts, *counts)
+		}
+	})
+
 	t.Run("does not overwrite a cancelling row", func(t *testing.T) {
 		dbClient := newMockBatchDBClient()
 		seedRow(t, dbClient, openai.BatchStatusCancelling, 2)
 
-		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing, nil)
 		if !errors.Is(err, db.ErrConflict) || got != openai.BatchStatusCancelling {
 			t.Fatalf("TransitionPersistentStatus = (%s, %v), want (cancelling, ErrConflict)", got, err)
 		}
@@ -410,7 +429,7 @@ func TestTransitionPersistentStatus(t *testing.T) {
 		dbClient := newMockBatchDBClient()
 		seedRow(t, dbClient, openai.BatchStatusFinalizing, 2)
 
-		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing, nil)
 		if err != nil || got != openai.BatchStatusFinalizing {
 			t.Fatalf("TransitionPersistentStatus = (%s, %v), want (finalizing, nil)", got, err)
 		}
@@ -421,7 +440,7 @@ func TestTransitionPersistentStatus(t *testing.T) {
 		dbClient := newMockBatchDBClient()
 		seedRow(t, dbClient, openai.BatchStatusInProgress, 3)
 
-		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+		got, err := NewStatusUpdater(dbClient).TransitionPersistentStatus(ctx, staleJob(t, 2), openai.BatchStatusInProgress, openai.BatchStatusFinalizing, nil)
 		if !errors.Is(err, db.ErrConflict) || got != "" {
 			t.Fatalf("TransitionPersistentStatus = (%q, %v), want (\"\", ErrConflict)", got, err)
 		}

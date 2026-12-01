@@ -94,7 +94,7 @@ func TestTransitionPersistentStatusPostgres(t *testing.T) {
 			}
 
 			got, err := NewStatusUpdater(batchDB).TransitionPersistentStatus(ctx, job,
-				openai.BatchStatusInProgress, openai.BatchStatusFinalizing)
+				openai.BatchStatusInProgress, openai.BatchStatusFinalizing, nil)
 			if got != tt.wantStatus || (tt.wantErr == nil) != (err == nil) || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) {
 				t.Fatalf("TransitionPersistentStatus = (%s, %v), want (%s, %v)", got, err, tt.wantStatus, tt.wantErr)
 			}

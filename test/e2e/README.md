@@ -5,7 +5,7 @@ End-to-end tests for the batch-gateway. They run against a live deployment and c
 ## Prerequisites
 
 - `kubectl`, `helm`, `kind`, Docker or Podman
-- Go 1.27.3+
+- Go 1.27.4+
 - The vllm-vcr image (`ghcr.io/neuralmagic/vllm-vcr`, multi-arch: linux/amd64
   and linux/arm64). To test an unreleased vllm-vcr build it locally
   (`docker build --load -t ghcr.io/neuralmagic/vllm-vcr:dev .`) and set
@@ -116,6 +116,15 @@ The harness pins the official llm-d Async v1.0.0 release image, including its mu
 `TestDispatcher/BatchAPIHardKillRecovery` covers the composed Kubernetes path from the Files and Batch APIs through the Batch Processor, Async, inference, the Processor's replica-specific result queue, and durable output/error files. It complements llm-d Async PR #412's in-process/miniredis component coverage by force-deleting the sole Async pod only after every request is durably claimed, then verifying lease takeover, terminal counts, files, and externally visible deduplication.
 
 `TestDispatcher/QuotaPerTenant` covers per-tenant quotas end to end. The processor runs with `tenantMetadataKey: userid`, so each async request carries the job tenant, and the `sim-model-quota` queue (`sim-pool-quota`) has a `redis-quota` gate that admits one request per tenant every 10 seconds. Two tenants each submit three requests; the test checks that each tenant gets its own `quota:userid:<tenant>` key while the batches run and that neither batch finishes in under two windows.
+
+`TestDispatcherMedia` covers the multipart media endpoints. It needs an llm-d Async with the `s3_multipart` transform (llm-d/llm-d-async#548), which the pinned release image lacks, so its fixtures are opt-in:
+
+```bash
+ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE=~/src/llm-d-async make dev-deploy
+make test-e2e TEST_RUN=TestDispatcherMedia
+```
+
+This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-media` release with the transform (`test/e2e/dispatcher/helm-values-media.yaml`), and the media endpoints and `media-model` route (`test/e2e/dispatcher/processor-media-values.yaml`). The test uploads audio and an image through the Files API, refers to them as `s3://` references, and checks the SHA-256 that media-echo reports for every input it received, including an image it downloads through a presigned URL. It also checks that a reference to another tenant's upload fails the batch at ingestion. The test skips when the processor does not allow the media endpoints.
 
 The v1.0.0 chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
 

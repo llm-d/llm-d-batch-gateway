@@ -104,8 +104,9 @@ const maxTransitionAttempts = 3
 // row's current status document, the same fence the API server's cancel
 // takes, so a concurrent cancelling write cannot be overwritten: whichever
 // transition lands second sees a changed row. A row already in newStatus (a
-// re-run of the same transition) is left as is. dbJob.Status is refreshed
-// from the row either way.
+// re-run of the same transition) is left as is. counts, when non-nil, replace
+// the document's request counts, as in UpdatePersistentStatus. dbJob.Status is
+// refreshed from the row either way.
 //
 // It returns the row's lifecycle status. A row owned by another epoch, or in
 // any status other than fromStatus or newStatus, is not written and returns
@@ -114,6 +115,7 @@ func (s *StatusUpdater) TransitionPersistentStatus(
 	ctx context.Context,
 	dbJob *db.BatchItem,
 	fromStatus, newStatus openai.BatchStatus,
+	counts *openai.BatchRequestCounts,
 ) (openai.BatchStatus, error) {
 	if dbJob == nil {
 		return "", fmt.Errorf("dbJob is nil")
@@ -146,7 +148,7 @@ func (s *StatusUpdater) TransitionPersistentStatus(
 				dbJob.ID, info.Status, fromStatus, db.ErrConflict)
 		}
 
-		err = s.updatePersistentStatus(ctx, dbJob, newStatus, nil, nil, row.Status)
+		err = s.updatePersistentStatus(ctx, dbJob, newStatus, counts, nil, row.Status)
 		if err == nil {
 			return newStatus, nil
 		}

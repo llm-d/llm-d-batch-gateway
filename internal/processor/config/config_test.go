@@ -120,6 +120,9 @@ func TestNewConfig_Defaults(t *testing.T) {
 	if c.Resumable.LeaseDuration != 5*time.Minute {
 		t.Fatalf("Resumable.LeaseDuration = %v, want %v", c.Resumable.LeaseDuration, 5*time.Minute)
 	}
+	if c.Resumable.CheckpointConcurrency != 64 {
+		t.Fatalf("Resumable.CheckpointConcurrency = %d, want 64", c.Resumable.CheckpointConcurrency)
+	}
 	if c.Resumable.FinalizeConcurrency != 16 {
 		t.Fatalf("Resumable.FinalizeConcurrency = %d, want 16", c.Resumable.FinalizeConcurrency)
 	}
@@ -139,6 +142,7 @@ func TestProcessorConfig_Validate_Resumable(t *testing.T) {
 		{name: "negative lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = -time.Second }, wantErr: true},
 		{name: "sub-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 500 * time.Millisecond }, wantErr: true},
 		{name: "non-whole-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 1500 * time.Millisecond }, wantErr: true},
+		{name: "zero checkpoint concurrency", mutate: func(r *ResumableConfig) { r.CheckpointConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize concurrency", mutate: func(r *ResumableConfig) { r.FinalizeConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize timeout", mutate: func(r *ResumableConfig) { r.FinalizeTimeout = 0 }, wantErr: true},
 		{name: "tuned values are valid", mutate: func(r *ResumableConfig) {
@@ -180,6 +184,41 @@ func TestProcessorConfig_Validate_ExtraEndpoints(t *testing.T) {
 	c.ExtraEndpoints = []string{"/v1/classify?mode=test"}
 	if err := c.Validate(); err == nil {
 		t.Fatal("Validate() expected error for invalid extra endpoint")
+	}
+}
+
+func TestProcessorConfig_Validate_MediaEndpointsNeedAsync(t *testing.T) {
+	media := []string{"/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits"}
+	tests := []struct {
+		name    string
+		async   bool
+		extra   []string
+		wantErr bool
+	}{
+		{name: "async with media endpoints", async: true, extra: media},
+		{name: "sync without media endpoints", extra: []string{"/v1/classify"}},
+		{name: "sync with transcriptions", extra: []string{"/v1/classify", media[0]}, wantErr: true},
+		{name: "sync with image edits", extra: []string{media[2]}, wantErr: true},
+		{name: "sync with a prefixed media endpoint", extra: []string{"/api/v1/audio/transcriptions"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewConfig()
+			c.ExtraEndpoints = tt.extra
+			if tt.async {
+				c.DispatchMode = DispatchModeAsync
+				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"whisper": {InferencePoolName: "pool-a"}}
+			} else {
+				c.ModelGateways = validPerModelConfig()
+			}
+			err := c.Validate()
+			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "requires dispatch_mode")) {
+				t.Fatalf("Validate() error = %v, want a dispatch_mode error", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
 	}
 }
 
