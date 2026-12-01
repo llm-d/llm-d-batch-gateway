@@ -115,6 +115,9 @@ check_prerequisites() {
         *) die "ENABLE_DISPATCHER must be true or false." ;;
     esac
     if [ "${ENABLE_DISPATCHER}" = "true" ]; then
+        if [ -n "${DISPATCHER_VERSION:-}" ]; then
+            die "DISPATCHER_VERSION is no longer used. Set DISPATCHER_IMAGE and DISPATCHER_CHART_VERSION instead."
+        fi
         if [ "${ENABLE_GIE}" = "true" ]; then
             die "ENABLE_GIE=true cannot be combined with ENABLE_DISPATCHER=true. Use 'make dev-deploy-gie' or ENABLE_DISPATCHER=false ENABLE_GIE=true make dev-deploy for sync Router EPP."
         fi
@@ -174,6 +177,8 @@ check_prerequisites() {
         split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
         if [ -z "${DISPATCHER_IMAGE_DIGEST}" ]; then
             local digest
+            docker buildx version >/dev/null 2>&1 ||
+                die "Resolving DISPATCHER_IMAGE requires Docker Buildx; install it or set DISPATCHER_IMAGE to a tag@sha256 digest."
             digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${DISPATCHER_IMAGE}") ||
                 die "Could not resolve DISPATCHER_IMAGE ${DISPATCHER_IMAGE}; set it to a reachable image or pin a tag@sha256 digest."
             if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then

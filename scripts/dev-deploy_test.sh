@@ -31,6 +31,10 @@ if [[ "${1:-}" == "--case" ]]; then
             return
         fi
         record "docker $*"
+        if [[ "${1:-} ${2:-}" == 'buildx version' ]]; then
+            [[ "${BUILDX_MISSING:-false}" != true ]]
+            return
+        fi
         if [[ "${1:-} ${2:-} ${3:-}" == 'buildx imagetools inspect' ]]; then
             [[ "${RESOLVE_FAIL:-false}" != true ]] || return 1
             printf '%s' "${MOCK_DIGEST:-sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c}"
@@ -160,9 +164,13 @@ run_case() {
     elif [[ "${expected}" == runtime-digest-error && "${status}" != 0 ]] && \
         grep -Fq 'expected digest sha256:' "${TEST_TMP}/output"; then
         printf 'ok   - %s (runtime verification rejected image)\n' "${name}"
-    elif [[ "${expected}" == resolve-error || "${expected}" == invalid-digest-error ]] && \
+    elif [[ "${expected}" == resolve-error || "${expected}" == invalid-digest-error || "${expected}" == buildx-error ]] && \
         [[ "${status}" != 0 ]] && \
-        grep -Fq "$([[ "${expected}" == resolve-error ]] && echo 'Could not resolve DISPATCHER_IMAGE' || echo 'DISPATCHER_IMAGE resolved to an invalid digest')" "${TEST_TMP}/output" && \
+        grep -Fq "$(case "${expected}" in
+            resolve-error) echo 'Could not resolve DISPATCHER_IMAGE' ;;
+            invalid-digest-error) echo 'DISPATCHER_IMAGE resolved to an invalid digest' ;;
+            buildx-error) echo 'Resolving DISPATCHER_IMAGE requires Docker Buildx' ;;
+        esac)" "${TEST_TMP}/output" && \
         ! grep -Fq 'ensure_cluster' "${TEST_LOG}"; then
         printf 'ok   - %s (before cluster work)\n' "${name}"
     elif [[ "${expected}" != ok && "${status}" != 0 ]] && \
@@ -196,6 +204,7 @@ for existing in false true; do
     assert_log 'processor.config.modelGateways.sim-model.url=http://vllm-sim.default.svc.cluster.local:8000'
     assert_log 'processor.config.modelGateways.sim-model-b.url=http://vllm-sim-b.default.svc.cluster.local:8000'
     assert_no_log 'dispatcher'
+    assert_no_log 'docker buildx imagetools inspect'
 
     run_case "explicit async (existing release: ${existing})" ok ENABLE_DISPATCHER=true EXISTING_RELEASE="${existing}"
     assert_log 'helm upgrade --install dispatcher '
@@ -262,6 +271,8 @@ assert_no_log 'docker buildx imagetools inspect'
 
 run_case 'registry resolution failure stops before cluster work' resolve-error \
     ENABLE_DISPATCHER=true RESOLVE_FAIL=true
+run_case 'missing buildx rejected before cluster work' buildx-error \
+    ENABLE_DISPATCHER=true BUILDX_MISSING=true
 run_case 'invalid resolved digest stops before cluster work' invalid-digest-error \
     ENABLE_DISPATCHER=true MOCK_DIGEST=invalid
 assert_no_log 'ensure_cluster'
@@ -273,6 +284,8 @@ for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${DIGEST}@${DIGEST}" "x:t@${DIGEST^^}"; 
     run_case "malformed dispatcher digest rejected: ${bad}" 'DISPATCHER_IMAGE digest must be sha256:' \
         ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
 done
+run_case 'removed DISPATCHER_VERSION rejected before cluster work' 'DISPATCHER_VERSION is no longer used' \
+    ENABLE_DISPATCHER=true DISPATCHER_VERSION=v1.0.0
 
 run_case 'digest parsing preserves gateway image tag' ok \
     ENABLE_DISPATCHER=true \

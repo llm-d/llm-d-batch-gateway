@@ -85,7 +85,7 @@ make test-e2e
 | `TEST_SIM_CONTROL_PORT`   | `8001`                           | vllm-vcr control API port on the simulator services        |
 | `TEST_DISPATCHER_RELEASE` | `dispatcher`                     | Helm release of the Async dispatcher (builds the default pod selector) |
 | `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=$TEST_DISPATCHER_RELEASE,app.kubernetes.io/name=llm-d-async` | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes |
-| `TEST_DISPATCHER_IMAGE`   | image from the dispatcher Deployment | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
+| `TEST_DISPATCHER_IMAGE`   | image from the selected dispatcher pod | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
 | `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` |
 | `TEST_CHART_PATH`         | `../../charts/batch-gateway`     | Path to the Helm chart (used by HelmUpgrade tests)         |
 
@@ -111,7 +111,7 @@ ENABLE_DISPATCHER=true make dev-deploy
 ENABLE_DISPATCHER=true make test-e2e TEST_RUN=TestDispatcher
 ```
 
-The harness uses the llm-d Async `main` image and the chart published from `main` as `v0`. Before any cluster work, it resolves the image tag to a SHA-256 digest and deploys that immutable artifact to every dispatcher release. The hard-kill test reads the deployed image when `TEST_DISPATCHER_IMAGE` is unset, requires a digest-pinned reference, and checks that the replacement runs the same runtime image as the original pod. Set `DISPATCHER_IMAGE=registry/image:tag@sha256:<digest>` to reproduce a particular image; `DISPATCHER_CHART_VERSION` can pin a chart version. Local `DISPATCHER_SOURCE` builds remain preloaded into Kind with `imagePullPolicy: Never`. The `main` image and `v0` chart tags move independently, so release branches should pin the async image and chart used by that release.
+The harness uses the llm-d Async `main` image and the chart published from `main` as `v0`. Before any cluster work, it resolves the image tag to a SHA-256 digest and deploys that immutable artifact to every dispatcher release. The hard-kill test reads the selected pod's image when `TEST_DISPATCHER_IMAGE` is unset, requires a digest-pinned reference, and checks that the replacement runs the same runtime image as the original pod. Set `DISPATCHER_IMAGE=registry/image:tag@sha256:<digest>` to reproduce a particular image; `DISPATCHER_CHART_VERSION` can pin a chart version. `DISPATCHER_VERSION` is no longer used. Local `DISPATCHER_SOURCE` builds remain preloaded into Kind with `imagePullPolicy: Never`; the hard-kill test still requires a registry-pinned image and will reject a `dev-local` build. The `main` image and `v0` chart tags move independently, so release branches should pin the async image and chart used by that release.
 
 `TestDispatcher/BatchAPIHardKillRecovery` covers the composed Kubernetes path from the Files and Batch APIs through the Batch Processor, Async, inference, the Processor's replica-specific result queue, and durable output/error files. It complements llm-d Async PR #412's in-process/miniredis component coverage by force-deleting the sole Async pod only after every request is durably claimed, then verifying lease takeover, terminal counts, files, and externally visible deduplication.
 

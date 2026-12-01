@@ -29,8 +29,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// With no override, the hard-kill test reads the digest-pinned image from the
-// dispatcher Deployment. TEST_DISPATCHER_IMAGE can require a specific artifact.
+// With no override, the hard-kill test reads the image from the pod selected
+// by TEST_DISPATCHER_POD_SELECTOR. TEST_DISPATCHER_IMAGE can require a specific artifact.
 var durableAsyncImage = getEnvOrDefault("TEST_DISPATCHER_IMAGE", "")
 
 type asyncPod struct {
@@ -343,18 +343,23 @@ var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // before the test submits requests or deletes a pod.
 func hardKillConfig(t *testing.T) time.Duration {
 	t.Helper()
+	source := "TEST_DISPATCHER_IMAGE"
 	if durableAsyncImage == "" {
-		release := getEnvOrDefault("TEST_DISPATCHER_RELEASE", "dispatcher")
-		out, err := exec.Command("kubectl", "get", "deployment", release+"-llm-d-async",
-			"-n", testNamespace, "-o", `jsonpath={.spec.template.spec.containers[?(@.name=="llm-d-async")].image}`).CombinedOutput()
+		source = "selected dispatcher pod"
+		pods, err := listAsyncPods(t)
 		if err != nil {
-			t.Fatalf("read dispatcher Deployment image: %v\n%s", err, out)
+			t.Fatalf("read %s image: %v", source, err)
 		}
-		durableAsyncImage = strings.TrimSpace(string(out))
+		for _, pod := range pods {
+			if pod.Ready {
+				durableAsyncImage = pod.Image
+				break
+			}
+		}
 	}
 	_, digest, _ := strings.Cut(durableAsyncImage, "@")
 	if !sha256Digest.MatchString(digest) {
-		t.Fatalf("TEST_DISPATCHER_IMAGE %q must be pinned by a SHA-256 digest (image@sha256:<64 hex>)", durableAsyncImage)
+		t.Fatalf("%s image %q must be pinned by a SHA-256 digest (image@sha256:<64 hex>)", source, durableAsyncImage)
 	}
 	raw := getEnvOrDefault("TEST_DISPATCHER_RECLAIM_TIMEOUT", "30s")
 	reclaimTimeout, err := time.ParseDuration(raw)
@@ -368,18 +373,53 @@ func hardKillConfig(t *testing.T) time.Duration {
 // platform manifest (OpenShift). Both pods must run the same immutable image.
 func assertDurableAsyncImage(t *testing.T, pod asyncPod, originalImageID string) string {
 	t.Helper()
-	if pod.Image != durableAsyncImage {
-		t.Fatalf("Async pod %s image = %q, want exact artifact %q", pod.Name, pod.Image, durableAsyncImage)
-	}
-	_, runtimeDigest, _ := strings.Cut(pod.ImageID, "@")
-	if !sha256Digest.MatchString(runtimeDigest) {
-		t.Fatalf("Async pod %s runtime imageID = %q, want a SHA-256 digest", pod.Name, pod.ImageID)
-	}
-	if originalImageID != "" && pod.ImageID != originalImageID {
-		t.Fatalf("Async pod %s runtime imageID = %q, want original imageID %q", pod.Name, pod.ImageID, originalImageID)
+	if err := checkDurableAsyncImage(pod, durableAsyncImage, originalImageID); err != nil {
+		t.Fatal(err)
 	}
 	t.Logf("verified Async pod %s image=%s imageID=%s", pod.Name, pod.Image, pod.ImageID)
 	return pod.ImageID
+}
+
+func checkDurableAsyncImage(pod asyncPod, expectedImage, originalImageID string) error {
+	if pod.Image != expectedImage {
+		return fmt.Errorf("Async pod %s image = %q, want exact artifact %q", pod.Name, pod.Image, expectedImage)
+	}
+	_, runtimeDigest, _ := strings.Cut(pod.ImageID, "@")
+	if !sha256Digest.MatchString(runtimeDigest) {
+		return fmt.Errorf("Async pod %s runtime imageID = %q, want a SHA-256 digest", pod.Name, pod.ImageID)
+	}
+	if originalImageID != "" && pod.ImageID != originalImageID {
+		return fmt.Errorf("Async pod %s runtime imageID = %q, want original imageID %q", pod.Name, pod.ImageID, originalImageID)
+	}
+	return nil
+}
+
+func TestDurableAsyncImageValidation(t *testing.T) {
+	index := "sha256:" + strings.Repeat("a", 64)
+	child := "sha256:" + strings.Repeat("b", 64)
+	other := "sha256:" + strings.Repeat("c", 64)
+	image := "ghcr.io/llm-d/llm-d-async:main@" + index
+	childID := "ghcr.io/llm-d/llm-d-async@" + child
+	for _, tc := range []struct {
+		name        string
+		pod         asyncPod
+		originalID  string
+		wantFailure bool
+	}{
+		{"kind index", asyncPod{Image: image, ImageID: "ghcr.io/llm-d/llm-d-async@" + index}, "", false},
+		{"OpenShift child", asyncPod{Image: image, ImageID: childID}, "", false},
+		{"replacement same child", asyncPod{Image: image, ImageID: childID}, childID, false},
+		{"replacement different child", asyncPod{Image: image, ImageID: "ghcr.io/llm-d/llm-d-async@" + other}, childID, true},
+		{"different pod image", asyncPod{Image: "other:tag@" + index, ImageID: childID}, "", true},
+		{"missing runtime digest", asyncPod{Image: image, ImageID: "other:tag"}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkDurableAsyncImage(tc.pod, image, tc.originalID)
+			if (got != nil) != tc.wantFailure {
+				t.Fatalf("checkDurableAsyncImage() error = %v, wantFailure = %t", got, tc.wantFailure)
+			}
+		})
+	}
 }
 
 func waitForClaims(t *testing.T, rdb *redis.Client, want int, previousOwners map[string]string, timeout time.Duration) asyncClaimSnapshot {
