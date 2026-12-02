@@ -100,6 +100,9 @@ func TestNewConfig_Defaults(t *testing.T) {
 	if c.SendFairnessHeader {
 		t.Fatalf("SendFairnessHeader = true, want false by default")
 	}
+	if c.TenantMetadataKey != "" {
+		t.Fatalf("TenantMetadataKey = %q, want empty (off) by default", c.TenantMetadataKey)
+	}
 	if c.RouteKeyMethod != RouteKeyMethodBare {
 		t.Fatalf("RouteKeyMethod = %q, want empty (bare) by default", c.RouteKeyMethod)
 	}
@@ -116,6 +119,9 @@ func TestNewConfig_Defaults(t *testing.T) {
 	}
 	if c.Resumable.LeaseDuration != 5*time.Minute {
 		t.Fatalf("Resumable.LeaseDuration = %v, want %v", c.Resumable.LeaseDuration, 5*time.Minute)
+	}
+	if c.Resumable.CheckpointConcurrency != 64 {
+		t.Fatalf("Resumable.CheckpointConcurrency = %d, want 64", c.Resumable.CheckpointConcurrency)
 	}
 	if c.Resumable.FinalizeConcurrency != 16 {
 		t.Fatalf("Resumable.FinalizeConcurrency = %d, want 16", c.Resumable.FinalizeConcurrency)
@@ -136,6 +142,7 @@ func TestProcessorConfig_Validate_Resumable(t *testing.T) {
 		{name: "negative lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = -time.Second }, wantErr: true},
 		{name: "sub-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 500 * time.Millisecond }, wantErr: true},
 		{name: "non-whole-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 1500 * time.Millisecond }, wantErr: true},
+		{name: "zero checkpoint concurrency", mutate: func(r *ResumableConfig) { r.CheckpointConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize concurrency", mutate: func(r *ResumableConfig) { r.FinalizeConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize timeout", mutate: func(r *ResumableConfig) { r.FinalizeTimeout = 0 }, wantErr: true},
 		{name: "tuned values are valid", mutate: func(r *ResumableConfig) {
@@ -177,6 +184,100 @@ func TestProcessorConfig_Validate_ExtraEndpoints(t *testing.T) {
 	c.ExtraEndpoints = []string{"/v1/classify?mode=test"}
 	if err := c.Validate(); err == nil {
 		t.Fatal("Validate() expected error for invalid extra endpoint")
+	}
+}
+
+func TestProcessorConfig_Validate_MediaEndpointsNeedAsync(t *testing.T) {
+	media := []string{"/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits"}
+	tests := []struct {
+		name    string
+		async   bool
+		extra   []string
+		wantErr bool
+	}{
+		{name: "async with media endpoints", async: true, extra: media},
+		{name: "sync without media endpoints", extra: []string{"/v1/classify"}},
+		{name: "sync with transcriptions", extra: []string{"/v1/classify", media[0]}, wantErr: true},
+		{name: "sync with image edits", extra: []string{media[2]}, wantErr: true},
+		{name: "sync with a prefixed media endpoint", extra: []string{"/api/v1/audio/transcriptions"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewConfig()
+			c.ExtraEndpoints = tt.extra
+			if tt.async {
+				c.DispatchMode = DispatchModeAsync
+				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"whisper": {InferencePoolName: "pool-a"}}
+			} else {
+				c.ModelGateways = validPerModelConfig()
+			}
+			err := c.Validate()
+			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "requires dispatch_mode")) {
+				t.Fatalf("Validate() error = %v, want a dispatch_mode error", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestProcessorConfig_Validate_FileClientType(t *testing.T) {
+	tests := []struct {
+		ftype   string
+		wantErr bool
+	}{
+		{ftype: "fs"},
+		{ftype: "s3"},
+		{ftype: "gcs"},
+		{ftype: "mock"},
+		{ftype: "", wantErr: true},
+		{ftype: "xyz", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run("type="+tt.ftype, func(t *testing.T) {
+			c := NewConfig()
+			c.ModelGateways = validPerModelConfig()
+			c.FileClientCfg.Type = tt.ftype
+
+			err := c.Validate()
+			if tt.wantErr && err == nil {
+				t.Fatalf("Validate() error = nil, want error for file_client.type %q", tt.ftype)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() unexpected error for file_client.type %q: %v", tt.ftype, err)
+			}
+		})
+	}
+}
+
+func TestProcessorConfig_Validate_PostgreSQLPoolMaxConnections(t *testing.T) {
+	tests := []struct {
+		name           string
+		maxConnections int
+		wantErr        bool
+	}{
+		{name: "default keeps the pgx default", maxConnections: 0},
+		{name: "explicit value", maxConnections: 8},
+		{name: "negative is rejected", maxConnections: -1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewConfig()
+			c.ModelGateways = validPerModelConfig()
+			c.DBClientCfg.PostgreSQLCfg.Pool.MaxConnections = tt.maxConnections
+
+			err := c.Validate()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "db_client.postgresql.pool") {
+					t.Fatalf("Validate() error = %v, want db_client.postgresql.pool error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
 	}
 }
 
@@ -709,7 +810,12 @@ model_gateways:
     tls_insecure_skip_verify: true
 default_output_expiration_seconds: 86400
 send_fairness_header: true
+tenant_metadata_key: userid
 route_key_method: tenant
+db_client:
+  postgresql:
+    pool:
+      max_connections: 8
 `)
 
 	if err := os.WriteFile(path, yamlData, 0o600); err != nil {
@@ -719,6 +825,9 @@ route_key_method: tenant
 	c := NewConfig()
 	if err := c.LoadFromYAML(path); err != nil {
 		t.Fatalf("LoadFromYAML() error: %v", err)
+	}
+	if got := c.DBClientCfg.PostgreSQLCfg.Pool.MaxConnections; got != 8 {
+		t.Fatalf("DBClientCfg.PostgreSQLCfg.Pool.MaxConnections = %d, want 8", got)
 	}
 
 	if c.PollInterval != 2*time.Second {
@@ -783,6 +892,9 @@ route_key_method: tenant
 	}
 	if !c.SendFairnessHeader {
 		t.Fatalf("SendFairnessHeader = false, want true")
+	}
+	if c.TenantMetadataKey != "userid" {
+		t.Fatalf("TenantMetadataKey = %q, want %q", c.TenantMetadataKey, "userid")
 	}
 	if c.RouteKeyMethod != RouteKeyMethodTenant {
 		t.Fatalf("RouteKeyMethod = %q, want %q", c.RouteKeyMethod, RouteKeyMethodTenant)
@@ -875,6 +987,32 @@ func TestValidate_RouteKeyMethod(t *testing.T) {
 	c.RouteKeyMethod = RouteKeyMethod("geography")
 	if err := c.Validate(); err == nil {
 		t.Fatal("Validate() expected error for unknown route_key_method, got nil")
+	}
+}
+
+func TestValidate_TenantMetadataKey(t *testing.T) {
+	tests := []struct {
+		key     string
+		wantErr bool
+	}{
+		{key: "", wantErr: false},
+		{key: "userid", wantErr: false},
+		{key: "tenant_id", wantErr: false},
+		// Trace context injection would overwrite the tenant under these keys.
+		{key: "traceparent", wantErr: true},
+		{key: "tracestate", wantErr: true},
+		{key: "TraceParent", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			c := NewConfig()
+			c.DispatchMode = DispatchModeSync
+			c.ModelGateways = validPerModelConfig()
+			c.TenantMetadataKey = tt.key
+			if err := c.Validate(); (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() with tenant_metadata_key %q: err = %v, wantErr %v", tt.key, err, tt.wantErr)
+			}
+		})
 	}
 }
 
