@@ -79,14 +79,28 @@ func (p *Processor) finalizeResumableJob(
 	resumable := true
 	dbJob.ExpectedResumable = &resumable
 
-	// in_progress → finalizing, before artifact assembly so the API server
-	// can reject cancel requests once finalization has begun. It carries the
-	// execution counts: progress writes update the stored row only, so
-	// without them the document is built from dbJob's stale counts and
-	// request_counts loses the batch's progress for the whole finalization.
-	if err := updater.UpdatePersistentStatus(ioCtx, dbJob, openai.BatchStatusFinalizing, execCounts, nil); err != nil {
+	// Enter (or re-enter after an interrupted assembly) finalizing before
+	// artifact assembly so the API server can reject new cancel requests. The
+	// transition is fenced on the source status as well as ownership: an
+	// accepted concurrent cancellation must never be overwritten by this owner.
+	expectedStatus := p.getJobStatus(dbJob)
+	if expectedStatus != openai.BatchStatusInProgress && expectedStatus != openai.BatchStatusFinalizing {
+		return fmt.Errorf("refuse transition from %s to finalizing: %w", expectedStatus, db.ErrConflict)
+	}
+	finalizingDoc, err := updater.BuildStatus(dbJob, openai.BatchStatusFinalizing, execCounts, nil)
+	if err != nil {
+		return fmt.Errorf("build finalizing status: %w", err)
+	}
+	if err := p.resumable.TransitionResumableBatchStatus(ioCtx, &db.ResumableStatusTransition{
+		BatchID:        dbJob.ID,
+		ProcessorID:    p.processorID,
+		Epoch:          dbJob.Epoch,
+		ExpectedStatus: string(expectedStatus),
+		Status:         finalizingDoc,
+	}); err != nil {
 		return fmt.Errorf("failed to update job status to finalizing: %w", err)
 	}
+	dbJob.Status = finalizingDoc
 
 	counts, outputFileID, errorFileID, err := p.assembleResumableArtifacts(ioCtx, dbJob, jobInfo, "")
 	if err != nil {
