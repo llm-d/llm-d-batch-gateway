@@ -642,6 +642,30 @@ func TestFinalizeResumableBatchPG(t *testing.T) {
 	})
 }
 
+func TestTransitionResumableBatchStatusPG(t *testing.T) {
+	env := newResumablePgEnv(t)
+	const id = "batch-status-transition"
+	epoch := env.activate(t, id)
+	doc := []byte(`{"status":"finalizing","request_counts":{"total":2,"completed":2}}`)
+
+	transition := &api.ResumableStatusTransition{
+		BatchID: id, ProcessorID: testProcessorID, Epoch: epoch,
+		ExpectedStatus: "in_progress", Status: doc,
+	}
+	if err := env.store.TransitionResumableBatchStatus(env.ctx, transition); err != nil {
+		t.Fatalf("TransitionResumableBatchStatus: %v", err)
+	}
+	if err := env.store.RenewResumableBatchLease(env.ctx, id, testProcessorID, epoch, time.Minute); err != nil {
+		t.Fatalf("transition released ownership: %v", err)
+	}
+
+	stale := *transition
+	stale.ExpectedStatus = "in_progress"
+	if err := env.store.TransitionResumableBatchStatus(env.ctx, &stale); !errors.Is(err, api.ErrConflict) {
+		t.Fatalf("stale source status: expected ErrConflict, got %v", err)
+	}
+}
+
 // failingQueryRowPool wraps a pgxPool and fails every QueryRow whose SQL
 // contains failSQL with err — used to inject a transient verification-query
 // failure deterministically.

@@ -258,6 +258,28 @@ func TestMockResumableStore_Finalize(t *testing.T) {
 	})
 }
 
+func TestMockResumableStore_TransitionStatus(t *testing.T) {
+	ctx := context.Background()
+	transition := &api.ResumableStatusTransition{
+		BatchID: "job-1", ProcessorID: "proc-1", Epoch: activationEpoch,
+		ExpectedStatus: "in_progress", Status: []byte(`{"status":"finalizing"}`),
+	}
+
+	store, _ := seedActivated(t)
+	if err := store.TransitionResumableBatchStatus(ctx, transition); err != nil {
+		t.Fatalf("transition: %v", err)
+	}
+	if err := store.RenewResumableBatchLease(ctx, "job-1", "proc-1", activationEpoch, activationLeaseTTL); err != nil {
+		t.Fatalf("transition released ownership: %v", err)
+	}
+
+	store, _ = seedActivated(t)
+	store.SetBatchStatus("job-1", "cancelling")
+	if err := store.TransitionResumableBatchStatus(ctx, transition); !errors.Is(err, api.ErrConflict) {
+		t.Fatalf("cancelled source: expected ErrConflict, got %v", err)
+	}
+}
+
 func TestMockResumableStore_Requeue(t *testing.T) {
 	ctx := context.Background()
 
