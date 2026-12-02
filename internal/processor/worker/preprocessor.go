@@ -25,7 +25,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,6 +117,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 	modelToSafe := make(map[string]string) // to map the model ID to a safe file name
 
 	seenCustomIDs := make(map[string]struct{})
+	dispatchDeadline := requestDeadline(ctx, jobInfo)
 
 	// streaming loop
 	// Reject unregistered models at ingestion. Per-model sync gateways resolve
@@ -218,6 +221,10 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 			}
 		}
 
+		if err := p.validateGCSFileForDispatch(requestMeta, dispatchDeadline); err != nil {
+			return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+		}
+
 		manifest.add(manifestEntry{
 			Ordinal:   lineCount - 1,
 			CustomID:  requestMeta.CustomID,
@@ -286,6 +293,7 @@ type requestMeta struct {
 	CustomID   string
 	ModelID    string
 	PrefixHash uint32
+	gcsFile    string
 }
 
 // extractAndValidateLine parses and validates a request line and returns the
@@ -323,7 +331,8 @@ func extractAndValidateLine(line []byte, endpointAllowlist openai.EndpointAllowl
 	if req.Body.Stream != nil && *req.Body.Stream {
 		return requestMeta{}, fmt.Errorf("streaming is not supported in batch requests (model: %s)", req.Body.Model)
 	}
-	if err := media.check(trimmedLine, req.URL); err != nil {
+	gcsFile, err := media.check(trimmedLine, req.URL)
+	if err != nil {
 		return requestMeta{}, err
 	}
 
@@ -348,7 +357,151 @@ func extractAndValidateLine(line []byte, endpointAllowlist openai.EndpointAllowl
 		CustomID:   req.CustomID,
 		ModelID:    req.Body.Model,
 		PrefixHash: prefixHash,
+		gcsFile:    gcsFile,
 	}, nil
+}
+
+// requestDeadline returns the deadline that signed GCS URLs must outlive. It
+// uses the SLO deadline, then the batch expiry, then the default deadline that
+// Submit applies. The check runs at preprocessing time, not when each request
+// is sent, so it only rejects bad URLs early. llm-d-async checks the expiry
+// again against the real request deadline before it sends each request.
+func requestDeadline(ctx context.Context, jobInfo *batch_types.JobInfo) time.Time {
+	if deadline, ok := ctx.Deadline(); ok {
+		return deadline
+	}
+	if jobInfo != nil && jobInfo.BatchJob != nil && jobInfo.BatchJob.ExpiresAt != nil {
+		return time.Unix(*jobInfo.BatchJob.ExpiresAt, 0)
+	}
+	return time.Now().Add(inference.DefaultAsyncRequestDeadline)
+}
+
+func (p *Processor) validateGCSFileForDispatch(meta requestMeta, deadline time.Time) error {
+	if meta.gcsFile == "" {
+		return nil
+	}
+	if p.cfg.AsyncProviderFor(meta.ModelID) == "" {
+		return fmt.Errorf("model %q has no provider for signed GCS URLs in body.file: set Helm field processor.config.asyncDispatch.models.%s.provider", meta.ModelID, meta.ModelID)
+	}
+	if err := validateGCSURI(meta.gcsFile, p.cfg.AsyncDispatchConfig.GCSSignedURLHosts, deadline); err != nil {
+		return err
+	}
+	return nil
+}
+
+func isAudioEndpoint(endpoint string) bool {
+	return strings.HasSuffix(endpoint, openai.EndpointAudioTranscriptions.String()) ||
+		strings.HasSuffix(endpoint, openai.EndpointAudioTranslations.String())
+}
+
+func validateGCSURI(signedURL string, hosts []string, deadline time.Time) error {
+	parsed, err := url.Parse(signedURL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil ||
+		parsed.Path == "" || parsed.Path == "/" || parsed.RawQuery == "" || parsed.Fragment != "" {
+		return fmt.Errorf("body.file must be an HTTPS URL for a GCS object")
+	}
+	if !hasGCSBucketAndObject(parsed.Host, parsed.Path) {
+		return fmt.Errorf("body.file must identify a GCS bucket and object")
+	}
+	if !allowedGCSHost(parsed.Host, hosts) {
+		return fmt.Errorf("body.file host is not allowed: allowed hosts are set in Helm field processor.config.asyncDispatch.gcsSignedURLHosts")
+	}
+
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return fmt.Errorf("body.file has an invalid query string")
+	}
+	signature := singleQueryValue(query, "X-Goog-Signature")
+	if signature == "" {
+		return fmt.Errorf("body.file is missing a signature")
+	}
+	if singleQueryValue(query, "X-Goog-Date") == "" || singleQueryValue(query, "X-Goog-Expires") == "" {
+		return fmt.Errorf("body.file is missing required V4 expiry fields")
+	}
+	switch singleQueryValue(query, "X-Goog-Algorithm") {
+	case "GOOG4-RSA-SHA256":
+		if !isHexSignature(signature) || len(signature)%2 != 0 {
+			return fmt.Errorf("body.file has an invalid signature")
+		}
+	case "GOOG4-HMAC-SHA256":
+		if !isHexSignature(signature) || len(signature) != 64 {
+			return fmt.Errorf("body.file has an invalid signature")
+		}
+	default:
+		return fmt.Errorf("body.file has an invalid signature")
+	}
+	if singleQueryValue(query, "X-Goog-Credential") == "" || singleQueryValue(query, "X-Goog-SignedHeaders") == "" {
+		return fmt.Errorf("body.file has an invalid signature")
+	}
+
+	activeAt, expiry, err := signedGCSURLTimes(query)
+	if err != nil {
+		return fmt.Errorf("body.file has an invalid expiry")
+	}
+	if activeAt.After(time.Now().UTC().Add(gcsV4ActivationSkew)) {
+		return fmt.Errorf("body.file is not active yet")
+	}
+	if !expiry.After(deadline) {
+		return fmt.Errorf("body.file expires at or before the request deadline")
+	}
+	return nil
+}
+
+func hasGCSBucketAndObject(host, path string) bool {
+	objectPath := strings.TrimPrefix(path, "/")
+	if strings.HasSuffix(strings.ToLower(host), ".storage.googleapis.com") {
+		return objectPath != ""
+	}
+	bucket, object, found := strings.Cut(objectPath, "/")
+	return found && bucket != "" && object != ""
+}
+
+func allowedGCSHost(host string, hosts []string) bool {
+	for _, allowed := range hosts {
+		if strings.EqualFold(host, allowed) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexSignature(signature string) bool {
+	if signature == "" {
+		return false
+	}
+	for _, c := range signature {
+		isHex := '0' <= c && c <= '9' ||
+			'a' <= c && c <= 'f' ||
+			'A' <= c && c <= 'F'
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func singleQueryValue(query url.Values, name string) string {
+	values := query[name]
+	if len(values) != 1 {
+		return ""
+	}
+	return values[0]
+}
+
+const gcsV4ActivationSkew = 15 * time.Minute
+
+const maxGCSV4ExpiresSeconds = 604800
+
+func signedGCSURLTimes(query url.Values) (time.Time, time.Time, error) {
+	start, err := time.Parse("20060102T150405Z", singleQueryValue(query, "X-Goog-Date"))
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	seconds, err := strconv.Atoi(singleQueryValue(query, "X-Goog-Expires"))
+	if err != nil || seconds <= 0 || seconds > maxGCSV4ExpiresSeconds {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid expiry duration")
+	}
+	return start, start.Add(time.Duration(seconds) * time.Second), nil
 }
 
 func writeModelMappings(jobRootDir string, modelToSafe map[string]string, lineCount, rejectedCount int64) error {

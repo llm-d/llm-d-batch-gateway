@@ -258,6 +258,73 @@ checkpoint may therefore cause inference to run again. SQL does not preserve
 completed results across the crash window and should not be treated as
 Redis-equivalent recovery.
 
+### Signed GCS audio media
+
+Audio batch requests keep using `body.file`. For signed GCS media, put the signed URL in `body.file`:
+
+```json
+{
+  "custom_id": "audio-1",
+  "method": "POST",
+  "url": "/v1/audio/transcriptions",
+  "body": {
+    "model": "whisper",
+    "file": "https://storage.googleapis.com/<bucket>/<object>?<signed-query>",
+    "response_format": "json"
+  }
+}
+```
+
+For `/v1/audio/transcriptions` and `/v1/audio/translations`, the processor requires
+`processor.config.dispatchMode: async`. Enable the endpoint through `global.extraEndpoints`, as
+described in [Media endpoints](#media-endpoints). The processor validates the signed URL’s required V4 fields,
+signature format, expiry, and host against `processor.config.asyncDispatch.gcsSignedURLHosts`.
+Only signed `https://` GCS URLs from configured hosts are supported. Both GCS V4 signing
+algorithms are accepted: `GOOG4-RSA-SHA256` and `GOOG4-HMAC-SHA256`.
+
+Set each model’s `processor.config.asyncDispatch.models.<model>.provider` to exactly match an
+entry in the downstream transform’s `parameters.providers` list. Before dispatch, the processor
+rewrites the signed GCS `body.file` value to `payload.gcs_uri` and sends `metadata.provider`;
+llm-d-async’s `gcs_file_multipart` transform then downloads the object and sends the bytes to
+vLLM as multipart `file` data. Existing `s3://` and inline `data:` `body.file` requests continue
+to use llm-d-async’s `s3_multipart` transform.
+
+```yaml
+processor:
+  config:
+    dispatchMode: async
+    asyncDispatch:
+      gcsSignedURLHosts:
+        - storage.googleapis.com
+      models:
+        whisper:
+          inferencePoolName: whisper-pool
+          provider: whisper-file
+```
+
+Configure the llm-d-async transform on its separately deployed chart. Add this entry to the existing `requestTransforms` list and keep the existing `s3_multipart` entry. Use a provider value unique to `gcs_file_multipart`; if `gcs_uri_multipart` also matches the same provider and runs first, it sends the URL as a multipart `url` field instead of downloading bytes for the `file` field:
+
+```yaml
+ap:
+  transformConfig:
+    requestTransforms:
+      - name: gcs-media
+        type: gcs_file_multipart
+        parameters:
+          providers: ["whisper-file"]
+          allowedHosts: '["storage.googleapis.com"]'
+          maxFileBytes: "4194304"
+```
+
+`parameters.maxFileBytes` is a hard per-file download cap, and `4194304` (4 MiB) is only an
+example. Set it to at least the largest GCS audio object you accept, and budget Async memory
+for roughly `maxFileBytes × active transform concurrency` before buffer overhead.
+
+The transform downloads the GCS object with the signed URL, writes the bytes to the multipart
+`file` field, and removes `gcs_uri` from the request sent to vLLM. For a virtual-hosted URL,
+list the exact bucket hostname in both host settings. Treat signed URLs as secrets; do not copy
+complete URLs into logs.
+
 ## Usage
 
 ### Method 1: Using a Custom Values File

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1202,6 +1204,291 @@ func TestExtractAndValidateLine_StreamTrue_ReturnsError(t *testing.T) {
 	}
 }
 
+func signedGCSFileURL(expiresAt time.Time) string {
+	activeAt := time.Now().UTC().Add(-time.Minute)
+	query := url.Values{
+		"X-Goog-Algorithm":     {"GOOG4-RSA-SHA256"},
+		"X-Goog-Credential":    {"test/test"},
+		"X-Goog-Date":          {activeAt.Format("20060102T150405Z")},
+		"X-Goog-Expires":       {strconv.Itoa(int(expiresAt.Sub(activeAt).Seconds()))},
+		"X-Goog-SignedHeaders": {"host"},
+		"X-Goog-Signature":     {strings.Repeat("a", 512)},
+	}
+	return "https://storage.googleapis.com/bucket/audio.wav?" + query.Encode()
+}
+
+func TestValidateGCSFileForDispatch(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	signedURL := signedGCSFileURL(deadline.Add(time.Hour))
+
+	newProcessor := func() *Processor {
+		cfg := config.NewConfig()
+		cfg.DispatchMode = config.DispatchModeAsync
+		cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
+			"whisper": {InferencePoolName: "whisper-pool", Provider: "whisper"},
+		}
+		allowlist, err := openai.NewEndpointAllowlist([]string{
+			openai.EndpointAudioTranscriptions.String(),
+			"/api/v1/audio/transcriptions",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Processor{cfg: cfg, endpointAllowlist: allowlist}
+	}
+	line := func(body string) []byte {
+		return []byte(`{"custom_id":"audio-1","method":"POST","url":"/v1/audio/transcriptions","body":` + body + `}`)
+	}
+	prefixedLine := func(body string) []byte {
+		return []byte(`{"custom_id":"audio-1","method":"POST","url":"/api/v1/audio/transcriptions","body":` + body + `}`)
+	}
+	validate := func(p *Processor, line []byte, endpoint string) error {
+		meta, err := extractAndValidateLine(line, p.endpointAllowlist, endpoint, mediaRules{})
+		if err != nil {
+			return err
+		}
+		return p.validateGCSFileForDispatch(meta, deadline)
+	}
+
+	t.Run("signed GCS body.file accepted", func(t *testing.T) {
+		p := newProcessor()
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"`+signedURL+`","language":"en"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err != nil {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want nil", err)
+		}
+	})
+
+	t.Run("prefixed signed GCS body.file accepted", func(t *testing.T) {
+		p := newProcessor()
+		err := validate(
+			p,
+			prefixedLine(`{"model":"whisper","file":"`+signedURL+`","language":"en"}`),
+			"/api/v1/audio/transcriptions",
+		)
+		if err != nil {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want nil", err)
+		}
+	})
+
+	t.Run("s3 body.file accepted", func(t *testing.T) {
+		p := newProcessor()
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"s3://media/call.wav","language":"en"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err != nil {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want nil", err)
+		}
+	})
+
+	t.Run("data URL body.file accepted", func(t *testing.T) {
+		p := newProcessor()
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"data:audio/wav;base64,QUJD","language":"en"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err != nil {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want nil", err)
+		}
+	})
+
+	t.Run("public gcs_uri rejected", func(t *testing.T) {
+		p := newProcessor()
+		err := validate(
+			p,
+			line(`{"model":"whisper","gcs_uri":"`+signedURL+`"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err == nil || !strings.Contains(err.Error(), "body.gcs_uri is not accepted") {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want body.gcs_uri rejection", err)
+		}
+	})
+
+	t.Run("unallowed host rejected", func(t *testing.T) {
+		p := newProcessor()
+		unallowed := strings.Replace(signedURL, "storage.googleapis.com", "example.com", 1)
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"`+unallowed+`"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err == nil || !strings.Contains(err.Error(), "host is not allowed") {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want host rejection", err)
+		}
+	})
+
+	t.Run("missing provider reported before URL validation", func(t *testing.T) {
+		p := newProcessor()
+		p.cfg.AsyncDispatchConfig.Models["whisper"] = config.AsyncModelConfig{
+			InferencePoolName: "whisper-pool",
+		}
+		unallowed := strings.Replace(signedURL, "storage.googleapis.com", "example.com", 1)
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"`+unallowed+`"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err == nil || !strings.Contains(err.Error(), "set Helm field processor.config.asyncDispatch.models.whisper.provider") {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want missing-provider rejection", err)
+		}
+	})
+
+	// "file" is the key dispatch sends on. A later "File" key must not hide
+	// it from the signed URL checks.
+	t.Run("File key cannot hide an unallowed file URL", func(t *testing.T) {
+		p := newProcessor()
+		unallowed := strings.Replace(signedURL, "storage.googleapis.com", "example.com", 1)
+		err := validate(
+			p,
+			line(`{"model":"whisper","file":"`+unallowed+`","File":"s3://media/call.wav"}`),
+			"/v1/audio/transcriptions",
+		)
+		if err == nil || !strings.Contains(err.Error(), "host is not allowed") {
+			t.Fatalf("validateGCSFileForDispatch() error = %v, want host rejection", err)
+		}
+	})
+}
+
+func TestAudioFileClassification(t *testing.T) {
+	allowlist, err := openai.NewEndpointAllowlist([]string{openai.EndpointAudioTranscriptions.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedURL := signedGCSFileURL(time.Now().Add(time.Hour))
+
+	tests := []struct {
+		name     string
+		endpoint string
+		body     string
+		wantGCS  bool
+	}{
+		{
+			name:     "GCS URL on audio endpoint",
+			endpoint: "/v1/audio/transcriptions",
+			body:     `{"model":"whisper","file":"` + signedURL + `"}`,
+			wantGCS:  true,
+		},
+		{
+			name:     "escaped GCS URL on audio endpoint",
+			endpoint: "/v1/audio/transcriptions",
+			body:     `{"model":"whisper","file":"` + strings.ReplaceAll(signedURL, "/", `\/`) + `"}`,
+			wantGCS:  true,
+		},
+		{
+			name:     "File key does not hide a GCS URL in file",
+			endpoint: "/v1/audio/transcriptions",
+			body:     `{"model":"whisper","file":"` + signedURL + `","File":"s3://media/call.wav"}`,
+			wantGCS:  true,
+		},
+		{
+			name:     "data URL on audio endpoint",
+			endpoint: "/v1/audio/transcriptions",
+			body:     `{"model":"whisper","file":"data:audio/wav;base64,QUJD"}`,
+			wantGCS:  false,
+		},
+		{
+			name:     "GCS URL on non-audio endpoint",
+			endpoint: "/v1/chat/completions",
+			body:     `{"model":"whisper","file":"` + signedURL + `","messages":[{"role":"user","content":"hi"}]}`,
+			wantGCS:  false,
+		},
+		{
+			name:     "oversized GCS URL on non-audio endpoint",
+			endpoint: "/v1/chat/completions",
+			body: `{"model":"whisper","file":"https://` + strings.Repeat("a", maxSignedGCSURLTokenBytes+1) +
+				`","messages":[{"role":"user","content":"hi"}]}`,
+			wantGCS: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := []byte(`{"custom_id":"audio-1","method":"POST","url":"` + tt.endpoint + `","body":` + tt.body + `}`)
+			meta, err := extractAndValidateLine(line, allowlist, tt.endpoint, mediaRules{})
+			if err != nil {
+				t.Fatalf("extractAndValidateLine() error = %v, want nil", err)
+			}
+			if gotGCS := meta.gcsFile != ""; gotGCS != tt.wantGCS {
+				t.Fatalf("has GCS file = %v, want %v", gotGCS, tt.wantGCS)
+			}
+		})
+	}
+}
+
+func TestValidateGCSURI(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	withQuery := func(expiresAt time.Time, mutate func(url.Values)) string {
+		parsed, err := url.Parse(signedGCSFileURL(expiresAt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := parsed.Query()
+		mutate(query)
+		parsed.RawQuery = query.Encode()
+		return parsed.String()
+	}
+
+	tests := []struct {
+		name    string
+		uri     string
+		wantErr string
+	}{
+		{
+			name:    "expired",
+			uri:     signedGCSFileURL(deadline.Add(-time.Minute)),
+			wantErr: "expires",
+		},
+		{
+			name:    "expires at deadline",
+			uri:     signedGCSFileURL(deadline),
+			wantErr: "expires",
+		},
+		{
+			name: "HMAC signature with RSA length",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Set("X-Goog-Algorithm", "GOOG4-HMAC-SHA256")
+				query.Set("X-Goog-Signature", strings.Repeat("a", 512))
+			}),
+			wantErr: "signature",
+		},
+		{
+			name: "HMAC signature not hex",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Set("X-Goog-Algorithm", "GOOG4-HMAC-SHA256")
+				query.Set("X-Goog-Signature", strings.Repeat("z", 64))
+			}),
+			wantErr: "signature",
+		},
+		{
+			name: "RSA signature odd length",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Set("X-Goog-Signature", strings.Repeat("a", 511))
+			}),
+			wantErr: "signature",
+		},
+		{
+			name: "missing expiry",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Del("X-Goog-Expires")
+			}),
+			wantErr: "expiry",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateGCSURI(tt.uri, []string{"storage.googleapis.com"}, deadline)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("validateGCSURI() error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestExtractAndValidateLine_StreamFalse_OK(t *testing.T) {
 	line := []byte(`{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4","stream":false,"messages":[{"role":"user","content":"hi"}]}}` + "\n")
 	meta, err := extractAndValidateLine(line, openai.EndpointAllowlist{}, "/v1/chat/completions", mediaRules{})
@@ -1696,16 +1983,20 @@ func TestPreProcess_UnregisteredModel_RejectedToErrorFile(t *testing.T) {
 	}
 }
 
-// TestPreProcess_UnregisteredModel_AsyncMode_Rejected mirrors the per-model
+// TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected mirrors the per-model
 // sync test for async dispatch: registration is resolved by the bare model ID
-// (the key the async dispatch path uses), and the rejection lands in the
-// manifest with a stable request ID and result key so activation persists it
-// as a durable error object instead of a local error.jsonl line.
-func TestPreProcess_UnregisteredModel_AsyncMode_Rejected(t *testing.T) {
+// before signed GCS validation, so one bad model becomes a per-line error while
+// other lines still run.
+func TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected(t *testing.T) {
 	ctx := testLoggerCtx(t)
 
 	cfg := config.NewConfig()
 	cfg.WorkDir = t.TempDir()
+	cfg.DispatchMode = config.DispatchModeAsync
+	cfg.ExtraEndpoints = []string{openai.EndpointAudioTranscriptions.String()}
+	cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
+		"model-a": {InferencePoolName: "pool-a", Provider: "whisper-file"},
+	}
 
 	dbClient := newMockBatchDBClient()
 	fileDBClient := newMockFileDBClient()
@@ -1715,9 +2006,20 @@ func TestPreProcess_UnregisteredModel_AsyncMode_Rejected(t *testing.T) {
 	folder, _ := ucom.GetFolderNameByTenantID(tenantID)
 	filename := "input.jsonl"
 
+	validGCSURL := signedGCSFileURL(time.Now().Add(time.Hour))
+	unregisteredGCSURL := strings.Replace(validGCSURL, "storage.googleapis.com", "example.com", 1)
+	audioLine := func(customID, model, file string) []byte {
+		return []byte(fmt.Sprintf(
+			`{"custom_id":%q,"method":"POST","url":%q,"body":{"model":%q,"file":%q,"language":"en"}}`+"\n",
+			customID,
+			openai.EndpointAudioTranscriptions,
+			model,
+			file,
+		))
+	}
 	lines := [][]byte{
-		[]byte(`{"custom_id":"req-1","method":"POST","url":"/v1/chat/completions","body":{"model":"model-a","messages":[{"role":"user","content":"hi"}]}}` + "\n"),
-		[]byte(`{"custom_id":"req-2","method":"POST","url":"/v1/chat/completions","body":{"model":"model-b","messages":[{"role":"user","content":"hi"}]}}` + "\n"),
+		audioLine("req-1", "model-a", validGCSURL),
+		audioLine("req-2", "model-b", unregisteredGCSURL),
 	}
 	var remoteBuf bytes.Buffer
 	for _, ln := range lines {
@@ -1753,7 +2055,7 @@ func TestPreProcess_UnregisteredModel_AsyncMode_Rejected(t *testing.T) {
 		JobID: jobID,
 		BatchJob: &openai.Batch{
 			ID:              jobID,
-			BatchSpec:       openai.BatchSpec{InputFileID: inputFileID, Endpoint: openai.EndpointChatCompletions},
+			BatchSpec:       openai.BatchSpec{InputFileID: inputFileID, Endpoint: openai.EndpointAudioTranscriptions},
 			BatchStatusInfo: openai.BatchStatusInfo{Status: openai.BatchStatusInProgress},
 		},
 		TenantID: tenantID,
