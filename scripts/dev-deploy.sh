@@ -71,9 +71,9 @@ ENABLE_GIE="${ENABLE_GIE:-false}"
 ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
 # Set ENABLE_DISPATCHER_MEDIA=true (with ENABLE_DISPATCHER=true) to also deploy the
 # multipart media fixtures: the media-echo test backend and the dispatcher-media release.
-# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548,
-# so set DISPATCHER_SOURCE or DISPATCHER_IMAGE; the pinned release image lacks it.
+# Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548.
 ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
+DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:main}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
@@ -144,9 +144,6 @@ check_prerequisites() {
         if [ "${ENABLE_DISPATCHER}" != "true" ]; then
             die "ENABLE_DISPATCHER_MEDIA=true requires ENABLE_DISPATCHER=true: the media endpoints only work through async dispatch."
         fi
-        if [ -z "${DISPATCHER_SOURCE:-}" ] && [ -z "${DISPATCHER_IMAGE:-}" ]; then
-            die "ENABLE_DISPATCHER_MEDIA=true needs an llm-d-async with the s3_multipart transform (llm-d/llm-d-async#548): set DISPATCHER_SOURCE or DISPATCHER_IMAGE."
-        fi
         # test/e2e/dispatcher/helm-values-media.yaml reads the gateway's files store.
         local media_setting
         for media_setting in FILE_CLIENT_TYPE=s3 S3_ACCESS_KEY=s3admin S3_REGION=us-east-1 \
@@ -172,6 +169,20 @@ check_prerequisites() {
     CONTAINER_TOOL="$(detect_container_tool)"
     if [ "${ENABLE_DISPATCHER}" = "true" ] && [ "${CONTAINER_TOOL}" != "docker" ]; then
         die "Async dev image loading requires running Docker. Start Docker or set ENABLE_DISPATCHER=false for sync deployment."
+    fi
+    if [ "${ENABLE_DISPATCHER}" = "true" ] && [ -z "${DISPATCHER_SOURCE:-}" ]; then
+        split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
+        if [ -z "${DISPATCHER_IMAGE_DIGEST}" ]; then
+            local digest
+            docker buildx version >/dev/null 2>&1 ||
+                die "Resolving DISPATCHER_IMAGE requires Docker Buildx; install it or set DISPATCHER_IMAGE to a tag@sha256 digest."
+            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${DISPATCHER_IMAGE}") ||
+                die "Could not resolve DISPATCHER_IMAGE ${DISPATCHER_IMAGE}; set it to a reachable image or pin a tag@sha256 digest."
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                die "DISPATCHER_IMAGE resolved to an invalid digest: ${digest}"
+            fi
+            DISPATCHER_IMAGE="${DISPATCHER_IMAGE}@${digest}"
+        fi
     fi
     log "Container tool : ${CONTAINER_TOOL}"
     log "OS / Arch      : ${OS} / ${ARCH}"
