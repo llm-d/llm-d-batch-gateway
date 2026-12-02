@@ -222,7 +222,31 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 		}
 
 		if err := p.validateGCSFileForDispatch(requestMeta, dispatchDeadline); err != nil {
-			return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+			if !errors.Is(err, errGCSURLExpiry) {
+				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+			}
+			requestID := stableBatchRequestID(jobID, requestMeta.CustomID)
+			errLine := &outputLine{
+				ID:       requestID,
+				CustomID: requestMeta.CustomID,
+				Error: &outputError{
+					Code:    errCodeInvalidRequest,
+					Message: "signed GCS body.file expires before the batch deadline; sign it to cover created_at + completion_window",
+				},
+			}
+			lineBytes, marshalErr := json.Marshal(errLine)
+			if marshalErr != nil {
+				return nil, fmt.Errorf("failed to marshal invalid_request_error: %w", marshalErr)
+			}
+			lineBytes = append(lineBytes, '\n')
+			rejectedCount++
+			manifest.add(rejectedEntry(jobID, lineCount-1, requestMeta.CustomID, requestID,
+				errCodeInvalidRequest, lineBytes))
+			metrics.RecordRequestError(requestMeta.ModelID)
+			logger.V(logging.DEBUG).Info("Rejected request for short-lived signed GCS URL",
+				"customId", requestMeta.CustomID, "model", requestMeta.ModelID)
+			offset += int64(len(line))
+			continue
 		}
 
 		manifest.add(manifestEntry{
@@ -293,7 +317,7 @@ type requestMeta struct {
 	CustomID   string
 	ModelID    string
 	PrefixHash uint32
-	gcsFile    string
+	gcsFile    gcsFileValidation
 }
 
 // extractAndValidateLine parses and validates a request line and returns the
@@ -376,14 +400,21 @@ func requestDeadline(ctx context.Context, jobInfo *batch_types.JobInfo) time.Tim
 	return time.Now().Add(inference.DefaultAsyncRequestDeadline)
 }
 
+const errCodeInvalidRequest = "invalid_request_error"
+
+var errGCSURLExpiry = errors.New("body.file expires at or before the request deadline")
+
 func (p *Processor) validateGCSFileForDispatch(meta requestMeta, deadline time.Time) error {
-	if meta.gcsFile == "" {
+	if meta.gcsFile.err != nil {
+		return meta.gcsFile.err
+	}
+	if meta.gcsFile.file == "" {
 		return nil
 	}
 	if p.cfg.AsyncProviderFor(meta.ModelID) == "" {
 		return fmt.Errorf("model %q has no provider for signed GCS URLs in body.file: set Helm field processor.config.asyncDispatch.models.%s.provider", meta.ModelID, meta.ModelID)
 	}
-	if err := validateGCSURI(meta.gcsFile, p.cfg.AsyncDispatchConfig.GCSSignedURLHosts, deadline); err != nil {
+	if err := validateGCSURI(meta.gcsFile.file, p.cfg.AsyncDispatchConfig.GCSSignedURLHosts, deadline); err != nil {
 		return err
 	}
 	return nil
@@ -442,7 +473,7 @@ func validateGCSURI(signedURL string, hosts []string, deadline time.Time) error 
 		return fmt.Errorf("body.file is not active yet")
 	}
 	if !expiry.After(deadline) {
-		return fmt.Errorf("body.file expires at or before the request deadline")
+		return errGCSURLExpiry
 	}
 	return nil
 }

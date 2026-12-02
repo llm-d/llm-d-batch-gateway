@@ -281,6 +281,9 @@ described in [Media endpoints](#media-endpoints). The processor validates the si
 signature format, expiry, and host against `processor.config.asyncDispatch.gcsSignedURLHosts`.
 Only signed `https://` GCS URLs from configured hosts are supported. Both GCS V4 signing
 algorithms are accepted: `GOOG4-RSA-SHA256` and `GOOG4-HMAC-SHA256`.
+The URL must remain valid beyond the batch deadline (`created_at + completion_window`). If it
+expires at or before the deadline, the processor rejects that line with `invalid_request_error`.
+Other requests in the batch can continue.
 
 Set each model’s `processor.config.asyncDispatch.models.<model>.provider` to exactly match an
 entry in the downstream transform’s `parameters.providers` list. Before dispatch, the processor
@@ -288,6 +291,10 @@ rewrites the signed GCS `body.file` value to `payload.gcs_uri` and sends `metada
 llm-d-async’s `gcs_file_multipart` transform then downloads the object and sends the bytes to
 vLLM as multipart `file` data. Existing `s3://` and inline `data:` `body.file` requests continue
 to use llm-d-async’s `s3_multipart` transform.
+
+Use an llm-d-async image built with `gcs_file_multipart` ([Async PR #566](https://github.com/llm-d/llm-d-async/pull/566)).
+Adding the `gcs_file_multipart` entry to Async's `requestTransforms` makes startup fail if the image lacks that transform.
+If the transform is loaded but no transform matches the request's provider, Async can forward the untransformed `gcs_uri` body to the inference backend.
 
 ```yaml
 processor:

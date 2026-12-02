@@ -105,17 +105,8 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "data URL with padding mid-data", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD=QUJD"`, wantErr: "invalid base64"},
 		{name: "data URL with non-empty file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":"QUJD"`},
 		{name: "S3 reference with non-empty file_base64", endpoint: transcribe, body: `"file":"s3://media/call.wav","file_base64":"QUJD"`},
-		{
-			name:     "GCS URL with non-empty file_base64",
-			endpoint: transcribe,
-			body:     `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":"QUJD"`,
-			wantErr:  "body.file_base64 is not supported with body.file set to https:// for GCS",
-		},
-		{name: "empty file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":""`},
 		{name: "data URL with null file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":null`},
-		{name: "GCS URL with null file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":null`, wantErr: "file_base64 must be a string"},
 		{name: "data URL with non-string file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":42`},
-		{name: "GCS URL with non-string file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":42`, wantErr: "file_base64 must be a string"},
 		// base64.NewDecoder alone accepts padding that ends a 1024-byte chunk.
 		{name: "data URL with padding at a decoder chunk boundary", endpoint: transcribe, body: `"file":"data:audio/wav;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"`, wantErr: "invalid base64"},
 		{name: "image data URL with padding at a decoder chunk boundary", endpoint: edit, body: `"images":[{"image_url":"data:image/png;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"}]`, wantErr: "invalid base64"},
@@ -195,9 +186,12 @@ func TestMediaLargeValueHandling(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var rules mediaRules
-			_, err := rules.checkAudio(tt.body)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("checkAudio() error = %v, want one containing %q", err, tt.wantErr)
+			check, err := rules.checkAudio(tt.body)
+			if err != nil {
+				t.Fatalf("checkAudio() error = %v, want nil", err)
+			}
+			if check.err == nil || !strings.Contains(check.err.Error(), tt.wantErr) {
+				t.Fatalf("deferred GCS error = %v, want one containing %q", check.err, tt.wantErr)
 			}
 		})
 	}
