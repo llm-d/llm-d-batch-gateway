@@ -23,14 +23,18 @@ package postgresql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/logging"
+	"github.com/llm-d/llm-d-batch-gateway/internal/util/retry"
 )
 
 const (
@@ -72,7 +76,7 @@ func newPgCore(ctx context.Context, config *PostgreSQLConfig, tableDescriptor Ta
 	}
 
 	pgCore := &pgCore{
-		pool: pool,
+		pool: deadlockRetryPool{pool},
 		desc: tableDescriptor,
 	}
 
@@ -493,4 +497,70 @@ func (c *pgCore) close() error {
 		}
 	})
 	return nil
+}
+
+// sqlstateDeadlockDetected is the SQLSTATE of a statement PostgreSQL aborted
+// to break a deadlock.
+const sqlstateDeadlockDetected = "40P01"
+
+// deadlockRetryPool reruns a statement that PostgreSQL picked as a deadlock
+// victim. Every client runs the schema DDL when it starts (#652), and that DDL
+// locks whole tables in an order that can deadlock with the processor's
+// writes to batch_items and batch_entries. A statement run on the pool
+// outside an explicit transaction is its own transaction, and the deadlock
+// rolled it back, including any pg_notify, so a rerun applies it once. This
+// does not hold inside an explicit transaction, which the pool interface
+// does not offer. Other errors are returned at once.
+type deadlockRetryPool struct {
+	pgxPool
+}
+
+func (p deadlockRetryPool) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	err := retryOnDeadlock(ctx, func() error {
+		var err error
+		tag, err = p.pgxPool.Exec(ctx, sql, arguments...)
+		return err
+	})
+	return tag, err
+}
+
+func (p deadlockRetryPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return deadlockRetryRow{pool: p.pgxPool, ctx: ctx, sql: sql, args: args}
+}
+
+// deadlockRetryRow runs its query when it is scanned, so that a deadlock can
+// be retried. Every QueryRow in this package reads, and a deadlock aborts the
+// query before any value is scanned. Like pgx.Row, it is meant to be scanned
+// once; a second Scan runs the query again.
+type deadlockRetryRow struct {
+	pool pgxPool
+	ctx  context.Context
+	sql  string
+	args []any
+}
+
+func (r deadlockRetryRow) Scan(dest ...any) error {
+	return retryOnDeadlock(r.ctx, func() error {
+		return r.pool.QueryRow(r.ctx, r.sql, r.args...).Scan(dest...)
+	})
+}
+
+// retryOnDeadlock runs fn and reruns it up to 5 times while it fails with
+// 40P01. The waits between runs are 50, 100, 200, 400 and 500 ms before
+// jitter, 1.25 s in all, not counting the statements themselves.
+func retryOnDeadlock(ctx context.Context, fn func() error) error {
+	cfg := retry.Config{MaxRetries: 5, InitialBackoff: 50 * time.Millisecond, MaxBackoff: 500 * time.Millisecond}
+	_, err := retry.Do(ctx, &cfg, func(attempt int) error {
+		if attempt > 1 {
+			logr.FromContextOrDiscard(ctx).V(logging.DEBUG).Info("Rerunning statement after a deadlock", "attempt", attempt)
+		}
+		err := fn()
+		var pgErr *pgconn.PgError
+		if err != nil && !(errors.As(err, &pgErr) && pgErr.Code == sqlstateDeadlockDetected) {
+			return retry.Permanent(err)
+		}
+		return err
+	})
+	return err
 }
