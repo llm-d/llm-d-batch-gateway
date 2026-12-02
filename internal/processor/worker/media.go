@@ -94,25 +94,26 @@ func (m mediaRules) check(line []byte, endpoint string) (string, error) {
 	return m.checkAudio(req.Body)
 }
 
-// checkAudio validates an audio request body. It returns body.file when it is
-// an https:// URL, so the caller can validate it as a signed GCS URL.
+// checkAudio validates an audio request body. S3 references and data URLs stay
+// in body.file for s3_multipart. It returns an HTTPS body.file URL for signed
+// GCS validation and later rewriting to gcs_uri.
 func (m mediaRules) checkAudio(body map[string]json.RawMessage) (string, error) {
 	if _, hasGCSURI := body["gcs_uri"]; hasGCSURI {
-		return "", errors.New("body.gcs_uri is not accepted; use body.file")
+		return "", errors.New("body.gcs_uri is not accepted; use body.file for gcs multifile")
 	}
 	if raw := bytes.TrimSpace(body["file"]); jsonStringPrefix(raw, "https://") && len(raw) > maxSignedGCSURLTokenBytes {
-		return "", fmt.Errorf("signed GCS URL is too large; limit is %d bytes", maxSignedGCSURLTokenBytes)
+		return "", fmt.Errorf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes)
 	}
 	var ref string
 	if err := json.Unmarshal(body["file"], &ref); err != nil {
-		return "", errors.New("file must be an s3:// reference, data: URL, or signed GCS URL")
+		return "", errors.New("file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS")
 	}
 	if strings.HasPrefix(ref, "https://") {
 		if raw, ok := body["file_base64"]; ok {
-			isString, isEmpty := fileBase64State(raw)
+			isString, isEmpty := jsonStringState(raw)
 			if !isEmpty {
 				if isString {
-					return "", errors.New("file_base64 is not supported with body.file")
+					return "", errors.New("body.file_base64 is not supported with body.file set to https:// for GCS")
 				}
 				return "", errors.New("file_base64 must be a string")
 			}
@@ -131,13 +132,6 @@ func (m mediaRules) checkAudio(body map[string]json.RawMessage) (string, error) 
 	}
 	// text, srt and vtt come back as plain text, which batch output can't parse.
 	return "", checkResponseFormat(body["response_format"], "json", "verbose_json")
-}
-
-func fileBase64State(raw json.RawMessage) (isString, isEmpty bool) {
-	raw = bytes.TrimSpace(raw)
-	isString = len(raw) > 0 && raw[0] == '"'
-	isEmpty = len(raw) == 2 && raw[0] == '"' && raw[1] == '"'
-	return isString, isEmpty
 }
 
 func (m mediaRules) checkImageEdit(body map[string]json.RawMessage) error {

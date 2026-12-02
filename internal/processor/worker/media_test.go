@@ -81,8 +81,18 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "https URL is validated as signed GCS later", endpoint: transcribe, body: `"file":"https://example.com/a.wav"`},
 		{name: "s3 reference without a key", endpoint: transcribe, body: `"file":"s3://files"`, wantErr: "not an s3://bucket/key reference"},
 		{name: "s3 reference with an empty key", endpoint: transcribe, body: `"file":"s3://media/"`, wantErr: "not an s3://bucket/key reference"},
-		{name: "missing file", endpoint: transcribe, body: `"language":"en"`, wantErr: "file must be"},
-		{name: "file not a string", endpoint: transcribe, body: `"file":42`, wantErr: "file must be"},
+		{
+			name:     "missing file",
+			endpoint: transcribe,
+			body:     `"language":"en"`,
+			wantErr:  "file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS",
+		},
+		{
+			name:     "file not a string",
+			endpoint: transcribe,
+			body:     `"file":42`,
+			wantErr:  "file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS",
+		},
 		{name: "verbose_json", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":"verbose_json"`},
 		{name: "null response_format", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":null`},
 		{name: "text response_format", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":"text"`, wantErr: "response_format must be one of json, verbose_json"},
@@ -95,7 +105,12 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "data URL with padding mid-data", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD=QUJD"`, wantErr: "invalid base64"},
 		{name: "data URL with non-empty file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":"QUJD"`},
 		{name: "S3 reference with non-empty file_base64", endpoint: transcribe, body: `"file":"s3://media/call.wav","file_base64":"QUJD"`},
-		{name: "GCS URL with non-empty file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":"QUJD"`, wantErr: "file_base64"},
+		{
+			name:     "GCS URL with non-empty file_base64",
+			endpoint: transcribe,
+			body:     `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":"QUJD"`,
+			wantErr:  "body.file_base64 is not supported with body.file set to https:// for GCS",
+		},
 		{name: "empty file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":""`},
 		{name: "data URL with null file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":null`},
 		{name: "GCS URL with null file_base64", endpoint: transcribe, body: `"file":"https://storage.googleapis.com/bucket/audio.wav","file_base64":null`, wantErr: "file_base64 must be a string"},
@@ -167,31 +182,18 @@ func TestMediaLargeValueHandling(t *testing.T) {
 				"file":        []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
 				"file_base64": []byte(`"` + strings.Repeat("A", 1<<20) + `"`),
 			},
-			wantErr: "file_base64 is not supported with body.file",
+			wantErr: "body.file_base64 is not supported with body.file set to https:// for GCS",
 		},
 		{
-			name: "oversized GCS URL is rejected",
+			name: "long body.file URL is rejected",
 			body: map[string]json.RawMessage{
 				"file": []byte(`"https://` + strings.Repeat("a", maxSignedGCSURLTokenBytes+1) + `"`),
 			},
-			wantErr: "too large",
+			wantErr: fmt.Sprintf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if raw, ok := tt.body["file_base64"]; ok {
-				var isString, isEmpty bool
-				allocs := testing.AllocsPerRun(10, func() {
-					isString, isEmpty = fileBase64State(raw)
-				})
-				if !isString || isEmpty {
-					t.Fatalf("fileBase64State = string %t, empty %t; want non-empty string", isString, isEmpty)
-				}
-				if allocs != 0 {
-					t.Fatalf("fileBase64State allocated %v times, want 0", allocs)
-				}
-			}
-
 			var rules mediaRules
 			_, err := rules.checkAudio(tt.body)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {

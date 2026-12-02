@@ -27,14 +27,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 )
 
 const modelMapFileName = "model_map.json"
 
-// maxSignedGCSURLTokenBytes bounds the raw JSON string token. Real GCS V4 URLs
-// are a few KiB; this leaves headroom without allowing request-file-sized URLs.
+// maxSignedGCSURLTokenBytes bounds the raw JSON string token before decoding.
+// Real GCS V4 URLs are a few KiB; 16 KiB leaves headroom while rejecting
+// request-file-sized URLs before they are decoded, parsed, copied, and queued,
+// preventing OOM across concurrent workers.
 const maxSignedGCSURLTokenBytes = 16 * 1024
 
 type planRequestLine struct {
@@ -49,60 +50,6 @@ type planRequestLine struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 	} `json:"body"`
-}
-
-// jsonStringPrefix reports whether data is a JSON string token whose decoded
-// value starts with prefix. It decodes only the first len(prefix) characters.
-func jsonStringPrefix(data []byte, prefix string) bool {
-	if len(data) < 2 || data[0] != '"' {
-		return false
-	}
-	i := 1
-	for j := 0; j < len(prefix); j++ {
-		decoded, width, ok := decodeJSONStringByte(data[i:])
-		if !ok || decoded != prefix[j] {
-			return false
-		}
-		i += width
-	}
-	return true
-}
-
-func decodeJSONStringByte(data []byte) (byte, int, bool) {
-	if len(data) == 0 || data[0] == '"' {
-		return 0, 0, false
-	}
-	if data[0] != '\\' {
-		return data[0], 1, true
-	}
-	if len(data) < 2 {
-		return 0, 0, false
-	}
-	switch data[1] {
-	case '"', '\\', '/':
-		return data[1], 2, true
-	case 'b':
-		return '\b', 2, true
-	case 'f':
-		return '\f', 2, true
-	case 'n':
-		return '\n', 2, true
-	case 'r':
-		return '\r', 2, true
-	case 't':
-		return '\t', 2, true
-	case 'u':
-		if len(data) < 6 {
-			return 0, 0, false
-		}
-		value, err := strconv.ParseUint(string(data[2:6]), 16, 32)
-		if err != nil || value > 127 {
-			return 0, 0, false
-		}
-		return byte(value), 6, true
-	default:
-		return 0, 0, false
-	}
 }
 
 // messageText extracts only the system text needed for prefix grouping.

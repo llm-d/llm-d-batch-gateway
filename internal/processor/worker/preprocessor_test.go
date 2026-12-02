@@ -1305,7 +1305,7 @@ func TestValidateGCSFileForDispatch(t *testing.T) {
 			line(`{"model":"whisper","gcs_uri":"`+signedURL+`"}`),
 			"/v1/audio/transcriptions",
 		)
-		if err == nil || !strings.Contains(err.Error(), "body.gcs_uri is not accepted") {
+		if err == nil || !strings.Contains(err.Error(), "body.gcs_uri is not accepted; use body.file for gcs multifile") {
 			t.Fatalf("validateGCSFileForDispatch() error = %v, want body.gcs_uri rejection", err)
 		}
 	})
@@ -1399,7 +1399,7 @@ func TestAudioFileClassification(t *testing.T) {
 			wantGCS:  false,
 		},
 		{
-			name:     "oversized GCS URL on non-audio endpoint",
+			name:     "long body.file URL on non-audio endpoint is not classified as GCS",
 			endpoint: "/v1/chat/completions",
 			body: `{"model":"whisper","file":"https://` + strings.Repeat("a", maxSignedGCSURLTokenBytes+1) +
 				`","messages":[{"role":"user","content":"hi"}]}`,
