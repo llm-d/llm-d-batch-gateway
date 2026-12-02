@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1477,6 +1478,29 @@ func TestValidateGCSURI(t *testing.T) {
 		wantErr string
 	}{
 		{
+			name: "lowercase V4 query keys",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				for name, values := range maps.Clone(query) {
+					delete(query, name)
+					query[strings.ToLower(name)] = values
+				}
+			}),
+		},
+		{
+			name: "mixed-case V4 query keys",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Set("x-goog-signature", query.Get("X-Goog-Signature"))
+				query.Del("X-Goog-Signature")
+			}),
+		},
+		{
+			name: "duplicate expiry key with different casing",
+			uri: withQuery(deadline.Add(time.Hour), func(query url.Values) {
+				query.Add("x-goog-expires", "")
+			}),
+			wantErr: "expiry fields",
+		},
+		{
 			name:    "expired",
 			uri:     signedGCSFileURL(deadline.Add(-time.Minute)),
 			wantErr: "expires",
@@ -1520,6 +1544,12 @@ func TestValidateGCSURI(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := validateGCSURI(tt.uri, []string{"storage.googleapis.com"}, deadline)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateGCSURI() error = %v, want nil", err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("validateGCSURI() error = %v, want containing %q", err, tt.wantErr)
 			}

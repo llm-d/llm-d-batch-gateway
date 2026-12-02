@@ -511,12 +511,21 @@ func isHexSignature(signature string) bool {
 	return true
 }
 
+// singleQueryValue matches V4 query keys case-insensitively and rejects duplicates.
 func singleQueryValue(query url.Values, name string) string {
-	values := query[name]
-	if len(values) != 1 {
-		return ""
+	var value string
+	found := false
+	for key, values := range query {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		if found || len(values) != 1 {
+			return ""
+		}
+		value = values[0]
+		found = true
 	}
-	return values[0]
+	return value
 }
 
 const gcsV4ActivationSkew = 15 * time.Minute
