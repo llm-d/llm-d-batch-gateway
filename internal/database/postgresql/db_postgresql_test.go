@@ -103,6 +103,37 @@ func TestPoolConfigValidate(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLConfigValidateTLSMinVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		minVersion string
+		wantErr    bool
+	}{
+		{name: "empty defaults to TLS 1.3"},
+		{name: "TLS 1.2 override", minVersion: "VersionTLS12"},
+		{name: "invalid version", minVersion: "TLS1.3", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&PostgreSQLConfig{Url: "postgresql://localhost/db", TLSMinVersion: tt.minVersion}).Validate()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestNewPoolRejectsPlaintextFallback(t *testing.T) {
+	config := &PostgreSQLConfig{Url: "postgresql://user:pass@localhost/db?sslmode=prefer"}
+
+	if _, err := newPool(context.Background(), config); err == nil {
+		t.Fatal("expected an error for sslmode=prefer with the default TLS 1.3 minimum")
+	} else if !strings.Contains(err.Error(), "sslmode=prefer") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 // TestNewPool runs against a real PostgreSQL instance (TEST_POSTGRES_URL).
 func TestNewPool(t *testing.T) {
 	url := os.Getenv("TEST_POSTGRES_URL")

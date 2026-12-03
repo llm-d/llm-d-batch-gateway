@@ -17,7 +17,9 @@ limitations under the License.
 package migrate
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -33,9 +35,9 @@ func TestConnectionURL(t *testing.T) {
 		wantErr   error
 		wantAny   bool // any error
 	}{
-		{name: "flag wins over the environment and the secret", flagURL: "postgres://flag", envURL: "postgres://env", secretURL: "postgres://secret", want: "postgres://flag"},
-		{name: "environment wins over the secret", envURL: "postgres://env", secretURL: "postgres://secret", want: "postgres://env"},
-		{name: "secret when the flag and the environment are unset", secretURL: "postgres://secret", want: "postgres://secret"},
+		{name: "flag wins over the environment and the secret", flagURL: "postgresql://flag", envURL: "postgresql://env", secretURL: "postgresql://secret", want: "postgresql://flag"},
+		{name: "environment wins over the secret", envURL: "postgresql://env", secretURL: "postgresql://secret", want: "postgresql://env"},
+		{name: "secret when the flag and the environment are unset", secretURL: "postgresql://secret", want: "postgresql://secret"},
 		{name: "error when the secret is not mounted either", wantAny: true},
 		{name: "error reading the secret is returned", secretErr: errRead, wantErr: errRead},
 	}
@@ -61,5 +63,42 @@ func TestConnectionURL(t *testing.T) {
 				t.Fatalf("connectionURL = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunCommandRejectsInvalidTLSMinVersion(t *testing.T) {
+	err := RunCommand(context.Background(), []string{
+		"--postgresql-url=postgresql://user:pass@localhost/db",
+		"--tls-min-version=TLS1.3",
+	})
+	if err == nil {
+		t.Fatal("expected an error for an invalid TLS minimum version")
+	}
+	if !strings.Contains(err.Error(), "invalid tls-min-version") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunCommandRejectsPlaintextFallback(t *testing.T) {
+	t.Setenv(urlEnvVar, "postgresql://user:pass@localhost/db?sslmode=prefer")
+
+	err := RunCommand(context.Background(), nil)
+	if err == nil {
+		t.Fatal("expected an error for sslmode=prefer with the default TLS 1.3 minimum")
+	}
+	if !strings.Contains(err.Error(), "sslmode=prefer") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunCommandRejectsOmittedSSLMode(t *testing.T) {
+	t.Setenv(urlEnvVar, "postgresql://user:pass@localhost/db")
+
+	err := RunCommand(context.Background(), nil)
+	if err == nil {
+		t.Fatal("expected an error for an omitted sslmode with the default TLS 1.3 minimum")
+	}
+	if !strings.Contains(err.Error(), "sslmode=prefer") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

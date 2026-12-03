@@ -14,12 +14,18 @@ secret:
 ```bash
 batch-gateway-apiserver migrate      # URL from /etc/.secrets/postgresql-url
 
-export POSTGRESQL_URL='postgres://<user>:<password>@<host>:5432/<database>'
+export POSTGRESQL_URL='postgresql://<user>:<password>@<host>:5432/<database>?sslmode=require'
 batch-gateway-gc migrate             # URL from the environment
 ```
 
 Prefer the environment variable to the flag outside a pod: a URL passed as a
 flag shows up, password included, in the process list.
+
+Use `sslmode=disable` only with a local database that intentionally does not need TLS.
+Omitting `sslmode` means `prefer`, which is rejected by the default TLS 1.3 minimum because it can fall back to plaintext.
+With `VersionTLS12`, omitted `sslmode`, `sslmode=prefer`, and `sslmode=allow` are accepted for compatibility, but they can still use plaintext.
+
+The Helm chart passes `global.clientTLS.minVersion` to the initContainer `migrate` as `--tls-min-version`.
 
 A binary started outside the chart (`make run-apiserver`, for example) does
 not get that step: run the subcommand against its database once before the
@@ -81,7 +87,7 @@ against a real database:
 
 ```bash
 podman run -d --name pg -e POSTGRES_PASSWORD=pg -p 5432:5432 docker.io/library/postgres:16
-TEST_POSTGRES_URL='postgres://postgres:pg@localhost:5432/postgres?sslmode=disable' \
+TEST_POSTGRES_URL='postgresql://postgres:pg@localhost:5432/postgres?sslmode=disable' \
     go test ./internal/database/postgresql/migrate/
 ```
 

@@ -18,6 +18,7 @@ package inference
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"os"
 	"strings"
@@ -58,6 +59,28 @@ func TestNormalizeAsyncTransport(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("transport = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRedisOptionsTLSMinVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		minVersion uint16
+		want       uint16
+	}{
+		{name: "default", want: tls.VersionTLS13},
+		{name: "TLS 1.2 override", minVersion: tls.VersionTLS12, want: tls.VersionTLS12},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts, err := redisOptions("rediss://redis.example:6379", tt.minVersion)
+			if err != nil {
+				t.Fatalf("redisOptions: %v", err)
+			}
+			if opts.TLSConfig == nil || opts.TLSConfig.MinVersion != tt.want {
+				t.Fatalf("unexpected Redis TLS config: %+v", opts.TLSConfig)
 			}
 		})
 	}

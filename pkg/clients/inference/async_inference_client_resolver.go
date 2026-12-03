@@ -75,6 +75,7 @@ type AsyncClientConfig struct {
 	Models            map[string]AsyncModelPoolConfig
 	ResultPollTimeout time.Duration // per-poll timeout in the result dispatcher loop
 	PollInterval      time.Duration // backend queue polling interval
+	TLSMinVersion     uint16        // minimum TLS version for async backend connections
 }
 
 // AsyncGatewayResolver routes models to shared AsyncInferenceClient instances.
@@ -167,10 +168,14 @@ func NewAsyncResolver(ctx context.Context, config AsyncClientConfig, logger logr
 	if err != nil {
 		return nil, err
 	}
+	tlsMinVersion := config.TLSMinVersion
+	if tlsMinVersion == 0 {
+		tlsMinVersion = defaultClientTLSMinVersion
+	}
 
 	var rdb redis.UniversalClient
 	if transport == AsyncTransportRedisSortedSet {
-		opts, err := redis.ParseURL(config.RedisURL)
+		opts, err := redisOptions(config.RedisURL, tlsMinVersion)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse async inference Redis URL: %w", err)
 		}
@@ -219,7 +224,10 @@ func NewAsyncResolver(ctx context.Context, config AsyncClientConfig, logger logr
 			maxConns = DefaultSQLMaxConns
 		}
 		var err error
-		sqlStore, err = sqlqueue.Open(ctx, config.SQLURL, sqlqueue.WithMaxConns(maxConns))
+		sqlStore, err = sqlqueue.Open(ctx, config.SQLURL,
+			sqlqueue.WithMaxConns(maxConns),
+			sqlqueue.WithTLSMinVersion(tlsMinVersion),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to open async SQL store: %w", err)
 		}
@@ -299,6 +307,20 @@ func NewAsyncResolver(ctx context.Context, config AsyncClientConfig, logger logr
 		resultPollTimeout: config.ResultPollTimeout,
 		logger:            logger,
 	}, nil
+}
+
+func redisOptions(rawURL string, minVersion uint16) (*redis.Options, error) {
+	opts, err := redis.ParseURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if opts.TLSConfig != nil {
+		if minVersion == 0 {
+			minVersion = defaultClientTLSMinVersion
+		}
+		opts.TLSConfig.MinVersion = minVersion
+	}
+	return opts, nil
 }
 
 // recoveryClaimLeaseTTL is the claim lease for producers consuming another

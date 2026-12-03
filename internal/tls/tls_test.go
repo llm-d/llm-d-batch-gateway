@@ -24,39 +24,43 @@ import (
 	"github.com/go-logr/logr"
 )
 
-func TestResolveNextProtos(t *testing.T) {
+func TestResolve(t *testing.T) {
 	tests := []struct {
-		name       string
-		minVersion string
-		cipher     string
-		nextProtos string
-		want       []string
+		name           string
+		minVersion     string
+		cipher         string
+		nextProtos     string
+		wantMinVersion uint16
+		wantNextProtos []string
 	}{
 		{
-			name:       "TLS 1.2 AES-256 cipher excludes h2",
-			minVersion: "VersionTLS12",
-			cipher:     "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-			nextProtos: "h2",
-			want:       []string{"http/1.1"},
+			name:           "TLS 1.2 AES-256 cipher excludes h2",
+			minVersion:     "VersionTLS12",
+			cipher:         "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+			nextProtos:     "h2",
+			wantMinVersion: tls.VersionTLS12,
+			wantNextProtos: []string{"http/1.1"},
 		},
 		{
-			name:       "TLS 1.2 AES-128-GCM cipher keeps h2",
-			minVersion: "VersionTLS12",
-			cipher:     "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-			nextProtos: "h2,http/1.1",
-			want:       []string{"h2", "http/1.1"},
+			name:           "TLS 1.2 AES-128-GCM cipher keeps h2",
+			minVersion:     "VersionTLS12",
+			cipher:         "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+			nextProtos:     "h2,http/1.1",
+			wantMinVersion: tls.VersionTLS12,
+			wantNextProtos: []string{"h2", "http/1.1"},
 		},
 		{
-			name:       "empty cipher list keeps h2",
-			minVersion: "VersionTLS12",
-			nextProtos: "h2,http/1.1",
-			want:       []string{"h2", "http/1.1"},
+			name:           "default uses TLS 1.3 and keeps h2",
+			nextProtos:     "h2,http/1.1",
+			wantMinVersion: tls.VersionTLS13,
+			wantNextProtos: []string{"h2", "http/1.1"},
 		},
 		{
-			name:       "TLS 1.3 keeps h2",
-			minVersion: "VersionTLS13",
-			nextProtos: "h2,http/1.1",
-			want:       []string{"h2", "http/1.1"},
+			name:           "TLS 1.3 keeps h2",
+			minVersion:     "VersionTLS13",
+			nextProtos:     "h2,http/1.1",
+			wantMinVersion: tls.VersionTLS13,
+			wantNextProtos: []string{"h2", "http/1.1"},
 		},
 	}
 
@@ -71,8 +75,11 @@ func TestResolveNextProtos(t *testing.T) {
 			for _, opt := range opts {
 				opt(config)
 			}
-			if !reflect.DeepEqual(config.NextProtos, tt.want) {
-				t.Errorf("NextProtos = %v, want %v", config.NextProtos, tt.want)
+			if config.MinVersion != tt.wantMinVersion {
+				t.Errorf("MinVersion = %v, want %v", config.MinVersion, tt.wantMinVersion)
+			}
+			if !reflect.DeepEqual(config.NextProtos, tt.wantNextProtos) {
+				t.Errorf("NextProtos = %v, want %v", config.NextProtos, tt.wantNextProtos)
 			}
 		})
 	}

@@ -17,6 +17,7 @@ limitations under the License.
 package inference
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/go-logr/logr"
 )
+
+const defaultClientTLSMinVersion = tls.VersionTLS13
 
 // GatewayClientConfig holds a fully-resolved, self-contained gateway configuration.
 // APIKey is the actual secret value (already read from disk).
@@ -42,10 +45,15 @@ type GatewayClientConfig struct {
 	TLSCACertFile         string
 	TLSClientCertFile     string
 	TLSClientKeyFile      string
+	TLSMinVersion         uint16
 }
 
 // toHTTPClientConfig converts a GatewayClientConfig to an HTTPClientConfig.
 func (gw GatewayClientConfig) toHTTPClientConfig() *HTTPClientConfig {
+	minVersion := gw.TLSMinVersion
+	if minVersion == 0 {
+		minVersion = defaultClientTLSMinVersion
+	}
 	return &HTTPClientConfig{
 		BaseURL:               gw.URL,
 		APIKey:                gw.APIKey,
@@ -57,6 +65,7 @@ func (gw GatewayClientConfig) toHTTPClientConfig() *HTTPClientConfig {
 		TLSCACertFile:         gw.TLSCACertFile,
 		TLSClientCertFile:     gw.TLSClientCertFile,
 		TLSClientKeyFile:      gw.TLSClientKeyFile,
+		TLSMinVersion:         minVersion,
 	}
 }
 
