@@ -21,6 +21,10 @@ A TLS 1.2-only direct client fails the TLS handshake. To keep temporary support
 for such a client, set `apiserver.tls.minVersion: VersionTLS12`. The default is
 `VersionTLS13`.
 
+Leave `apiserver.tls.cipherSuites` empty with TLS 1.3 because Go manages TLS 1.3
+cipher suites. To set TLS 1.2 cipher suites, first set the minimum to
+`VersionTLS12`.
+
 Choose **one** of the following certificate options to enable TLS.
 
 #### Option A: Pre-existing Kubernetes Secret (`secretName`)

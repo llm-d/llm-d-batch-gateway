@@ -98,12 +98,20 @@ The processor supports per-gateway TLS configuration:
 - cert-manager-managed Secrets for automated rotation.
 - Configurable via `globalInferenceGateway` (shared) or `modelGateways` (per-model).
 
+The chart defaults inference gateway, Redis/Valkey, and shared PostgreSQL
+record-store connections to TLS 1.3 through
+`global.clientTLS.minVersion`. This setting does not enable TLS. Use an `https://`
+gateway URL, a `rediss://` Redis/Valkey URL, and PostgreSQL `sslmode=require` or
+`sslmode=verify-full`. Set `global.clientTLS.minVersion: VersionTLS12` only when
+an older endpoint supports TLS 1.2 but not TLS 1.3.
+
 See [Processor Inference TLS](processor-inference-tls.md) for scenario-by-scenario setup.
 
 ### 3.3 Database Connections
 
-- **Redis**: optional TLS via `global.dbClient.redis.enableTLS` in Helm values.
-- **PostgreSQL**: TLS is configured through the connection URL (e.g. `?sslmode=require`).
+- **Redis/Valkey**: TLS is enabled by using a `rediss://` connection URL.
+- **PostgreSQL**: TLS is enabled through the connection URL (for example,
+  `?sslmode=require` or `?sslmode=verify-full`).
 
 ## 4. Input Validation
 

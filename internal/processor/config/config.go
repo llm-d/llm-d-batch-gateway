@@ -26,6 +26,7 @@ import (
 
 	sharedcfg "github.com/llm-d/llm-d-batch-gateway/internal/shared/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
+	tlspkg "github.com/llm-d/llm-d-batch-gateway/internal/tls"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/ptr"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/retry"
@@ -152,6 +153,9 @@ type AsyncDispatchConfig struct {
 	// SQLURL is the PostgreSQL connection URL. It is populated from the shared
 	// database client configuration when the transport is "sql".
 	SQLURL string `yaml:"-"`
+
+	// RedisTLSMinVersion is the minimum TLS version for Redis transport connections.
+	RedisTLSMinVersion string `yaml:"redis_tls_min_version"`
 
 	// ResultPollTimeout is the timeout per result poll cycle.
 	ResultPollTimeout time.Duration `yaml:"result_poll_timeout"`
@@ -353,6 +357,7 @@ type ModelGatewayConfig struct {
 	TLSCACertFile         string `yaml:"tls_ca_cert_file,omitempty"`
 	TLSClientCertFile     string `yaml:"tls_client_cert_file,omitempty"`
 	TLSClientKeyFile      string `yaml:"tls_client_key_file,omitempty"`
+	TLSMinVersion         string `yaml:"tls_min_version"`
 
 	// Deprecated: use AsyncDispatchConfig.Models instead.
 	// InferencePoolName was used to identify the async dispatch pool for this model.
@@ -793,7 +798,11 @@ func resolveGatewayAPIKey(name string, gw ModelGatewayConfig) (string, error) {
 	}
 }
 
-func toGatewayClientConfig(gw ModelGatewayConfig, apiKey string) inference.GatewayClientConfig {
+func toGatewayClientConfig(gw ModelGatewayConfig, apiKey string) (inference.GatewayClientConfig, error) {
+	minVersion, err := tlspkg.ParseMinVersion(gw.TLSMinVersion)
+	if err != nil {
+		return inference.GatewayClientConfig{}, err
+	}
 	return inference.GatewayClientConfig{
 		URL:                   gw.URL,
 		APIKey:                apiKey,
@@ -805,7 +814,8 @@ func toGatewayClientConfig(gw ModelGatewayConfig, apiKey string) inference.Gatew
 		TLSCACertFile:         gw.TLSCACertFile,
 		TLSClientCertFile:     gw.TLSClientCertFile,
 		TLSClientKeyFile:      gw.TLSClientKeyFile,
-	}
+		TLSMinVersion:         minVersion,
+	}, nil
 }
 
 // ResolvedGateways holds the fully-resolved gateway configs ready for client construction.
@@ -822,6 +832,20 @@ func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 	result := &ResolvedGateways{}
 
 	if cfg.IsAsync() {
+		transport, err := inference.NormalizeAsyncTransport(cfg.AsyncDispatchConfig.Transport)
+		if err != nil {
+			return nil, err
+		}
+		tlsMinVersion := cfg.AsyncDispatchConfig.RedisTLSMinVersion
+		tlsMinVersionField := "async_dispatch.redis_tls_min_version"
+		if transport == inference.AsyncTransportSQL {
+			tlsMinVersion = cfg.DBClientCfg.PostgreSQLCfg.TLSMinVersion
+			tlsMinVersionField = "db_client.postgresql.tls_min_version"
+		}
+		minVersion, err := tlspkg.ParseMinVersion(tlsMinVersion)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", tlsMinVersionField, err)
+		}
 		models := make(map[string]inference.AsyncModelPoolConfig, len(cfg.AsyncDispatchConfig.Models))
 		for model, m := range cfg.AsyncDispatchConfig.Models {
 			models[model] = inference.AsyncModelPoolConfig{
@@ -831,11 +855,12 @@ func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 			}
 		}
 		result.Async = &inference.AsyncClientConfig{
-			Transport:         cfg.AsyncDispatchConfig.Transport,
+			Transport:         transport,
 			MaxConnections:    cfg.AsyncDispatchConfig.MaxConnections,
 			Models:            models,
 			ResultPollTimeout: cfg.AsyncDispatchConfig.ResultPollTimeout,
 			PollInterval:      cfg.AsyncDispatchConfig.PollInterval,
+			TLSMinVersion:     minVersion,
 		}
 		return result, nil
 	}
@@ -850,7 +875,10 @@ func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 				apiKey = key
 			}
 		}
-		gc := toGatewayClientConfig(*cfg.GlobalInferenceGateway, apiKey)
+		gc, err := toGatewayClientConfig(*cfg.GlobalInferenceGateway, apiKey)
+		if err != nil {
+			return nil, fmt.Errorf("global_inference_gateway.tls_min_version: %w", err)
+		}
 		result.Global = &gc
 	}
 
@@ -861,7 +889,11 @@ func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 			if err != nil {
 				return nil, err
 			}
-			resolved[model] = toGatewayClientConfig(gw, apiKey)
+			clientConfig, err := toGatewayClientConfig(gw, apiKey)
+			if err != nil {
+				return nil, fmt.Errorf("model_gateways[%q].tls_min_version: %w", model, err)
+			}
+			resolved[model] = clientConfig
 		}
 		result.PerModel = resolved
 	}

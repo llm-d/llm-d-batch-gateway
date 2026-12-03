@@ -2,6 +2,14 @@
 global:
   imagePullSecrets: []
 
+  # Minimum TLS version for Batch Gateway client connections to inference
+  # gateways, Redis/Valkey, and the shared PostgreSQL record database. This
+  # does not enable TLS: use https://, rediss://, and PostgreSQL
+  # sslmode=require or verify-full.
+  # Set VersionTLS12 only when an older endpoint does not support TLS 1.3.
+  clientTLS:
+    minVersion: "VersionTLS13"
+
   # Additional inference API paths accepted by both the API server and processor.
   # Standard OpenAI Batch API endpoints are always allowed. Component-specific
   # values override this default and can be used for a processor-first rollout:
@@ -270,7 +278,7 @@ apiserver:
     # TLS security profile configuration (injected by operators)
     # Minimum TLS version. Use VersionTLS12 only for legacy clients.
     minVersion: "VersionTLS13"
-    cipherSuites: ""        # Comma-separated list of TLS cipher suites
+    cipherSuites: ""        # TLS 1.2 only; leave empty with the TLS 1.3 default
     nextProtos: ""          # Comma-separated list of ALPN protocols (default: h2,http/1.1)
 
   # ServiceMonitor for Prometheus Operator auto-discovery.

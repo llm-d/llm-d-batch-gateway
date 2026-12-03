@@ -18,6 +18,7 @@ package inference
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -54,6 +55,25 @@ func TestNewSingleClientResolver(t *testing.T) {
 	got := r.ClientFor("any-model")
 	if got != c {
 		t.Fatalf("expected global client for any model")
+	}
+}
+
+func TestGatewayClientConfigTLSMinVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		minVersion uint16
+		want       uint16
+	}{
+		{name: "default", want: tls.VersionTLS13},
+		{name: "TLS 1.2 override", minVersion: tls.VersionTLS12, want: tls.VersionTLS12},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := GatewayClientConfig{TLSMinVersion: tt.minVersion}.toHTTPClientConfig()
+			if cfg.TLSMinVersion != tt.want {
+				t.Fatalf("TLSMinVersion = %v, want %v", cfg.TLSMinVersion, tt.want)
+			}
+		})
 	}
 }
 
