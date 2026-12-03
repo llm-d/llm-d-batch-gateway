@@ -163,7 +163,8 @@ func NewHTTPClient(config Config, logger logr.Logger) (*HTTPClient, error) {
 	if tlsConfig != nil {
 		transport.TLSClientConfig = tlsConfig
 	}
-	// Otherwise, TLSClientConfig stays nil = Go uses system root CAs + TLS 1.2+ defaults
+	transport.ForceAttemptHTTP2 = true
+	// If tlsConfig is nil, Go uses system root CAs + TLS 1.2+ defaults.
 
 	client.SetTransport(otelhttp.NewTransport(transport,
 		otelhttp.WithSpanNameFormatter(func(_ string, _ *http.Request) string {

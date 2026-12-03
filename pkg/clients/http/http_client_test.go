@@ -74,6 +74,9 @@ func TestNewHTTPClient_Defaults(t *testing.T) {
 	if client.transport.ResponseHeaderTimeout != 5*time.Minute {
 		t.Errorf("Expected Transport.ResponseHeaderTimeout=5m (same as default Timeout), got %v", client.transport.ResponseHeaderTimeout)
 	}
+	if !client.transport.ForceAttemptHTTP2 {
+		t.Error("Expected Transport.ForceAttemptHTTP2=true")
+	}
 
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -1161,6 +1164,45 @@ func TestNewHTTPClient_TLSInsecureSkipVerify_Integration(t *testing.T) {
 
 	if statusCode != http.StatusOK {
 		t.Errorf("Expected status 200, got %d", statusCode)
+	}
+}
+
+func TestNewHTTPClient_TLSConfigurationNegotiatesHTTP2(t *testing.T) {
+	var negotiatedProtocol atomic.Value
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		negotiatedProtocol.Store(r.Proto)
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	defer server.Close()
+
+	client, err := NewHTTPClient(Config{
+		BaseURL:               server.URL,
+		TLSInsecureSkipVerify: true,
+		TLSMinVersion:         tls.VersionTLS13,
+	}, testLogger(t))
+	if err != nil {
+		t.Fatalf("NewHTTPClient failed: %v", err)
+	}
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}()
+
+	response, err := client.client.R().Get("/")
+	if err != nil {
+		t.Fatalf("HTTP request failed: %v", err)
+	}
+	if response.IsError() {
+		t.Fatalf("unexpected response status: %d", response.StatusCode())
+	}
+
+	gotProtocol, _ := negotiatedProtocol.Load().(string)
+	if gotProtocol != "HTTP/2.0" {
+		t.Fatalf("negotiated protocol = %q, want HTTP/2.0", gotProtocol)
 	}
 }
 

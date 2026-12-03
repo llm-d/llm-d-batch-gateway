@@ -390,19 +390,19 @@ class LibpqUrlTest(unittest.TestCase):
     KEYWORDS = {"sslmode", "options", "application_name", "connect_timeout"}
 
     def test_session_settings_become_options_and_pgx_settings_are_dropped(self):
-        url = "postgres://u:p@db:5432/batch?sslmode=require&search_path=batch, public&pool_max_conns=10&statement_cache_capacity=0"
+        url = "postgresql://u:p@db:5432/batch?sslmode=require&search_path=batch, public&pool_max_conns=10&statement_cache_capacity=0"
         raw = urllib.parse.urlsplit(migrate.libpq_url(url, self.KEYWORDS)).query
         # libpq does not decode "+" as a space, unlike parse_qs.
         self.assertNotIn("+", raw)
         self.assertEqual(urllib.parse.parse_qs(raw), {"sslmode": ["require"], "options": ["-c search_path=batch,\\ public"]})
 
     def test_existing_options_are_kept(self):
-        url = "postgres://db/batch?options=-c%20statement_timeout%3D5s&search_path=batch"
+        url = "postgresql://db/batch?options=-c%20statement_timeout%3D5s&search_path=batch"
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(migrate.libpq_url(url, self.KEYWORDS)).query)
         self.assertEqual(query["options"], ["-c statement_timeout=5s -c search_path=batch"])
 
     def test_url_without_extra_settings_is_unchanged(self):
-        self.assertEqual(migrate.libpq_url("postgres://u:p@db:5432/batch?sslmode=disable", self.KEYWORDS), "postgres://u:p@db:5432/batch?sslmode=disable")
+        self.assertEqual(migrate.libpq_url("postgresql://u:p@db:5432/batch?sslmode=disable", self.KEYWORDS), "postgresql://u:p@db:5432/batch?sslmode=disable")
 
 
 try:

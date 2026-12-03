@@ -16,6 +16,7 @@ data:
     db_client:
       type: {{ .Values.global.dbClient.type | quote }}
       postgresql:
+        tls_min_version: {{ dig "clientTLS" "minVersion" "VersionTLS13" .Values.global | quote }}
         pool:
           max_connections: {{ dig "postgresql" "pool" "maxConnections" 0 .Values.global.dbClient }}
     file_client:

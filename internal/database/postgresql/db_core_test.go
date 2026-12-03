@@ -397,7 +397,7 @@ func TestClose(t *testing.T) {
 
 func TestConfigValidate(t *testing.T) {
 	t.Run("valid config", func(t *testing.T) {
-		cfg := &PostgreSQLConfig{Url: "postgres://user:pass@localhost:5432/testdb?sslmode=disable"}
+		cfg := &PostgreSQLConfig{Url: "postgresql://user:pass@localhost:5432/testdb?sslmode=disable"}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}

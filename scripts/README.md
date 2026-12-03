@@ -37,9 +37,12 @@ The script does not create tables: it copies into the tables the gateway creates
 
     ```bash
     export REDIS_URL='redis://:<password>@<redis-host>:6379'
-    export POSTGRESQL_URL='postgres://<user>:<password>@<postgres-host>:5432/<database>'
+    export POSTGRESQL_URL='postgresql://<user>:<password>@<postgres-host>:5432/<database>?sslmode=require'
     uv run scripts/migrate-redis-to-postgresql.py --redis-db <db> --dry-run
     ```
+
+    Use `sslmode=require`, `verify-ca`, or `verify-full` for a TLS database.
+    Use `sslmode=disable` only for an intentional local plaintext database.
 
     `--redis-db` must be the `global.dbClient.redis.db` the gateway used while its records were in Redis (default `0`). The gateway used that number, not the one in `redis-url`, and so does the script. If the script finds no records at all, it stops with an error, which usually means the number is wrong.
 

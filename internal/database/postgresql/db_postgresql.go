@@ -29,6 +29,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/pgxtls"
+	tlspkg "github.com/llm-d/llm-d-batch-gateway/internal/tls"
 )
 
 // pgxPool is the subset of pgxpool.Pool used by the database clients.
@@ -43,12 +45,14 @@ type pgxPool interface {
 
 // PostgreSQLConfig holds the configuration for a PostgreSQL connection.
 type PostgreSQLConfig struct {
-	// Url is a PostgreSQL connection string (e.g., "postgres://[user]:[pass]@[host]:5432/[dbname]?sslmode=disable").
+	// Url is a PostgreSQL connection string (e.g., "postgresql://[user]:[pass]@[host]:5432/[dbname]?sslmode=require").
 	Url string `yaml:"-"`
 	// EnableTracing enables OpenTelemetry tracing for all PostgreSQL operations.
 	EnableTracing bool
 	// Pool holds the connection pool settings applied to every pool created from this config.
 	Pool PoolConfig `yaml:"pool"`
+	// TLSMinVersion is the minimum TLS version when the URL enables TLS.
+	TLSMinVersion string `yaml:"tls_min_version"`
 }
 
 // PoolConfig holds pgx connection pool settings. A component opens several
@@ -78,6 +82,9 @@ func (c *PostgreSQLConfig) Validate() error {
 	}
 	if err := c.Pool.Validate(); err != nil {
 		return fmt.Errorf("pool: %w", err)
+	}
+	if _, err := tlspkg.ParseMinVersion(c.TLSMinVersion); err != nil {
+		return fmt.Errorf("tls_min_version: %w", err)
 	}
 	return nil
 }
@@ -134,6 +141,13 @@ func newPool(ctx context.Context, config *PostgreSQLConfig) (*pgxpool.Pool, erro
 	poolConfig, err := pgxpool.ParseConfig(config.Url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse connection string: %w", err)
+	}
+	minVersion, err := tlspkg.ParseMinVersion(config.TLSMinVersion)
+	if err != nil {
+		return nil, fmt.Errorf("invalid tls_min_version: %w", err)
+	}
+	if err := pgxtls.SetMinVersion(poolConfig.ConnConfig, minVersion); err != nil {
+		return nil, fmt.Errorf("configure TLS: %w", err)
 	}
 	if config.Pool.MaxConnections > 0 {
 		poolConfig.MaxConns = int32(config.Pool.MaxConnections)

@@ -60,6 +60,9 @@ Usage: {{ include "batch-gateway.validateTLS" (dict "tls" .Values.apiserver.tls 
 */}}
 {{- define "batch-gateway.validateTLS" -}}
 {{- if .tls.enabled -}}
+  {{- if and .tls.cipherSuites (ne (default "VersionTLS13" .tls.minVersion) "VersionTLS12") -}}
+    {{- fail (printf "%s.tls: cipherSuites apply only to TLS 1.2; set %s.tls.minVersion: VersionTLS12 or remove cipherSuites" .component .component) -}}
+  {{- end -}}
   {{- if and .tls.secretName .tls.certManager.enabled -}}
     {{- fail (printf "%s.tls: secretName and certManager are mutually exclusive — set only one" .component) -}}
   {{- end -}}
@@ -271,6 +274,7 @@ initContainers:
   imagePullPolicy: {{ .component.image.pullPolicy }}
   args:
   - migrate
+  - --tls-min-version={{ dig "clientTLS" "minVersion" "VersionTLS13" .root.Values.global }}
   resources:
     {{- toYaml .component.resources | nindent 4 }}
   {{- if or .root.Values.global.secretName .component.volumeMounts }}
