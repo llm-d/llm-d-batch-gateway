@@ -34,7 +34,7 @@ var tlsVersionMap = map[string]uint16{
 func parseMinVersion(version string) (uint16, error) {
 	version = strings.TrimSpace(version)
 	if version == "" {
-		return tls.VersionTLS12, nil
+		return tls.VersionTLS13, nil
 	}
 	v, ok := tlsVersionMap[version]
 	if !ok {
@@ -106,7 +106,7 @@ func validVersionNames() []string {
 
 // Resolve builds TLS option functions from the provided min version, cipher
 // suites, and next protos strings. When all are empty, it returns hardened
-// Intermediate defaults (TLS 1.2, ALPN h2/http1.1).
+// defaults (TLS 1.3, ALPN h2/http1.1).
 func Resolve(logger logr.Logger, tlsMinVersion, tlsCipherSuites, tlsNextProtos string) ([]func(*tls.Config), error) {
 	minVersion, err := parseMinVersion(tlsMinVersion)
 	if err != nil {

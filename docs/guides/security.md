@@ -65,7 +65,24 @@ All data access is scoped to the authenticated tenant:
 
 ### 3.1 API Server (Inbound)
 
-TLS is disabled by default. When enabled, the API server enforces TLS 1.2 as the minimum version. Two provisioning methods are supported:
+TLS is disabled by default. When enabled, the API port accepts HTTPS only and
+uses TLS 1.3 as its minimum version. It does not also accept HTTP or redirect
+HTTP to HTTPS. A direct client, such as `curl`, an SDK, or a gateway that
+connects to the API server with HTTPS, must support TLS 1.3. A TLS 1.2-only
+client fails the TLS handshake before sending an HTTP request.
+
+For temporary compatibility with a TLS 1.2-only client, set:
+
+```yaml
+apiserver:
+  tls:
+    minVersion: VersionTLS12
+```
+
+This field controls only the direct connection to the API server. If a gateway
+ends TLS and sends HTTP to the API server, the gateway has its own TLS policy.
+The observability port remains plain HTTP. Two certificate provisioning methods
+are supported:
 
 - **Pre-existing Kubernetes Secret** — mount a `kubernetes.io/tls` Secret.
 - **cert-manager** — automated certificate issuance and renewal.
