@@ -44,3 +44,28 @@ SEAWEEDFS_S3_PORT="${SEAWEEDFS_S3_PORT:-8333}"
 TLS_SECRET_NAME="${TLS_SECRET_NAME:-${HELM_RELEASE}-tls}"
 APP_SECRET_NAME="${APP_SECRET_NAME:-${HELM_RELEASE}-secrets}"
 FILES_PVC_NAME="${FILES_PVC_NAME:-${HELM_RELEASE}-files}"
+
+# split_image_ref NAME PREFIX sets PREFIX_REPO, PREFIX_TAG and PREFIX_DIGEST
+# from the image in variable NAME. The llm-d-async chart renders repository:tag,
+# so split on the tag separator in the final path segment and keep any
+# @sha256:digest suffix as part of the tag value. This also handles registries
+# with an explicit port.
+split_image_ref() {
+    local name="$1" prefix="$2"
+    local image="${!name}"
+    local without_digest="${image%%@*}"
+    if [[ "${without_digest##*/}" != *:?* ]]; then
+        die "${name} must include a tag so the llm-d-async chart can render it: ${image}"
+    fi
+    local tag="${without_digest##*:}" digest=""
+    if [[ "${image}" == *@* ]]; then
+        digest="${image#*@}"
+        if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            die "${name} digest must be sha256:<64 hex characters>: ${image}"
+        fi
+        tag="${tag}@${digest}"
+    fi
+    printf -v "${prefix}_REPO" '%s' "${without_digest%:*}"
+    printf -v "${prefix}_TAG" '%s' "${tag}"
+    printf -v "${prefix}_DIGEST" '%s' "${digest}"
+}

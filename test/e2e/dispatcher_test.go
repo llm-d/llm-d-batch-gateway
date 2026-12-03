@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	asyncapi "github.com/llm-d/llm-d-async/api"
 	"github.com/llm-d/llm-d-async/producer"
 	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
 	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 )
@@ -60,6 +62,14 @@ var (
 	injectReqQueue    = "llm-d-async:requests:" + injectPool
 	injectResultQueue = "llm-d-async:results:" + injectPool
 	injectModel       = "sim-model-inject"
+
+	quotaPool        = "sim-pool-quota"
+	quotaReqQueue    = "llm-d-async:requests:" + quotaPool
+	quotaResultQueue = "llm-d-async:results:" + quotaPool
+	quotaModel       = "sim-model-quota"
+	// quotaWindow matches the sim-pool-quota redis-quota gate in
+	// dispatcher/helm-values.yaml: one request per tenant per window.
+	quotaWindow = 10 * time.Second
 )
 
 func newDispatcherRedisClient(t *testing.T) *redis.Client {
@@ -72,6 +82,9 @@ func newDispatcherRedisClient(t *testing.T) *redis.Client {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.Ping(ctx).Err(); err != nil {
+		if os.Getenv("TEST_REDIS_URL") == "" && isUnreachable(err) {
+			t.Skipf("skipping: Redis not reachable at default %s; set TEST_REDIS_URL or port-forward Redis: %v", testRedisURL, err)
+		}
 		t.Fatalf("Failed to connect to Redis at %s: %v", testRedisURL, err)
 	}
 	return client
@@ -99,13 +112,8 @@ func newDispatcherProducer(t *testing.T, rdb *redis.Client, poolName string) *pr
 func detectDispatcherDeployed(t *testing.T) bool {
 	t.Helper()
 
-	configMap := fmt.Sprintf("%s-processor-config", testHelmRelease)
-	out, err := exec.Command("kubectl", "get", "configmap", configMap,
-		"-n", testNamespace,
-		"-o", "jsonpath={.data.config\\.yaml}",
-	).CombinedOutput()
-	if err != nil {
-		t.Logf("kubectl get processor config failed: %v\n%s", err, out)
+	out, ok := processorConfigYAML(t)
+	if !ok {
 		return false
 	}
 	dispatchMode, err := processorDispatchMode(out)
@@ -114,6 +122,22 @@ func detectDispatcherDeployed(t *testing.T) bool {
 		return false
 	}
 	return dispatchMode == "async"
+}
+
+// processorConfigYAML returns the deployed processor's config.yaml.
+func processorConfigYAML(t *testing.T) ([]byte, bool) {
+	t.Helper()
+
+	configMap := fmt.Sprintf("%s-processor-config", testHelmRelease)
+	out, err := exec.Command("kubectl", "get", "configmap", configMap,
+		"-n", testNamespace,
+		"-o", "jsonpath={.data.config\\.yaml}",
+	).CombinedOutput()
+	if err != nil {
+		t.Logf("kubectl get processor config failed: %v\n%s", err, out)
+		return nil, false
+	}
+	return out, true
 }
 
 func processorDispatchMode(data []byte) (string, error) {
@@ -171,6 +195,7 @@ func TestDispatcher(t *testing.T) {
 		rdb.Del(ctx, gateReqQueue, gateResultQueue)
 		rdb.Del(ctx, scrapeReqQueue, scrapeResultQueue)
 		rdb.Del(ctx, promReqQueue, promResultQueue)
+		rdb.Del(ctx, quotaReqQueue, quotaResultQueue)
 	})
 
 	t.Run("BatchThroughDispatcher", func(t *testing.T) {
@@ -193,6 +218,9 @@ func TestDispatcher(t *testing.T) {
 	})
 	t.Run("BatchAPIDispatchGate", func(t *testing.T) {
 		testBatchAPIDispatchGate(t, rdb)
+	})
+	t.Run("QuotaPerTenant", func(t *testing.T) {
+		testDispatcherQuotaPerTenant(t, rdb)
 	})
 	t.Run("BatchAPIHardKillRecovery", func(t *testing.T) {
 		testBatchAPIHardKillRecovery(t, rdb)
@@ -396,58 +424,16 @@ func testDispatcherMultiRequestBatch(t *testing.T, rdb *redis.Client) {
 // testDispatcherMultiReplicaBatch verifies that two healthy Batch Processor
 // replicas do not consume and discard one another's async results.
 func testDispatcherMultiReplicaBatch(t *testing.T) {
-	selector := fmt.Sprintf("app.kubernetes.io/instance=%s,app.kubernetes.io/component=processor", testHelmRelease)
-	var workloads []string
-	var discoveryErrors []string
-	for _, kind := range []string{"deployment", "statefulset"} {
-		out, err := exec.Command("kubectl", "get", kind,
-			"-n", testNamespace,
-			"-l", selector,
-			"-o", `jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`,
-		).CombinedOutput()
-		if err != nil {
-			discoveryErrors = append(discoveryErrors, fmt.Sprintf("%s: %v: %s", kind, err, strings.TrimSpace(string(out))))
-			continue
-		}
-		for _, name := range strings.Fields(string(out)) {
-			workloads = append(workloads, kind+"/"+name)
-		}
-	}
-	if len(workloads) != 1 {
-		t.Fatalf("find one Processor workload with selector %q: found %v; discovery errors: %v", selector, workloads, discoveryErrors)
-	}
-	workload := workloads[0]
-	replicasOut, err := exec.Command("kubectl", "get", workload,
-		"-n", testNamespace, "-o", "jsonpath={.spec.replicas}").CombinedOutput()
-	if err != nil {
-		t.Fatalf("get Processor replica count for %s: %v\n%s", workload, err, replicasOut)
-	}
-	originalReplicas, err := strconv.Atoi(strings.TrimSpace(string(replicasOut)))
-	if err != nil {
-		t.Fatalf("parse Processor replica count %q: %v", replicasOut, err)
-	}
-
-	scaleProcessor := func(replicas int) error {
-		out, scaleErr := exec.Command("kubectl", "scale", workload,
-			"-n", testNamespace, fmt.Sprintf("--replicas=%d", replicas)).CombinedOutput()
-		if scaleErr != nil {
-			return fmt.Errorf("scale Processor to %d replicas: %w\n%s", replicas, scaleErr, out)
-		}
-		out, scaleErr = exec.Command("kubectl", "rollout", "status", workload,
-			"-n", testNamespace, "--timeout=180s").CombinedOutput()
-		if scaleErr != nil {
-			return fmt.Errorf("wait for %d Processor replicas: %w\n%s", replicas, scaleErr, out)
-		}
-		return nil
-	}
+	workload := processorWorkload(t)
+	originalReplicas := processorReplicaCount(t, workload)
 
 	if originalReplicas != 2 {
 		t.Cleanup(func() {
-			if err := scaleProcessor(originalReplicas); err != nil {
+			if err := scaleProcessorWorkload(workload, originalReplicas); err != nil {
 				t.Errorf("cleanup: %v", err)
 			}
 		})
-		if err := scaleProcessor(2); err != nil {
+		if err := scaleProcessorWorkload(workload, 2); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -733,6 +719,102 @@ func testBatchAPIDispatchGate(t *testing.T, rdb *redis.Client) {
 	}
 	if after.Running != 0 || after.Waiting != 0 {
 		t.Errorf("simulator is not idle after test: running=%d waiting=%d", after.Running, after.Waiting)
+	}
+}
+
+// testDispatcherQuotaPerTenant verifies that the processor carries the job
+// tenant into the async request metadata (tenantMetadataKey: userid) and that
+// a redis-quota gate limits each tenant separately. sim-pool-quota admits one
+// request per tenant per quotaWindow, so a tenant's requests cannot all finish
+// in less than (perTenant-1) windows. Without the tenant in the metadata the
+// gate lets every request through, writes no per-tenant key, and the batches
+// finish in seconds.
+func testDispatcherQuotaPerTenant(t *testing.T, rdb *redis.Client) {
+	ctx := context.Background()
+	const perTenant = 3
+
+	type tenantBatch struct {
+		tenant   string
+		quotaKey string
+		client   *openai.Client
+		batchID  string
+		keySeen  bool
+		done     *openai.Batch
+		finished time.Duration
+	}
+
+	// Unique tenants per run: quota state is shared Redis state and must not
+	// carry over from an earlier run.
+	var batches []*tenantBatch
+	for _, name := range []string{"quota-a", "quota-b"} {
+		tenant := name + "-" + testRunID
+		quotaKey := "quota:userid:" + tenant
+		t.Cleanup(func() { rdb.Del(context.Background(), quotaKey) })
+		batches = append(batches, &tenantBatch{tenant: tenant, quotaKey: quotaKey, client: newClientForTenant(tenant)})
+	}
+
+	start := time.Now()
+	for _, b := range batches {
+		lines := make([]string, perTenant)
+		for i := range lines {
+			lines[i] = fmt.Sprintf(
+				`{"custom_id":"quota-%d","method":"POST","url":"/v1/chat/completions","body":{"model":"%s","max_tokens":5,"messages":[{"role":"user","content":"Hello quota"}]}}`,
+				i, quotaModel)
+		}
+		fileID := mustCreateFileWithClient(t, b.client, fmt.Sprintf("dispatcher-quota-%s.jsonl", b.tenant), strings.Join(lines, "\n"))
+		b.batchID = mustCreateBatch(t, fileID, option.WithHeader(testTenantHeader, b.tenant))
+		t.Logf("Tenant %s: batch %s", b.tenant, b.batchID)
+	}
+
+	// The quota key expires 2×window after the last admission, so look for it
+	// while the batches are still running rather than after they finish.
+	deadline := time.Now().Add(3 * time.Minute)
+	for pending := len(batches); pending > 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("batches did not complete within 3m")
+		}
+		pending = 0
+		for _, b := range batches {
+			if b.done != nil {
+				continue
+			}
+			if !b.keySeen {
+				n, err := rdb.Exists(ctx, b.quotaKey).Result()
+				if err != nil {
+					t.Fatalf("check quota key %s: %v", b.quotaKey, err)
+				}
+				b.keySeen = n == 1
+			}
+			batch, err := b.client.Batches.Get(ctx, b.batchID)
+			if err != nil {
+				t.Fatalf("retrieve batch %s: %v", b.batchID, err)
+			}
+			switch {
+			case batch.Status == openai.BatchStatusCompleted:
+				b.done, b.finished = batch, time.Since(start)
+			case terminalBatchStatuses[batch.Status]:
+				t.Fatalf("tenant %s batch %s ended %q, want completed", b.tenant, b.batchID, batch.Status)
+			default:
+				pending++
+			}
+		}
+		time.Sleep(time.Second)
+	}
+
+	minDuration := (perTenant - 1) * quotaWindow
+	for _, b := range batches {
+		if !b.keySeen {
+			t.Errorf("tenant %s: quota key %s never appeared; the tenant did not reach the gate", b.tenant, b.quotaKey)
+		}
+		if b.done.RequestCounts.Completed != perTenant || b.done.RequestCounts.Failed != 0 {
+			t.Errorf("tenant %s: counts completed=%d failed=%d, want %d and 0",
+				b.tenant, b.done.RequestCounts.Completed, b.done.RequestCounts.Failed, perTenant)
+		}
+		if b.finished < minDuration {
+			t.Errorf("tenant %s: batch finished in %s, want at least %s (one request per %s)",
+				b.tenant, b.finished.Round(time.Second), minDuration, quotaWindow)
+		}
+		t.Logf("Tenant %s: %d requests completed in %s", b.tenant, perTenant, b.finished.Round(time.Second))
 	}
 }
 
