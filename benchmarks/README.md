@@ -157,6 +157,26 @@ Metrics from sim mode won't reflect real GPU performance, but orchestration, met
 
 > **Note:** Batch-gateway images must be built and loaded into Kind before running. If you see `ImagePullBackOff` errors, run `make dev-deploy` to rebuild and reload images.
 
+### Against the vllm-vcr operator (no GPUs, recorded engine)
+
+The [vllm-vcr operator](https://github.com/neuralmagic/vllm-vcr-operator) replaces a GPU model server with a recorded one: the same Pod, the same inference port, the same vLLM-compatible API, but the engine is a replayed recording instead of a GPU. Everything above the model server — the gateway, the processor, object storage, the batch API — stays real.
+
+The operator admits a workload only if a recorded profile explains it, so the model server has to be described by a recording. The profile used for this integration records `Qwen/Qwen3-0.6B` (one H200, tensor parallelism 1, bfloat16, 64-token blocks, prefix caching and chunked prefill on, `--max-model-len` up to 4096):
+
+```bash
+KUBE_CONTEXT=<context> SCENARIO=2 \
+  MODEL=Qwen/Qwen3-0.6B \
+  MODEL_REVISION=c9340e6f3 \
+  ./benchmarks/setup.sh
+```
+
+`MODEL` is what the model server is started with *and* what the processor, the async dispatcher and the benchmark client ask for; serving one model and requesting another fails at the gateway with a model-not-found rather than at deploy time. Keep the rest of the model server's configuration inside the recording's coverage — `--max-model-len` no larger than the profile covers, and prompts small enough that input plus output fits it.
+
+Two caveats specific to this path:
+
+- The overlay under `manifests/vllm/` names its objects and its `llm-d.ai/model` label for `qwen3-8b`. Those names are cosmetic here, but a run that needs model-aware routing (the EPP reading `llm-d.ai/model`) should get a per-model overlay rather than a model swap, because a Deployment's selector is immutable once created.
+- Benchmark numbers from a simulated engine say nothing about throughput or latency. They validate the batch pipeline, the routing decision, and the token plumbing — not performance.
+
 ## Traffic Pattern
 
 ### Interactive workload
@@ -239,7 +259,7 @@ Compare TTFT p99 during burst phases across scenarios:
 | `ROUTER_CHART_VERSION` | No | `v0` | OCI chart version for llm-d-router. `v0` is built from router main; use `v1.0.0` once it is released |
 | `LLM_D_TAG` | No | `v0.10.0` | Git tag for llm-d guide values (used in OCI mode) |
 | `NAMESPACE` | No | `batch-bench-s${SCENARIO}` | Override namespace |
-| `MODEL` | No | `Qwen/Qwen3-8B` | Model to serve |
+| `MODEL` | No | `Qwen/Qwen3-8B` | Model to serve, and the model every client in the stack asks for |
 | `MODEL_REVISION` | No | — | HuggingFace model revision/commit-sha to pin for reproducibility |
 | `GUIDE_NAME` | No | `optimized-baseline` | Inference pool name |
 | `BG_IMAGE_REPO` | No | — | Batch-gateway image repo override |
