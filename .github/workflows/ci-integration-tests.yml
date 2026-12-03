@@ -50,6 +50,7 @@ jobs:
             db_client_type: postgresql
             exchange_client_type: redis
             enable_dispatcher: "true"
+            enable_dispatcher_media: "true"
     steps:
       - uses: actions/checkout@v7
 
@@ -71,6 +72,7 @@ jobs:
           EXCHANGE_CLIENT_TYPE: ${{ matrix.exchange_client_type }}
           ENABLE_GIE: ${{ matrix.enable_gie || 'false' }}
           ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
+          ENABLE_DISPATCHER_MEDIA: ${{ matrix.enable_dispatcher_media || 'false' }}
 
       - name: Run integration tests
         run: make test-e2e

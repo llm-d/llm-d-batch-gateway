@@ -12,10 +12,8 @@ fi
 # ── Configuration ────────────────────────────────────────────────────────────
 KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-batch-gateway-dev}"
 DISPATCHER_RELEASE="${DISPATCHER_RELEASE:-dispatcher}"
-DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.0.0}"
-DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}@sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c}"
 DISPATCHER_CHART="${DISPATCHER_CHART:-oci://ghcr.io/llm-d/charts/llm-d-async}"
-DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.0.0}"
+DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v0}"
 DISPATCHER_REDIS_PORT="${DISPATCHER_REDIS_PORT:-6399}"
 DISPATCHER_REDIS_NODE_PORT="${DISPATCHER_REDIS_NODE_PORT:-${REDIS_NODE_PORT:-30479}}"
 PID_FILE="${REPO_ROOT}/.dispatcher-port-forward.pid"
@@ -75,20 +73,8 @@ fi
 DISPATCHER_SCRAPE_RELEASE="${DISPATCHER_SCRAPE_RELEASE:-dispatcher-scrape}"
 HELM_VALUES_SCRAPE="${REPO_ROOT}/test/e2e/dispatcher/helm-values-scrape.yaml"
 
-# The chart renders repository:tag, so split on the tag separator in the final
-# path segment and retain any @sha256:digest suffix as part of the tag value.
-# This also handles registries with an explicit port.
-IMAGE_WITHOUT_DIGEST="${DISPATCHER_IMAGE%%@*}"
-if [[ "${IMAGE_WITHOUT_DIGEST##*/}" != *:* ]]; then
-    die "DISPATCHER_IMAGE must include a tag so chart ${DISPATCHER_CHART_VERSION} can render it: ${DISPATCHER_IMAGE}"
-fi
-DISPATCHER_IMAGE_REPO="${IMAGE_WITHOUT_DIGEST%:*}"
-DISPATCHER_IMAGE_TAG="${IMAGE_WITHOUT_DIGEST##*:}"
-DISPATCHER_EXPECTED_DIGEST=""
-if [[ "${DISPATCHER_IMAGE}" == *@* ]]; then
-    DISPATCHER_EXPECTED_DIGEST="${DISPATCHER_IMAGE#*@}"
-    DISPATCHER_IMAGE_TAG="${DISPATCHER_IMAGE_TAG}@${DISPATCHER_EXPECTED_DIGEST}"
-fi
+split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
+DISPATCHER_EXPECTED_DIGEST="${DISPATCHER_IMAGE_DIGEST}"
 
 HELM_VERSION_FLAG=()
 if [[ -n "${DISPATCHER_CHART_VERSION:-}" ]]; then
@@ -163,8 +149,12 @@ if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
         --namespace "${NAMESPACE}" --timeout=60s
 fi
 
+# verify_dispatcher_runtime_image RELEASE [IMAGE [DIGEST]] checks that the
+# release's ready pod runs IMAGE and, when DIGEST is set, that digest.
 verify_dispatcher_runtime_image() {
     local release="$1"
+    local expected_image="${2:-${DISPATCHER_IMAGE}}"
+    local expected_digest="${3-${DISPATCHER_EXPECTED_DIGEST}}"
     local pod
     local actual_image
     local image_id
@@ -180,11 +170,11 @@ verify_dispatcher_runtime_image() {
 
     actual_image="$(kubectl get pod "${pod}" --namespace "${NAMESPACE}" -o jsonpath='{.spec.containers[?(@.name=="llm-d-async")].image}')"
     image_id="$(kubectl get pod "${pod}" --namespace "${NAMESPACE}" -o jsonpath='{.status.containerStatuses[?(@.name=="llm-d-async")].imageID}')"
-    if [[ "${actual_image}" != "${DISPATCHER_IMAGE}" ]]; then
-        die "Async pod ${pod} image is ${actual_image}, expected ${DISPATCHER_IMAGE}"
+    if [[ "${actual_image}" != "${expected_image}" ]]; then
+        die "Async pod ${pod} image is ${actual_image}, expected ${expected_image}"
     fi
-    if [[ -n "${DISPATCHER_EXPECTED_DIGEST}" && "${image_id##*@}" != "${DISPATCHER_EXPECTED_DIGEST}" ]]; then
-        die "Async pod ${pod} runtime imageID is ${image_id}, expected digest ${DISPATCHER_EXPECTED_DIGEST}"
+    if [[ -n "${expected_digest}" && "${image_id##*@}" != "${expected_digest}" ]]; then
+        die "Async pod ${pod} runtime imageID is ${image_id}, expected digest ${expected_digest}"
     fi
     log "Verified ${pod} uses ${actual_image} (runtime imageID: ${image_id})"
 }

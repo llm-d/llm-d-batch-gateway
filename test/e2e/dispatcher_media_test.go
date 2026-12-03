@@ -138,10 +138,14 @@ func doTestMediaOtherTenantFileRejected(t *testing.T) {
 	// The batch API does not carry the reason, so read it from the processor.
 	// kubectl works here: TestDispatcherMedia only runs after reading the
 	// processor config with it.
+	// With a selector, kubectl logs keeps only the last 10 lines per pod unless
+	// --tail is set, and other models' result polling can log more than that
+	// after the rejection.
 	out, err := exec.Command("kubectl", "logs",
 		"-l", fmt.Sprintf("app.kubernetes.io/instance=%s,app.kubernetes.io/component=processor", testHelmRelease),
 		"-n", testNamespace,
 		"--since-time="+since,
+		"--tail=-1",
 	).CombinedOutput()
 	if err != nil {
 		t.Fatalf("kubectl logs failed: %v\n%s", err, out)
