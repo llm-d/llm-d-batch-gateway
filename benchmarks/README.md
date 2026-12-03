@@ -172,7 +172,7 @@ KUBE_CONTEXT=<context> SCENARIO=2 \
   ./benchmarks/setup.sh
 ```
 
-`MODEL` is what the model server is started with *and* what the processor, the async dispatcher and the benchmark client ask for; serving one model and requesting another fails at the gateway with a model-not-found rather than at deploy time. Keep the rest of the model server's configuration inside the recording's coverage — `--max-model-len` no larger than the profile covers, and prompts small enough that input plus output fits it.
+`MODEL` is what the model server is started with *and* what the processor, the async dispatcher and the benchmark client ask for; serving one model and requesting another fails at the gateway with a model-not-found rather than at deploy time. Running through `make benchmark-gpu` instead sets both from `BENCHMARK_GPU_MODEL` (it becomes the run's `--model`, which is passed to `setup.sh` as `MODEL`). Keep the rest of the model server's configuration inside the recording's coverage — `--max-model-len` no larger than the profile covers, and prompts small enough that input plus output fits it.
 
 Two caveats specific to this path:
 
@@ -237,7 +237,7 @@ Compare TTFT p99 during burst phases across scenarios:
 |------|---------|-------------|
 | `--context` | (required) | kubectl context |
 | `--scenarios` | `[2]` | Scenario numbers to run |
-| `--model` | `Qwen/Qwen3-8B` | Model name |
+| `--model` | `Qwen/Qwen3-8B` | Model to serve and to request |
 | `--burst-rate` | `15` | Requests/s during burst |
 | `--idle-rate` | `1` | Requests/s during idle |
 | `--burst-seconds` | `90` | Burst phase duration |
