@@ -50,10 +50,11 @@ jobs:
             db_client_type: postgresql
             exchange_client_type: redis
             enable_dispatcher: "true"
+            enable_dispatcher_media: "true"
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -71,6 +72,7 @@ jobs:
           EXCHANGE_CLIENT_TYPE: ${{ matrix.exchange_client_type }}
           ENABLE_GIE: ${{ matrix.enable_gie || 'false' }}
           ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
+          ENABLE_DISPATCHER_MEDIA: ${{ matrix.enable_dispatcher_media || 'false' }}
 
       - name: Run integration tests
         run: make test-e2e
@@ -122,7 +124,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
