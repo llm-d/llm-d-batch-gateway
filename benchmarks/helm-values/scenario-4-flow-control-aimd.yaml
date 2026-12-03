@@ -3,7 +3,7 @@
 # - llm-d Router flowControl feature gate enabled (EndpointPickerConfig)
 # - Priority bands: interactive (100) + batch (-1, sheddable)
 # - InferenceObjective CRDs: interactive-default (100), batch-sheddable (-1)
-# - Processor sends x-gateway-inference-objective: "batch-sheddable" header
+# - Processor sends x-llm-d-inference-objective: "batch-sheddable" header (and the deprecated alias)
 #
 # Flow control's dispatch cycle dispatches one request per tick, highest
 # priority first. Interactive (100) always dispatches before batch (-1).

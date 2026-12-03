@@ -38,6 +38,11 @@ type outputError struct {
 }
 
 const (
+	// Current header names, read by llm-d-router v0.10.0 and later.
+	sloTTFTMSCurrentHeader          = "x-llm-d-slo-ttft-ms"
+	inferenceObjectiveCurrentHeader = "x-llm-d-inference-objective"
+	// Deprecated aliases, read by routers older than v0.10.0. Sent alongside
+	// the current names until the deprecation window closes.
 	sloTTFTMSHeader          = "x-slo-ttft-ms"
 	inferenceObjectiveHeader = "x-gateway-inference-objective"
 	fairnessIDHeader         = "x-gateway-inference-fairness-id"
