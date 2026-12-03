@@ -103,8 +103,24 @@ func (m mediaRules) check(line []byte, endpoint string) (gcsFileValidation, erro
 // checkAudio validates an audio request body. S3 references and data URLs stay in body.file for s3_multipart.
 // HTTPS body.file values are classified for signed-GCS validation after model lookup.
 func (m mediaRules) checkAudio(body map[string]json.RawMessage) (gcsFileValidation, error) {
+	for name := range body {
+		if name != "gcs_uri" && strings.EqualFold(name, "gcs_uri") {
+			return gcsFileValidation{err: fmt.Errorf("body field %q is not accepted; use body.file for gcs multifile", name)}, nil
+		}
+		if name != "file_base64" && strings.EqualFold(name, "file_base64") {
+			return gcsFileValidation{err: fmt.Errorf("body field %q must be spelled file_base64", name)}, nil
+		}
+	}
 	if _, hasGCSURI := body["gcs_uri"]; hasGCSURI {
 		return gcsFileValidation{err: errors.New("body.gcs_uri is not accepted; use body.file for gcs multifile")}, nil
+	}
+	if raw, ok := body["mask"]; ok && string(raw) != "null" {
+		return gcsFileValidation{err: errors.New("mask is not accepted; body.file is the only audio source")}, nil
+	}
+	for _, name := range []string{"url", "url[]", "mask_image", "reference_image"} {
+		if _, ok := body[name]; ok {
+			return gcsFileValidation{err: fmt.Errorf("%s is not accepted; body.file is the only audio source", name)}, nil
+		}
 	}
 	if raw := bytes.TrimSpace(body["file"]); jsonStringPrefix(raw, "https://") && len(raw) > maxSignedGCSURLTokenBytes {
 		return gcsFileValidation{err: fmt.Errorf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes)}, nil

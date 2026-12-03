@@ -293,6 +293,8 @@ vLLM as multipart `file` data. Existing `s3://` and inline `data:` `body.file` r
 to use llm-d-async’s `s3_multipart` transform.
 
 Use an llm-d-async image built with `gcs_file_multipart` ([Async PR #566](https://github.com/llm-d/llm-d-async/pull/566)).
+Lowercase or mixed-case `x-goog-*` query keys also require [Async PR #603](https://github.com/llm-d/llm-d-async/pull/603).
+Without it, use canonical `X-Goog-*` spelling.
 Adding the `gcs_file_multipart` entry to Async's `requestTransforms` makes startup fail if the image lacks that transform.
 If the transform is loaded but no transform matches the request's provider, Async can forward the untransformed `gcs_uri` body to the inference backend.
 
