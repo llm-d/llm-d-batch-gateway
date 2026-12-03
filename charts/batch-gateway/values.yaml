@@ -268,7 +268,8 @@ apiserver:
       issuerKind: ClusterIssuer
       dnsNames: []
     # TLS security profile configuration (injected by operators)
-    minVersion: ""          # Minimum TLS version (VersionTLS12, VersionTLS13)
+    # Minimum TLS version. Use VersionTLS12 only for legacy clients.
+    minVersion: "VersionTLS13"
     cipherSuites: ""        # Comma-separated list of TLS cipher suites
     nextProtos: ""          # Comma-separated list of ALPN protocols (default: h2,http/1.1)
 
