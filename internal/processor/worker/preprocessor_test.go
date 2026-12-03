@@ -2175,7 +2175,7 @@ func TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected(t *testing.T) {
 	}
 }
 
-func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
+func TestPreProcess_InvalidAudioInputRejectedPerLine(t *testing.T) {
 	now := time.Now()
 	ctx, cancel := context.WithDeadline(testLoggerCtx(t), now.Add(30*time.Minute))
 	t.Cleanup(cancel)
@@ -2198,18 +2198,23 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 
 	validGCSURL := signedGCSFileURL(now.Add(time.Hour))
 	shortLivedGCSURL := signedGCSFileURL(now.Add(15 * time.Minute))
-	audioLine := func(customID, file string) []byte {
+	audioLine := func(customID, file, extra string) []byte {
 		return []byte(fmt.Sprintf(
-			`{"custom_id":%q,"method":"POST","url":%q,"body":{"model":"model-a","file":%q,"language":"en"}}`+"\n",
+			`{"custom_id":%q,"method":"POST","url":%q,"body":{"model":"model-a","file":%q,"language":"en"%s}}`+"\n",
 			customID,
 			openai.EndpointAudioTranscriptions,
 			file,
+			extra,
 		))
 	}
 	lines := [][]byte{
-		audioLine("req-1", validGCSURL),
-		audioLine("req-2", shortLivedGCSURL),
-		audioLine("req-3", validGCSURL),
+		audioLine("req-1", validGCSURL, ""),
+		audioLine("req-2", shortLivedGCSURL, ""),
+		audioLine("req-3", "s3://media/call.wav", `,"url":"http://169.254.169.254/"`),
+		audioLine("req-4", validGCSURL, ""),
+		audioLine("req-5", "s3://media/call.wav", `,"gcs_uri":"https://storage.googleapis.com/bucket/audio.wav"`),
+		audioLine("req-6", validGCSURL, `,"file_base64":"QUJD"`),
+		audioLine("req-7", validGCSURL, ""),
 	}
 	var remoteBuf bytes.Buffer
 	for _, ln := range lines {
@@ -2256,21 +2261,53 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 		t.Fatalf("preProcessJob: %v", err)
 	}
 
-	if len(manifest.Entries) != 3 {
-		t.Fatalf("manifest entries = %d, want 3", len(manifest.Entries))
+	if len(manifest.Entries) != 7 {
+		t.Fatalf("manifest entries = %d, want 7", len(manifest.Entries))
 	}
-	if manifest.Entries[0].Rejected || manifest.Entries[2].Rejected {
-		t.Fatal("valid signed URLs must not be rejected")
+	for _, index := range []int{0, 3, 6} {
+		if manifest.Entries[index].Rejected {
+			t.Fatalf("valid entry %d must not be rejected", index)
+		}
 	}
-	rejected := manifest.Entries[1]
-	if !rejected.Rejected {
+	expired := manifest.Entries[1]
+	if !expired.Rejected {
 		t.Fatal("short-lived signed URL entry must be rejected")
 	}
-	if rejected.ErrorCode != "invalid_request_error" {
-		t.Fatalf("error code = %s, want invalid_request_error", rejected.ErrorCode)
+	if expired.ErrorCode != "invalid_request_error" {
+		t.Fatalf("error code = %s, want invalid_request_error", expired.ErrorCode)
 	}
-	if !bytes.Contains(rejected.ErrLine, []byte("signed GCS body.file expires before the batch deadline")) {
-		t.Fatalf("error line missing expiry message: %s", rejected.ErrLine)
+	if !bytes.Contains(expired.ErrLine, []byte("signed GCS body.file expires before the batch deadline")) {
+		t.Fatalf("error line missing expiry message: %s", expired.ErrLine)
+	}
+	alternateSource := manifest.Entries[2]
+	if !alternateSource.Rejected {
+		t.Fatal("alternate audio source entry must be rejected")
+	}
+	if alternateSource.ErrorCode != "invalid_request_error" {
+		t.Fatalf("error code = %s, want invalid_request_error", alternateSource.ErrorCode)
+	}
+	if !bytes.Contains(alternateSource.ErrLine, []byte("url is not accepted; body.file is the only audio source")) {
+		t.Fatalf("error line missing alternate source message: %s", alternateSource.ErrLine)
+	}
+	gcsURI := manifest.Entries[4]
+	if !gcsURI.Rejected {
+		t.Fatal("body.gcs_uri entry must be rejected")
+	}
+	if gcsURI.ErrorCode != "invalid_request_error" {
+		t.Fatalf("error code = %s, want invalid_request_error", gcsURI.ErrorCode)
+	}
+	if !bytes.Contains(gcsURI.ErrLine, []byte("body.gcs_uri is not accepted")) {
+		t.Fatalf("error line missing body.gcs_uri message: %s", gcsURI.ErrLine)
+	}
+	fileBase64 := manifest.Entries[5]
+	if !fileBase64.Rejected {
+		t.Fatal("body.file_base64 entry must be rejected")
+	}
+	if fileBase64.ErrorCode != "invalid_request_error" {
+		t.Fatalf("error code = %s, want invalid_request_error", fileBase64.ErrorCode)
+	}
+	if !bytes.Contains(fileBase64.ErrLine, []byte("body.file_base64 is not supported")) {
+		t.Fatalf("error line missing body.file_base64 message: %s", fileBase64.ErrLine)
 	}
 
 	jobRootDir, _ := p.jobRootDir(jobID, tenantID)
@@ -2278,22 +2315,22 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readModelMap: %v", err)
 	}
-	if mm.RejectedCount != 1 {
-		t.Fatalf("RejectedCount = %d, want 1", mm.RejectedCount)
+	if mm.RejectedCount != 4 {
+		t.Fatalf("RejectedCount = %d, want 4", mm.RejectedCount)
 	}
 	safe, ok := mm.ModelToSafe["model-a"]
 	if !ok {
 		t.Fatal("model-a missing from model map")
 	}
 	planEntries := testReadPlanEntries(t, filepath.Join(jobRootDir, "plans", safe+".plan"))
-	if len(planEntries) != 2 {
-		t.Fatalf("plan entries for model-a = %d, want 2", len(planEntries))
+	if len(planEntries) != 3 {
+		t.Fatalf("plan entries for model-a = %d, want 3", len(planEntries))
 	}
-	wantOffset := int64(len(lines[0]) + len(lines[1]))
+	wantOffset := int64(len(lines[0]) + len(lines[1]) + len(lines[2]) + len(lines[3]) + len(lines[4]) + len(lines[5]))
 	if !slices.ContainsFunc(planEntries, func(entry planEntry) bool {
-		return entry.Offset == wantOffset && entry.Length == uint32(len(lines[2]))
+		return entry.Offset == wantOffset && entry.Length == uint32(len(lines[6]))
 	}) {
-		t.Fatalf("no plan entry points to req-3 at offset %d: %v", wantOffset, planEntries)
+		t.Fatalf("no plan entry points to req-7 at offset %d: %v", wantOffset, planEntries)
 	}
 }
 

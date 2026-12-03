@@ -50,11 +50,12 @@ type mediaRules struct {
 	tenantPrefix string
 }
 
-// gcsFileValidation carries GCS-specific input checks that must run after model lookup.
+// gcsFileValidation carries signed-GCS checks and audio-field errors that must run after model lookup.
 // err is deferred so an unregistered model still gets model_not_found.
 type gcsFileValidation struct {
-	file string
-	err  error
+	file          string
+	err           error
+	rejectPerLine bool
 }
 
 // mediaRulesFor returns the media rules for a job owned by tenantID.
@@ -105,21 +106,21 @@ func (m mediaRules) check(line []byte, endpoint string) (gcsFileValidation, erro
 func (m mediaRules) checkAudio(body map[string]json.RawMessage) (gcsFileValidation, error) {
 	for name := range body {
 		if name != "gcs_uri" && strings.EqualFold(name, "gcs_uri") {
-			return gcsFileValidation{err: fmt.Errorf("body field %q is not accepted; use body.file for gcs multifile", name)}, nil
+			return gcsFileValidation{err: fmt.Errorf("body field %q is not accepted; use body.file for gcs multifile", name), rejectPerLine: true}, nil
 		}
 		if name != "file_base64" && strings.EqualFold(name, "file_base64") {
-			return gcsFileValidation{err: fmt.Errorf("body field %q must be spelled file_base64", name)}, nil
+			return gcsFileValidation{err: fmt.Errorf("body field %q must be spelled file_base64", name), rejectPerLine: true}, nil
 		}
 	}
 	if _, hasGCSURI := body["gcs_uri"]; hasGCSURI {
-		return gcsFileValidation{err: errors.New("body.gcs_uri is not accepted; use body.file for gcs multifile")}, nil
+		return gcsFileValidation{err: errors.New("body.gcs_uri is not accepted; use body.file for gcs multifile"), rejectPerLine: true}, nil
 	}
 	if raw, ok := body["mask"]; ok && string(raw) != "null" {
-		return gcsFileValidation{err: errors.New("mask is not accepted; body.file is the only audio source")}, nil
+		return gcsFileValidation{err: errors.New("mask is not accepted; body.file is the only audio source"), rejectPerLine: true}, nil
 	}
 	for _, name := range []string{"url", "url[]", "mask_image", "reference_image"} {
 		if _, ok := body[name]; ok {
-			return gcsFileValidation{err: fmt.Errorf("%s is not accepted; body.file is the only audio source", name)}, nil
+			return gcsFileValidation{err: fmt.Errorf("%s is not accepted; body.file is the only audio source", name), rejectPerLine: true}, nil
 		}
 	}
 	if raw := bytes.TrimSpace(body["file"]); jsonStringPrefix(raw, "https://") && len(raw) > maxSignedGCSURLTokenBytes {
@@ -134,9 +135,9 @@ func (m mediaRules) checkAudio(body map[string]json.RawMessage) (gcsFileValidati
 			isString, isEmpty := jsonStringState(raw)
 			if !isEmpty {
 				if isString {
-					return gcsFileValidation{err: errors.New("body.file_base64 is not supported with body.file set to https:// for GCS")}, nil
+					return gcsFileValidation{err: errors.New("body.file_base64 is not supported with body.file set to https:// for GCS"), rejectPerLine: true}, nil
 				}
-				return gcsFileValidation{err: errors.New("file_base64 must be a string")}, nil
+				return gcsFileValidation{err: errors.New("file_base64 must be a string"), rejectPerLine: true}, nil
 			}
 		}
 		if err := checkResponseFormat(body["response_format"], "json", "verbose_json"); err != nil {
