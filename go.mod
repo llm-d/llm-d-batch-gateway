@@ -19,7 +19,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/llm-d/llm-d-async/api v1.1.0
 	github.com/llm-d/llm-d-async/producer v1.1.0
-	github.com/llm-d/llm-d-async/producer-sql v1.1.0
+	github.com/llm-d/llm-d-async/producer-sql v0.0.0-20261203102108-19d54c7a82e6
 	github.com/pashagolub/pgxmock/v6 v6.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

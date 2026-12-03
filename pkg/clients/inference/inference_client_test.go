@@ -43,6 +43,7 @@ import (
 // Run with: go test -run TestInferenceClient
 func TestInferenceClient(t *testing.T) {
 	t.Run("NewHTTPClient", testNewHTTPInferenceClient)
+	t.Run("NewInferenceClientDefaultsToTLS13", testNewInferenceClientDefaultsToTLS13)
 	t.Run("Generate", testGenerate)
 	t.Run("ErrorHandling", testErrorHandling)
 	t.Run("RetryLogic", testRetryLogic)
@@ -115,6 +116,31 @@ func testNewHTTPInferenceClient(t *testing.T) {
 			// Note: resty.Client internal state (timeout, auth, retry config) is not directly accessible
 			// Behavior is validated through integration and functional tests
 		})
+	}
+}
+
+func testNewInferenceClientDefaultsToTLS13(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	defer server.Close()
+
+	client, err := NewInferenceClient(&HTTPClientConfig{
+		BaseURL:               server.URL,
+		TLSInsecureSkipVerify: true,
+	}, testLogger(t))
+	if err != nil {
+		t.Fatalf("NewInferenceClient() error = %v", err)
+	}
+
+	_, clientErr := client.Generate(context.Background(), &GenerateRequest{
+		Endpoint: "/v1/chat/completions",
+		Params:   map[string]interface{}{"model": "test"},
+	})
+	if clientErr == nil {
+		t.Fatal("expected TLS 1.2-only server to be rejected")
 	}
 }
 
