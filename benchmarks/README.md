@@ -161,7 +161,9 @@ Metrics from sim mode won't reflect real GPU performance, but orchestration, met
 
 The [vllm-vcr operator](https://github.com/neuralmagic/vllm-vcr-operator) replaces a GPU model server with a recorded one: the same Pod, the same inference port, the same vLLM-compatible API, but the engine is a replayed recording instead of a GPU. Everything above the model server — the gateway, the processor, object storage, the batch API — stays real.
 
-The operator admits a workload only if a recorded profile explains it, so the model server has to be described by a recording. The profile used for this integration records `Qwen/Qwen3-0.6B` (one H200, tensor parallelism 1, bfloat16, 64-token blocks, prefix caching and chunked prefill on, `--max-model-len` up to 4096):
+The operator admits a workload only if a recorded profile explains it, so the model server has to be described by a recording. The profile used for this integration records `Qwen/Qwen3-0.6B` (one H200, tensor parallelism 1, bfloat16, 64-token blocks, prefix caching and chunked prefill on) and covers a maximum model length up to 131072 and a per-step token budget up to 8192; the manifest's own `--max-model-len=4096` sits inside that coverage and is a choice, not a limit.
+
+It also accepts only the vLLM flags it models: an unmodelled flag is rejected with the setting named rather than ignored. `--disable-access-log-for-endpoints`, which the vLLM patch here sets, is the one exception — it filters access-log lines and nothing the simulation reproduces, so the operator accepts and drops it.
 
 ```bash
 KUBE_CONTEXT=<context> SCENARIO=2 \
