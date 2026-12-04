@@ -365,14 +365,24 @@ func (s *PlanFileSource) mergeHeaders(headers map[string]string, modelID string)
 		headers = make(map[string]string)
 	}
 
+	// The router reads the current header names and falls back to the aliases
+	// only when the current name is absent, so both carry the same value:
+	// routers from v0.10.0 use the current names, older ones still see the
+	// deprecated ones.
 	if !s.sloDeadline.IsZero() {
 		ms := time.Until(s.sloDeadline).Milliseconds()
 		if ms >= 0 {
-			headers[sloTTFTMSHeader] = strconv.FormatInt(ms, 10)
+			value := strconv.FormatInt(ms, 10)
+			headers[sloTTFTMSCurrentHeader] = value
+			headers[sloTTFTMSHeader] = value
 		}
 	}
 
 	if obj := s.cfg.InferenceObjectiveFor(modelID); obj != "" {
+		// Both names are overwritten, including any caller-supplied alias, so
+		// a forwarded header cannot put the request in a different priority
+		// band than the one this source is configured with.
+		headers[inferenceObjectiveCurrentHeader] = obj
 		headers[inferenceObjectiveHeader] = obj
 	}
 
