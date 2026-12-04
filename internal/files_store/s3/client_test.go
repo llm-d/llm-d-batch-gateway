@@ -51,6 +51,9 @@ type mockS3Client struct {
 	headErr error
 	delErr  error
 	listErr error
+	// deleteObjectsErrs maps a key to the per-key error DeleteObjects
+	// reports for it once; the key is kept on that call, as S3 does.
+	deleteObjectsErrs map[string]types.Error
 	// headCalls counts HeadObject invocations so tests can assert exact
 	// attempt counts through the retry-wrapped client.
 	headCalls int
@@ -199,6 +202,11 @@ func (m *mockS3Client) DeleteObjects(_ context.Context, params *s3.DeleteObjects
 	}
 	out := &s3.DeleteObjectsOutput{}
 	for _, id := range params.Delete.Objects {
+		if e, ok := m.deleteObjectsErrs[*id.Key]; ok {
+			delete(m.deleteObjectsErrs, *id.Key)
+			out.Errors = append(out.Errors, e)
+			continue
+		}
 		delete(m.objects, *id.Key)
 	}
 	return out, nil
@@ -621,6 +629,58 @@ func TestDeletePrefix(t *testing.T) {
 		}
 		if deleted != 0 {
 			t.Errorf("deleted = %d, want 0", deleted)
+		}
+	})
+
+	t.Run("returns an error when objects fail to delete", func(t *testing.T) {
+		mock := seed(t)
+		failedKey := testFolderName + "/results/job-1/req-2.jsonl"
+		mock.deleteObjectsErrs = map[string]types.Error{
+			failedKey: {Key: aws.String(failedKey), Code: aws.String("AccessDenied"), Message: aws.String("Access Denied")},
+		}
+		client := newTestClient(mock)
+
+		deleted, err := client.DeletePrefix(ctx, testFolderName, prefix)
+		if err == nil {
+			t.Fatal("expected error when an object fails to delete")
+		}
+		if !strings.Contains(err.Error(), "AccessDenied") {
+			t.Errorf("error %q does not name the failure code", err)
+		}
+		if deleted != 2 {
+			t.Errorf("deleted = %d, want 2", deleted)
+		}
+		if _, ok := mock.objects[failedKey]; !ok {
+			t.Errorf("expected object %s to survive", failedKey)
+		}
+	})
+
+	t.Run("tolerates per-key errors without key or message", func(t *testing.T) {
+		mock := seed(t)
+		failedKey := testFolderName + "/results/job-1/req-1.jsonl"
+		mock.deleteObjectsErrs = map[string]types.Error{
+			failedKey: {Code: aws.String("InternalError")},
+		}
+		client := newTestClient(mock)
+
+		if _, err := client.DeletePrefix(ctx, testFolderName, prefix); err == nil {
+			t.Fatal("expected error when an object fails to delete")
+		}
+	})
+
+	t.Run("retry client purges objects that failed transiently", func(t *testing.T) {
+		mock := seed(t)
+		failedKey := testFolderName + "/results/job-1/req-2.fallback.jsonl"
+		mock.deleteObjectsErrs = map[string]types.Error{
+			failedKey: {Key: aws.String(failedKey), Code: aws.String("SlowDown"), Message: aws.String("Please reduce your request rate.")},
+		}
+		wrapped := retryclient.New(newTestClient(mock), retry.Config{MaxRetries: 3, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond}, "test")
+
+		if _, err := wrapped.DeletePrefix(ctx, testFolderName, prefix); err != nil {
+			t.Fatalf("expected the retry to succeed, got %v", err)
+		}
+		if _, ok := mock.objects[failedKey]; ok {
+			t.Errorf("expected object %s to be deleted on retry", failedKey)
 		}
 	})
 
