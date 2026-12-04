@@ -21,9 +21,11 @@ set -euo pipefail
 #   ROUTER_EPP_REPOSITORY — EPP image path, used with ROUTER_REPO (default: llm-d/llm-d-router-endpoint-picker)
 #   LLM_D_TAG          — git tag for llm-d guide values (default: v0.10.0)
 #   NAMESPACE          — override auto-generated namespace (default: batch-bench-s${SCENARIO})
-#   MODEL              — model to serve (default: Qwen/Qwen3-8B)
+#   MODEL              — model to serve, and the model every client in the stack
+#                        asks for (default: Qwen/Qwen3-8B)
 #   GUIDE_NAME         — inference pool name (default: optimized-baseline)
-#   MODEL_REVISION     — HuggingFace model revision/commit-sha to pin (default: unset, uses latest)
+#   MODEL_REVISION     — HuggingFace model revision/commit-sha to pin with
+#                        --revision (default: unset, uses latest)
 #   SIM_IMAGE          — inference-sim container image (default: ghcr.io/llm-d/llm-d-inference-sim:latest)
 #   SIM_TTFT           — simulated time-to-first-token (default: 50ms)
 #   SIM_ITL            — simulated inter-token-latency (default: 20ms)
@@ -86,6 +88,54 @@ K="kubectl --context=${KUBE_CONTEXT}"
 H="helm --kube-context=${KUBE_CONTEXT}"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
+
+# deploy_vllm applies benchmarks/manifests/vllm with the served model taken from
+# MODEL.
+#
+# The manifests are a fixed overlay whose patch names Qwen/Qwen3-8B, while the
+# processor, the async dispatcher and the benchmark client are each told MODEL
+# separately. Applying the manifests unchanged therefore serves a model nothing
+# else in the stack asks for, and the mismatch surfaces as a model-not-found from
+# the gateway at request time rather than at deploy time. Rendering a one-off
+# overlay keeps the served model and the clients in step, and carries the revision
+# pin in the same patch so the two cannot drift either.
+#
+# The base overlay's namePrefix and llm-d.ai/model label still read qwen3-8b. They
+# are cosmetic in this path, and rewriting the label would rewrite the
+# Deployment's selector with it, which Kubernetes refuses to change on a re-run in
+# the same namespace.
+deploy_vllm() {
+    local overlay revision_patch
+    # The overlay has to live inside the repository: kustomize resolves
+    # `resources:` relative to the kustomization and refuses an absolute path, so a
+    # temporary directory elsewhere cannot point back at manifests/vllm.
+    overlay="$(mktemp -d "${SCRIPT_DIR}/manifests/.vllm-model.XXXXXX")"
+    revision_patch=""
+    if [ -n "${MODEL_REVISION:-}" ]; then
+        revision_patch=$',\n  { "op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--revision='"${MODEL_REVISION}"'" }'
+    fi
+    cat >"${overlay}/model-patch.json" <<EOF
+[
+  { "op": "replace", "path": "/spec/template/spec/containers/0/args/0", "value": "${MODEL}" }${revision_patch}
+]
+EOF
+    cat >"${overlay}/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../vllm
+patches:
+  - path: model-patch.json
+    target:
+      kind: Deployment
+      labelSelector: llm-d.ai/role=decode
+EOF
+    if ! ${K} -n "${NAMESPACE}" apply -k "${overlay}"; then
+        rm -rf "${overlay}"
+        return 1
+    fi
+    rm -rf "${overlay}"
+}
 
 # Determine which Helm values file to use for the processor
 values_file_for_scenario() {
@@ -552,14 +602,7 @@ EOF
 
     # --- vLLM ---
     log "Deploying vLLM (${MODEL})"
-    ${K} -n "${NAMESPACE}" apply -k "${SCRIPT_DIR}/manifests/vllm/"
-
-    # Pin model revision if specified
-    if [ -n "${MODEL_REVISION:-}" ]; then
-        log "  Pinning model revision: ${MODEL_REVISION}"
-        ${K} -n "${NAMESPACE}" patch deploy/decode --type=json \
-            -p "[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args/-\",\"value\":\"--revision=${MODEL_REVISION}\"}]" >/dev/null
-    fi
+    deploy_vllm
 fi
 
 # --- Wait for inference backend ---
