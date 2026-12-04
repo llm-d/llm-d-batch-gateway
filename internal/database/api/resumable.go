@@ -148,12 +148,30 @@ type ResumableFinalization struct {
 	Status []byte
 }
 
+// ResumableStatusTransition is one fenced non-terminal status transition of
+// an activated batch. Unlike ResumableFinalization it retains ownership and
+// the lease so the owner can continue with artifact assembly.
+type ResumableStatusTransition struct {
+	BatchID     string
+	ProcessorID string
+	Epoch       int64
+	// ExpectedStatus is the source status name the transition is fenced on.
+	ExpectedStatus string
+	// Status is the target status document to persist.
+	Status []byte
+}
+
 // ResumableBatchLeaseStore manages ownership of an activated batch.
 type ResumableBatchLeaseStore interface {
 	// RenewResumableBatchLease extends the owner's lease, fenced on the
 	// owning processor, epoch, and an unexpired lease. A failed fence (ownership
 	// moved or lease lapsed) returns ErrConflict.
 	RenewResumableBatchLease(ctx context.Context, batchID, processorID string, epoch int64, ttl time.Duration) error
+
+	// TransitionResumableBatchStatus changes the status of an owned, activated
+	// batch without releasing ownership. The write is fenced on processor,
+	// epoch, an unexpired lease, and the expected source status.
+	TransitionResumableBatchStatus(ctx context.Context, transition *ResumableStatusTransition) error
 
 	// FinalizeResumableBatch transitions an owned, activated batch to a
 	// terminal status and releases the lease (resumable/lease cleared;

@@ -193,6 +193,35 @@ func (m *MockResumableStore) RenewResumableBatchLease(ctx context.Context, batch
 	return nil
 }
 
+func (m *MockResumableStore) TransitionResumableBatchStatus(ctx context.Context, transition *api.ResumableStatusTransition) error {
+	if transition == nil {
+		return fmt.Errorf("TransitionResumableBatchStatus: nil transition")
+	}
+	if transition.BatchID == "" || transition.ProcessorID == "" {
+		return fmt.Errorf("TransitionResumableBatchStatus: batch ID and processor ID are required")
+	}
+	if transition.ExpectedStatus == "" || len(transition.Status) == 0 {
+		return fmt.Errorf("TransitionResumableBatchStatus: expected and target status are required")
+	}
+	var target struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(transition.Status, &target); err != nil || target.Status == "" {
+		return fmt.Errorf("TransitionResumableBatchStatus: invalid target status")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.batches[transition.BatchID]
+	if !ok || !m.ownedFence(b, transition.ProcessorID, transition.Epoch) || b.statusName != transition.ExpectedStatus {
+		return fmt.Errorf("TransitionResumableBatchStatus: %s is not owned by %s at epoch %d in status %q: %w",
+			transition.BatchID, transition.ProcessorID, transition.Epoch, transition.ExpectedStatus, api.ErrConflict)
+	}
+	b.statusName = target.Status
+	b.statusDoc = transition.Status
+	return nil
+}
+
 func (m *MockResumableStore) FinalizeResumableBatch(ctx context.Context, fin *api.ResumableFinalization) error {
 	if fin == nil {
 		return fmt.Errorf("FinalizeResumableBatch: nil finalization")
