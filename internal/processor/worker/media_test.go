@@ -161,11 +161,12 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 	}
 }
 
-func TestMediaLargeValueHandling(t *testing.T) {
+func TestCheckAudio(t *testing.T) {
 	tests := []struct {
-		name    string
-		body    map[string]json.RawMessage
-		wantErr string
+		name        string
+		body        map[string]json.RawMessage
+		wantErr     string
+		wantPerLine bool
 	}{
 		{
 			name: "large file_base64 is rejected without decoding",
@@ -173,7 +174,8 @@ func TestMediaLargeValueHandling(t *testing.T) {
 				"file":        []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
 				"file_base64": []byte(`"` + strings.Repeat("A", 1<<20) + `"`),
 			},
-			wantErr: "body.file_base64 is not supported with body.file set to https:// for GCS",
+			wantErr:     "body.file_base64 is not supported with body.file set to https:// for GCS",
+			wantPerLine: true,
 		},
 		{
 			name: "long body.file URL is rejected",
@@ -181,6 +183,69 @@ func TestMediaLargeValueHandling(t *testing.T) {
 				"file": []byte(`"https://` + strings.Repeat("a", maxSignedGCSURLTokenBytes+1) + `"`),
 			},
 			wantErr: fmt.Sprintf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes),
+		},
+		{
+			name: "url field",
+			body: map[string]json.RawMessage{
+				"file": []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"url":  []byte(`"http://169.254.169.254/latest/meta-data/"`),
+			},
+			wantErr:     "url is not accepted",
+			wantPerLine: true,
+		},
+		{
+			name: "url array field",
+			body: map[string]json.RawMessage{
+				"file":  []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"url[]": []byte(`["http://169.254.169.254/"]`),
+			},
+			wantErr:     "url[] is not accepted",
+			wantPerLine: true,
+		},
+		{
+			name: "mask field",
+			body: map[string]json.RawMessage{
+				"file": []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"mask": []byte(`"http://169.254.169.254/"`),
+			},
+			wantErr:     "mask is not accepted",
+			wantPerLine: true,
+		},
+		{
+			name: "mask_image field",
+			body: map[string]json.RawMessage{
+				"file":       []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"mask_image": []byte(`"http://169.254.169.254/"`),
+			},
+			wantErr:     "mask_image is not accepted",
+			wantPerLine: true,
+		},
+		{
+			name: "reference_image field",
+			body: map[string]json.RawMessage{
+				"file":            []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"reference_image": []byte(`"http://169.254.169.254/"`),
+			},
+			wantErr:     "reference_image is not accepted",
+			wantPerLine: true,
+		},
+		{
+			name: "case variant gcs_uri field",
+			body: map[string]json.RawMessage{
+				"file":    []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"GCS_URI": []byte(`"http://169.254.169.254/"`),
+			},
+			wantErr:     `"GCS_URI" is not accepted`,
+			wantPerLine: true,
+		},
+		{
+			name: "case variant file_base64 field",
+			body: map[string]json.RawMessage{
+				"file":        []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"FILE_BASE64": []byte(`"QUJD"`),
+			},
+			wantErr:     `"FILE_BASE64" must be spelled file_base64`,
+			wantPerLine: true,
 		},
 	}
 	for _, tt := range tests {
@@ -192,6 +257,9 @@ func TestMediaLargeValueHandling(t *testing.T) {
 			}
 			if check.err == nil || !strings.Contains(check.err.Error(), tt.wantErr) {
 				t.Fatalf("deferred GCS error = %v, want one containing %q", check.err, tt.wantErr)
+			}
+			if check.rejectPerLine != tt.wantPerLine {
+				t.Fatalf("rejectPerLine = %t, want %t", check.rejectPerLine, tt.wantPerLine)
 			}
 		})
 	}
