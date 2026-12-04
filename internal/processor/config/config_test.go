@@ -17,6 +17,7 @@ limitations under the License.
 package config
 
 import (
+	"crypto/tls"
 	"os"
 	"path/filepath"
 	"strings"
@@ -572,6 +573,35 @@ func TestProcessorConfig_Validate_APIKeyFile(t *testing.T) {
 		got := resolved.PerModel["llama-3"].APIKey
 		if got != "file-based-token" {
 			t.Fatalf("APIKey = %q, want %q", got, "file-based-token")
+		}
+		if got := resolved.PerModel["llama-3"].TLSMinVersion; got != tls.VersionTLS13 {
+			t.Fatalf("TLSMinVersion = %v, want %v", got, tls.VersionTLS13)
+		}
+	})
+
+	t.Run("resolves explicit TLS 1.2 minimum", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeSync
+		cfg.GlobalInferenceGateway = validGlobalConfig()
+		cfg.GlobalInferenceGateway.TLSMinVersion = "VersionTLS12"
+
+		resolved, err := ResolveModelGateways(cfg)
+		if err != nil {
+			t.Fatalf("ResolveModelGateways() error: %v", err)
+		}
+		if got := resolved.Global.TLSMinVersion; got != tls.VersionTLS12 {
+			t.Fatalf("TLSMinVersion = %v, want %v", got, tls.VersionTLS12)
+		}
+	})
+
+	t.Run("rejects invalid TLS minimum", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeSync
+		cfg.GlobalInferenceGateway = validGlobalConfig()
+		cfg.GlobalInferenceGateway.TLSMinVersion = "TLS1.3"
+
+		if _, err := ResolveModelGateways(cfg); err == nil {
+			t.Fatal("expected invalid TLS minimum error")
 		}
 	})
 }
@@ -1597,6 +1627,79 @@ func TestResolveModelGateways_Async(t *testing.T) {
 		}
 		if resolved.Async.ResultPollTimeout != 10*time.Second {
 			t.Errorf("ResultPollTimeout = %v, want %v", resolved.Async.ResultPollTimeout, 10*time.Second)
+		}
+		if resolved.Async.TLSMinVersion != tls.VersionTLS13 {
+			t.Errorf("TLSMinVersion = %v, want %v", resolved.Async.TLSMinVersion, tls.VersionTLS13)
+		}
+	})
+
+	t.Run("passes explicit TLS 1.2 minimum", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeAsync
+		cfg.AsyncDispatchConfig = AsyncDispatchConfig{
+			RedisTLSMinVersion: "VersionTLS12",
+			ResultPollTimeout:  10 * time.Second,
+			Models: map[string]AsyncModelConfig{
+				"model-a": {InferencePoolName: "pool-a"},
+			},
+		}
+
+		resolved, err := ResolveModelGateways(cfg)
+		if err != nil {
+			t.Fatalf("ResolveModelGateways() error: %v", err)
+		}
+		if resolved.Async.TLSMinVersion != tls.VersionTLS12 {
+			t.Fatalf("TLSMinVersion = %v, want %v", resolved.Async.TLSMinVersion, tls.VersionTLS12)
+		}
+	})
+
+	t.Run("rejects invalid TLS minimum", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeAsync
+		cfg.AsyncDispatchConfig = AsyncDispatchConfig{RedisTLSMinVersion: "TLS1.3"}
+
+		if _, err := ResolveModelGateways(cfg); err == nil {
+			t.Fatal("expected invalid TLS minimum error")
+		}
+	})
+
+	t.Run("passes the PostgreSQL TLS 1.2 minimum for SQL transport", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeAsync
+		cfg.AsyncDispatchConfig = AsyncDispatchConfig{
+			Transport:         inference.AsyncTransportSQL,
+			MaxConnections:    1,
+			ResultPollTimeout: 10 * time.Second,
+			Models: map[string]AsyncModelConfig{
+				"model-a": {InferencePoolName: "pool-a"},
+			},
+		}
+		cfg.DBClientCfg.PostgreSQLCfg.TLSMinVersion = "VersionTLS12"
+
+		resolved, err := ResolveModelGateways(cfg)
+		if err != nil {
+			t.Fatalf("ResolveModelGateways() error = %v", err)
+		}
+		if resolved.Async.TLSMinVersion != tls.VersionTLS12 {
+			t.Fatalf("TLSMinVersion = %v, want %v", resolved.Async.TLSMinVersion, tls.VersionTLS12)
+		}
+	})
+
+	t.Run("rejects an invalid PostgreSQL TLS minimum for SQL transport", func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.DispatchMode = DispatchModeAsync
+		cfg.AsyncDispatchConfig = AsyncDispatchConfig{
+			Transport:         inference.AsyncTransportSQL,
+			MaxConnections:    1,
+			ResultPollTimeout: 10 * time.Second,
+			Models: map[string]AsyncModelConfig{
+				"model-a": {InferencePoolName: "pool-a"},
+			},
+		}
+		cfg.DBClientCfg.PostgreSQLCfg.TLSMinVersion = "TLS1.3"
+
+		if _, err := ResolveModelGateways(cfg); err == nil {
+			t.Fatal("expected invalid PostgreSQL TLS minimum error")
 		}
 	})
 

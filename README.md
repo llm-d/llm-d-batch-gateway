@@ -438,7 +438,7 @@ Batch-gateway implements defense-in-depth security across multiple layers:
 
 - **Authentication & authorization**: delegated to the gateway layer (Kuadrant/Authorino); supports API key, ServiceAccount token, and OpenShift user token modes.
 - **Multi-tenancy isolation**: all data access scoped to the authenticated tenant; cross-tenant requests return 404.
-- **TLS/mTLS**: optional TLS on the API server (TLS 1.2+); processor supports custom CAs and mTLS for outbound inference connections.
+- **TLS/mTLS**: optional TLS on the API server, with TLS 1.3 as the default minimum; processor supports custom CAs and mTLS for outbound inference connections.
 - **Input validation**: strict JSON decoding, file size and line count limits.
 - **Pod hardening**: non-root execution (UID 65532), read-only root filesystem, all Linux capabilities dropped, no privilege escalation, seccomp enabled, OpenShift SCC compatible.
 - **Secret management**: Kubernetes secrets mounted read-only; read via `os.OpenInRoot()` to prevent path traversal.
