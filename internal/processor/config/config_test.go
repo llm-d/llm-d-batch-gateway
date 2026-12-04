@@ -120,6 +120,9 @@ func TestNewConfig_Defaults(t *testing.T) {
 	if c.Resumable.LeaseDuration != 5*time.Minute {
 		t.Fatalf("Resumable.LeaseDuration = %v, want %v", c.Resumable.LeaseDuration, 5*time.Minute)
 	}
+	if c.Resumable.CheckpointConcurrency != 64 {
+		t.Fatalf("Resumable.CheckpointConcurrency = %d, want 64", c.Resumable.CheckpointConcurrency)
+	}
 	if c.Resumable.FinalizeConcurrency != 16 {
 		t.Fatalf("Resumable.FinalizeConcurrency = %d, want 16", c.Resumable.FinalizeConcurrency)
 	}
@@ -139,6 +142,7 @@ func TestProcessorConfig_Validate_Resumable(t *testing.T) {
 		{name: "negative lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = -time.Second }, wantErr: true},
 		{name: "sub-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 500 * time.Millisecond }, wantErr: true},
 		{name: "non-whole-second lease duration", mutate: func(r *ResumableConfig) { r.LeaseDuration = 1500 * time.Millisecond }, wantErr: true},
+		{name: "zero checkpoint concurrency", mutate: func(r *ResumableConfig) { r.CheckpointConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize concurrency", mutate: func(r *ResumableConfig) { r.FinalizeConcurrency = 0 }, wantErr: true},
 		{name: "zero finalize timeout", mutate: func(r *ResumableConfig) { r.FinalizeTimeout = 0 }, wantErr: true},
 		{name: "tuned values are valid", mutate: func(r *ResumableConfig) {
@@ -180,6 +184,41 @@ func TestProcessorConfig_Validate_ExtraEndpoints(t *testing.T) {
 	c.ExtraEndpoints = []string{"/v1/classify?mode=test"}
 	if err := c.Validate(); err == nil {
 		t.Fatal("Validate() expected error for invalid extra endpoint")
+	}
+}
+
+func TestProcessorConfig_Validate_MediaEndpointsNeedAsync(t *testing.T) {
+	media := []string{"/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits"}
+	tests := []struct {
+		name    string
+		async   bool
+		extra   []string
+		wantErr bool
+	}{
+		{name: "async with media endpoints", async: true, extra: media},
+		{name: "sync without media endpoints", extra: []string{"/v1/classify"}},
+		{name: "sync with transcriptions", extra: []string{"/v1/classify", media[0]}, wantErr: true},
+		{name: "sync with image edits", extra: []string{media[2]}, wantErr: true},
+		{name: "sync with a prefixed media endpoint", extra: []string{"/api/v1/audio/transcriptions"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewConfig()
+			c.ExtraEndpoints = tt.extra
+			if tt.async {
+				c.DispatchMode = DispatchModeAsync
+				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"whisper": {InferencePoolName: "pool-a"}}
+			} else {
+				c.ModelGateways = validPerModelConfig()
+			}
+			err := c.Validate()
+			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "requires dispatch_mode")) {
+				t.Fatalf("Validate() error = %v, want a dispatch_mode error", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
 	}
 }
 
@@ -871,9 +910,12 @@ async_dispatch:
   poll_interval: 275ms
   max_connections: 7
   result_poll_timeout: 11s
+  gcs_signed_url_hosts:
+    - storage.googleapis.com
   models:
     model-a:
       inference_pool_name: pool-a
+      provider: whisper
       request_queue_name: "custom:requests"
       result_queue_name: "custom:results"
 `
@@ -893,6 +935,12 @@ async_dispatch:
 	}
 	if cfg.AsyncDispatchConfig.MaxConnections != 7 {
 		t.Fatalf("parsed max connections = %d, want 7", cfg.AsyncDispatchConfig.MaxConnections)
+	}
+	if len(cfg.AsyncDispatchConfig.GCSSignedURLHosts) != 1 || cfg.AsyncDispatchConfig.GCSSignedURLHosts[0] != "storage.googleapis.com" {
+		t.Fatalf("parsed GCS signed URL hosts = %v, want [storage.googleapis.com]", cfg.AsyncDispatchConfig.GCSSignedURLHosts)
+	}
+	if got := cfg.AsyncProviderFor("model-a"); got != "whisper" {
+		t.Fatalf("parsed provider = %q, want %q", got, "whisper")
 	}
 
 	resolved, err := ResolveModelGateways(cfg)
@@ -953,22 +1001,35 @@ func TestValidate_RouteKeyMethod(t *testing.T) {
 
 func TestValidate_TenantMetadataKey(t *testing.T) {
 	tests := []struct {
-		key     string
-		wantErr bool
+		name          string
+		key           string
+		async         bool
+		modelProvider string
+		wantErr       bool
 	}{
-		{key: "", wantErr: false},
-		{key: "userid", wantErr: false},
-		{key: "tenant_id", wantErr: false},
+		{name: "empty", key: "", wantErr: false},
+		{name: "userid", key: "userid", wantErr: false},
+		{name: "tenant_id", key: "tenant_id", wantErr: false},
 		// Trace context injection would overwrite the tenant under these keys.
-		{key: "traceparent", wantErr: true},
-		{key: "tracestate", wantErr: true},
-		{key: "TraceParent", wantErr: true},
+		{name: "traceparent", key: "traceparent", wantErr: true},
+		{name: "tracestate", key: "tracestate", wantErr: true},
+		{name: "TraceParent", key: "TraceParent", wantErr: true},
+		{name: "provider without model providers", key: "provider", wantErr: false},
+		{name: "provider without async model providers", key: "provider", async: true, wantErr: false},
+		{name: "provider with async model provider", key: "provider", async: true, modelProvider: "whisper-file", wantErr: true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.key, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			c := NewConfig()
-			c.DispatchMode = DispatchModeSync
-			c.ModelGateways = validPerModelConfig()
+			if tt.async {
+				c.DispatchMode = DispatchModeAsync
+				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{
+					"model-a": {InferencePoolName: "pool-a", Provider: tt.modelProvider},
+				}
+			} else {
+				c.DispatchMode = DispatchModeSync
+				c.ModelGateways = validPerModelConfig()
+			}
 			c.TenantMetadataKey = tt.key
 			if err := c.Validate(); (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() with tenant_metadata_key %q: err = %v, wantErr %v", tt.key, err, tt.wantErr)
@@ -993,9 +1054,10 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		mutate  func(*ProcessorConfig)
-		wantErr bool
+		name           string
+		mutate         func(*ProcessorConfig)
+		wantErr        bool
+		wantErrContain string
 	}{
 		{
 			name:    "valid async config",
@@ -1073,6 +1135,16 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:           "async provider with surrounding whitespace rejected",
+			wantErr:        true,
+			wantErrContain: `for Helm field processor.config.asyncDispatch.models.llama-3.provider: remove leading and trailing spaces`,
+			mutate: func(c *ProcessorConfig) {
+				model := c.AsyncDispatchConfig.Models["llama-3"]
+				model.Provider = "whisper-file "
+				c.AsyncDispatchConfig.Models["llama-3"] = model
+			},
+		},
+		{
 			name: "async global gateway rejected",
 			mutate: func(c *ProcessorConfig) {
 				c.GlobalInferenceGateway = &ModelGatewayConfig{URL: "http://gw:8000"}
@@ -1145,6 +1217,37 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name:           "async GCS host with URL rejected",
+			wantErr:        true,
+			wantErrContain: `invalid value "https://storage.googleapis.com" for Helm field processor.config.asyncDispatch.gcsSignedURLHosts`,
+			mutate: func(c *ProcessorConfig) {
+				c.AsyncDispatchConfig.GCSSignedURLHosts = []string{"https://storage.googleapis.com"}
+			},
+		},
+		{
+			name: "async GCS host with path rejected",
+			mutate: func(c *ProcessorConfig) {
+				c.AsyncDispatchConfig.GCSSignedURLHosts = []string{"storage.googleapis.com/bucket"}
+			},
+			wantErr: true,
+		},
+		{
+			name:           "async GCS wildcard host rejected",
+			wantErr:        true,
+			wantErrContain: `invalid value "*.storage.googleapis.com" for Helm field processor.config.asyncDispatch.gcsSignedURLHosts`,
+			mutate: func(c *ProcessorConfig) {
+				c.AsyncDispatchConfig.GCSSignedURLHosts = []string{"*.storage.googleapis.com"}
+			},
+		},
+		{
+			name:           "async GCS host with whitespace rejected",
+			wantErr:        true,
+			wantErrContain: `invalid value "storage .googleapis.com" for Helm field processor.config.asyncDispatch.gcsSignedURLHosts`,
+			mutate: func(c *ProcessorConfig) {
+				c.AsyncDispatchConfig.GCSSignedURLHosts = []string{"storage .googleapis.com"}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1154,6 +1257,9 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			err := c.Validate()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() error = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErrContain != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrContain)) {
+				t.Fatalf("Validate() error = %v, want it to contain %q", err, tt.wantErrContain)
 			}
 		})
 	}

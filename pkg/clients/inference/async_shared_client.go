@@ -19,6 +19,11 @@ import (
 	"github.com/llm-d/llm-d-async/producer"
 )
 
+// DefaultAsyncRequestDeadline is the request deadline Submit uses when the
+// context has no deadline. The processor uses the same value to check that
+// signed GCS URLs do not expire before the request deadline.
+const DefaultAsyncRequestDeadline = 5 * time.Minute
+
 // asyncSharedClient decouples submit from collect.
 // GetResult reads directly from the producer — the external ResultBroadcaster
 // handles routing to the correct job. When the producer supports durable
@@ -50,7 +55,7 @@ func newAsyncSharedClient(p producer.Producer, pollTimeout time.Duration, logger
 
 func (c *asyncSharedClient) Submit(ctx context.Context, req *GenerateRequest) *ClientError {
 	now := time.Now()
-	deadline := now.Add(defaultDeadline)
+	deadline := now.Add(DefaultAsyncRequestDeadline)
 	if dl, ok := ctx.Deadline(); ok {
 		deadline = dl
 	}

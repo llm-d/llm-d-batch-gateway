@@ -12,6 +12,7 @@ import (
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/syncutil"
 	batch_types "github.com/llm-d/llm-d-batch-gateway/internal/shared/types"
+	"github.com/llm-d/llm-d-batch-gateway/internal/util/logging"
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
 )
 
@@ -121,13 +122,26 @@ func (b *ResultBroadcaster) Run(ctx context.Context) {
 
 	go func() {
 		defer close(incomingCh)
-		backoff := 100 * time.Millisecond
-		const maxBackoff = 10 * time.Second
+		const (
+			initialBackoff = 100 * time.Millisecond
+			maxBackoff     = 10 * time.Second
+		)
+		backoff := initialBackoff
 		for ctx.Err() == nil {
 			received, err := b.receive(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
+				}
+				if errors.Is(err, context.DeadlineExceeded) {
+					// The client bounds each poll with a timeout, and an empty
+					// queue is how that timeout elapses: an idle poll, not a
+					// failure. Backing off here would leave nobody receiving,
+					// so results arriving meanwhile would wait out the sleep.
+					b.logger.V(logging.TRACE).Info("No result within the poll timeout")
+					// The transport answered, so an earlier failure streak is over.
+					backoff = initialBackoff
+					continue
 				}
 				b.logger.Error(err, "GetResult failed, retrying", "backoff", backoff)
 				select {
@@ -138,7 +152,7 @@ func (b *ResultBroadcaster) Run(ctx context.Context) {
 				backoff = min(backoff*2, maxBackoff)
 				continue
 			}
-			backoff = 100 * time.Millisecond
+			backoff = initialBackoff
 			select {
 			case incomingCh <- received:
 			case <-ctx.Done():
