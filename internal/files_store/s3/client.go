@@ -685,7 +685,8 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 	keyPrefix := c.buildKey(folderName, prefix)
 
 	logger := logr.FromContextOrDiscard(ctx).V(logging.INFO)
-	var deleted int
+	var deleted, failed int
+	var firstFailure error
 	var token *string
 	for {
 		out, err := c.s3Client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
@@ -712,9 +713,19 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 			if err != nil {
 				return deleted, err
 			}
+			// DeleteObjects reports per-key failures (AccessDenied,
+			// InternalError, SlowDown, ...) in the response body while the
+			// call itself succeeds. Keep going so the rest of the prefix is
+			// still purged, but report the failure so callers and the retry
+			// wrapper do not treat the prefix as gone.
 			for _, e := range del.Errors {
-				logger.Info("Failed to delete object", "key", *e.Key, "message", *e.Message)
+				key, code, msg := aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message)
+				logger.Info("Failed to delete object", "key", key, "code", code, "message", msg)
+				if firstFailure == nil {
+					firstFailure = fmt.Errorf("delete %s: %s: %s", key, code, msg)
+				}
 			}
+			failed += len(del.Errors)
 			deleted += end - start - len(del.Errors)
 		}
 
@@ -722,6 +733,10 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 			break
 		}
 		token = out.NextContinuationToken
+	}
+
+	if failed > 0 {
+		return deleted, fmt.Errorf("DeletePrefix: %d object(s) under %s not deleted: %w", failed, keyPrefix, firstFailure)
 	}
 
 	logger.Info("Prefix deleted", "bucket", c.bucket, "prefix", keyPrefix, "objects", deleted)
