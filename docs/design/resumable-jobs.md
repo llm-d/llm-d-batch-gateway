@@ -91,8 +91,12 @@ multipart upload — there are no pod-local output files. Artifact routing
 matches the sync pipeline's classification: a line carrying an error object
 goes to the error file, while a failed request whose result preserved a
 non-2xx HTTP response goes to the output file (the entries row keeps no error
-code for those). The terminal transition is fenced and idempotent, so a crash
-mid-finalization is safely retried by whoever owns the batch next.
+code for those). Artifact IDs include the ownership epoch: retries under the
+same lease are idempotent, while a requeued owner publishes a fresh snapshot
+that cannot collide with an immutable partial artifact from the losing epoch.
+The terminal transition is fenced, so only the winning snapshot is exposed on
+the batch status; after that transition commits, prior-epoch artifact objects
+and file records are removed best-effort.
 
 ---
 
