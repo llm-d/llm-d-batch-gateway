@@ -41,6 +41,126 @@ func getEnvOrDefault(key, def string) string {
 	return def
 }
 
+// envBool reports whether key is set to a true value. A value that does not
+// parse fails the test: a typo in a feature flag must not silently turn into
+// skipped coverage.
+func envBool(t *testing.T, key string) bool {
+	t.Helper()
+
+	raw := os.Getenv(key)
+	on, err := parseEnvBool(raw)
+	if err != nil {
+		t.Fatalf("%s = %q, want a boolean", key, raw)
+	}
+	return on
+}
+
+func parseEnvBool(v string) (bool, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false, nil
+	}
+	return strconv.ParseBool(v)
+}
+
+// skipUnlessDeployed skips the test when the deploy did not request the feature
+// (envKey unset or false), and fails it when the feature was requested but
+// detect could not confirm it. A config read that fails is not evidence that
+// the feature is off: treating it as one lets a CI leg report success without
+// running any of its tests.
+func skipUnlessDeployed(t *testing.T, envKey string, detect func(*testing.T) (bool, error)) {
+	t.Helper()
+
+	requested := envBool(t, envKey)
+	deployed, err := detect(t)
+	skipReason, failReason := deploymentVerdict(envKey, requested, deployed, err)
+	if failReason != "" {
+		t.Fatal(failReason)
+	}
+	if skipReason != "" {
+		t.Skip(skipReason)
+	}
+}
+
+// deploymentVerdict maps a feature request and its detection result to what the
+// calling test must do. Both reasons empty means the test should run.
+func deploymentVerdict(envKey string, requested, deployed bool, err error) (skipReason, failReason string) {
+	switch {
+	case err == nil && deployed:
+		return "", ""
+	case !requested && err != nil:
+		return fmt.Sprintf("skipping: %s is not set, and detection failed: %v", envKey, err), ""
+	case !requested:
+		return fmt.Sprintf("skipping: %s is not set", envKey), ""
+	case err != nil:
+		return "", fmt.Sprintf("%s is set but the processor config could not be read: %v", envKey, err)
+	default:
+		return "", fmt.Sprintf("%s is set but the deployed processor does not provide it", envKey)
+	}
+}
+
+func TestDeploymentVerdict(t *testing.T) {
+	errDetect := fmt.Errorf("kubectl failed")
+	tests := []struct {
+		name      string
+		requested bool
+		deployed  bool
+		err       error
+		wantSkip  bool
+		wantFail  bool
+	}{
+		{name: "deployed", requested: true, deployed: true},
+		{name: "not requested and deployed", requested: false, deployed: true},
+		{name: "not requested and not deployed", requested: false, wantSkip: true},
+		{name: "not requested and detection failed", requested: false, err: errDetect, wantSkip: true},
+		{name: "requested and not deployed", requested: true, wantFail: true},
+		{name: "requested and detection failed", requested: true, err: errDetect, wantFail: true},
+		// The error wins over a deployed result, which no detector returns today.
+		{name: "requested, deployed and detection failed", requested: true, deployed: true, err: errDetect, wantFail: true},
+		{name: "not requested, deployed and detection failed", requested: false, deployed: true, err: errDetect, wantSkip: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			skipReason, failReason := deploymentVerdict("ENABLE_X", tt.requested, tt.deployed, tt.err)
+			if got := skipReason != ""; got != tt.wantSkip {
+				t.Fatalf("skipReason = %q, want skip = %v", skipReason, tt.wantSkip)
+			}
+			if got := failReason != ""; got != tt.wantFail {
+				t.Fatalf("failReason = %q, want fail = %v", failReason, tt.wantFail)
+			}
+			if skipReason != "" && failReason != "" {
+				t.Fatal("got both a skip and a fail reason")
+			}
+		})
+	}
+}
+
+func TestParseEnvBool(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    bool
+		wantErr bool
+	}{
+		{name: "unset", in: "", want: false},
+		{name: "true", in: "true", want: true},
+		{name: "padded", in: " true ", want: true},
+		{name: "false", in: "false", want: false},
+		{name: "garbage", in: "yes-please", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseEnvBool(tt.in)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseEnvBool(%q) error = %v, wantErr = %v", tt.in, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("parseEnvBool(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 // detectDBClientType queries the Helm release for the configured DB client type.
 // Falls back to "postgresql" if the value cannot be detected.
 func detectDBClientType(t *testing.T) string {
