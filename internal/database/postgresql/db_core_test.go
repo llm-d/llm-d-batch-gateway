@@ -18,9 +18,12 @@ package postgresql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pashagolub/pgxmock/v6"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
@@ -409,4 +412,89 @@ func TestConfigValidate(t *testing.T) {
 			t.Fatal("expected error for missing url")
 		}
 	})
+}
+
+func TestDeadlockRetryPoolExec(t *testing.T) {
+	deadlock := &pgconn.PgError{Code: sqlstateDeadlockDetected, Message: "deadlock detected"}
+	other := &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+	tests := []struct {
+		name      string
+		errs      []error
+		wantErr   error
+		wantExecs int
+	}{
+		{name: "deadlock then success", errs: []error{deadlock, deadlock}, wantExecs: 3},
+		{name: "wrapped deadlock is retried", errs: []error{fmt.Errorf("exec: %w", deadlock)}, wantExecs: 2},
+		{name: "other error is not retried", errs: []error{other}, wantErr: other, wantExecs: 1},
+		{name: "deadlock every time gives up", errs: []error{deadlock, deadlock, deadlock, deadlock, deadlock, deadlock}, wantErr: deadlock, wantExecs: 6},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, err := pgxmock.NewPool()
+			if err != nil {
+				t.Fatalf("failed to create pgxmock pool: %v", err)
+			}
+			defer mock.Close()
+			for _, e := range tc.errs {
+				mock.ExpectExec("UPDATE batch_entries").WithArgs("b1").WillReturnError(e)
+			}
+			if len(tc.errs) < tc.wantExecs {
+				mock.ExpectExec("UPDATE batch_entries").WithArgs("b1").WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+			}
+
+			tag, err := deadlockRetryPool{mock}.Exec(context.Background(), "UPDATE batch_entries SET status = 'in_flight' WHERE batch_id = $1", "b1")
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("Exec = (%v, %v), want 1 row and no error", tag, err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDeadlockRetryPoolQueryRow(t *testing.T) {
+	deadlock := &pgconn.PgError{Code: sqlstateDeadlockDetected, Message: "deadlock detected"}
+	tests := []struct {
+		name      string
+		errs      []error
+		wantErr   error
+		wantValue string
+	}{
+		{name: "deadlock then a row", errs: []error{deadlock}, wantValue: "in_flight"},
+		{name: "no rows is not retried", errs: []error{pgx.ErrNoRows}, wantErr: pgx.ErrNoRows},
+		{name: "deadlock every time gives up", errs: []error{deadlock, deadlock, deadlock, deadlock, deadlock, deadlock}, wantErr: deadlock},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, err := pgxmock.NewPool()
+			if err != nil {
+				t.Fatalf("failed to create pgxmock pool: %v", err)
+			}
+			defer mock.Close()
+			for _, e := range tc.errs {
+				mock.ExpectQuery("SELECT e.status").WithArgs("b1").WillReturnError(e)
+			}
+			if tc.wantErr == nil {
+				mock.ExpectQuery("SELECT e.status").WithArgs("b1").WillReturnRows(pgxmock.NewRows([]string{"status"}).AddRow("in_flight"))
+			}
+
+			var got string
+			err = deadlockRetryPool{mock}.QueryRow(context.Background(), "SELECT e.status FROM batch_entries e WHERE e.batch_id = $1", "b1").Scan(&got)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil || got != tc.wantValue {
+				t.Fatalf("Scan = (%q, %v), want (%q, nil)", got, err, tc.wantValue)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

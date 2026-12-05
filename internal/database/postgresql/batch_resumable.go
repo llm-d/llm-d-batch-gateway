@@ -67,8 +67,10 @@ func (c *PostgresResumableStore) Close() error {
 // so without it a RequeueResumableOrphan/FinalizeResumableBatch that commits
 // while an entry write is in flight would not invalidate the fence, and a
 // stale owner could still mutate entries after ownership moved. Locking the
-// row serializes the two: whichever commits first wins. It cannot deadlock —
-// the batch row is the first lock every writer takes.
+// row serializes the two: whichever commits first wins. It cannot deadlock
+// with another writer — the batch row is the first row lock every writer
+// takes. The schema DDL every client runs at startup takes table locks in
+// another order and can deadlock with it; deadlockRetryPool reruns the victim.
 var ownerLockCTE = `WITH owner AS (
 	SELECT b.id FROM batch_items b
 	WHERE b.id = $1 AND b.processor_id = $3 AND b.epoch = $4

@@ -123,7 +123,7 @@ func newEventPool(ctx context.Context, config *PostgreSQLConfig) (*pgxpool.Pool,
 		return nil, err
 	}
 
-	if _, err := pool.Exec(ctx, batchSchemaSql); err != nil {
+	if _, err := (deadlockRetryPool{pool}).Exec(ctx, batchSchemaSql); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("failed to apply batch events schema: %w", err)
 	}
