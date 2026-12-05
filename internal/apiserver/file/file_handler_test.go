@@ -1314,3 +1314,74 @@ func TestCreateFileBoundsRequestBody(t *testing.T) {
 		})
 	}
 }
+
+// ctxDeleteFileClient fails Delete once the context is done, as the S3 and GCS
+// clients do, and counts the files it removed.
+type ctxDeleteFileClient struct {
+	fsapi.BatchFilesClient
+	deleted atomic.Int32
+}
+
+func (c *ctxDeleteFileClient) Delete(ctx context.Context, fileName, folderName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.BatchFilesClient.Delete(ctx, fileName, folderName); err != nil {
+		return err
+	}
+	c.deleted.Add(1)
+	return nil
+}
+
+// cancelOnStoreDBClient cancels the request context from DBStore and fails it,
+// as a metadata write does when the client disconnects right after the upload.
+type cancelOnStoreDBClient struct {
+	dbapi.FileDBClient
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnStoreDBClient) DBStore(ctx context.Context, item *dbapi.FileItem) error {
+	c.cancel()
+	return ctx.Err()
+}
+
+// A client that disconnects while the metadata is written cancels the request
+// context. The uploaded content must still be removed: no metadata row points
+// at it, so the garbage collector would never find it.
+func TestCreateFileRemovesContentWhenRequestIsCanceled(t *testing.T) {
+	handler := setupTestHandler(t)
+	files := &ctxDeleteFileClient{BatchFilesClient: handler.clients.File}
+	handler.clients.File = files
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler.clients.FileDB = &cancelOnStoreDBClient{FileDBClient: handler.clients.FileDB, cancel: cancel}
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	fileWriter, err := writer.CreateFormFile("file", "input.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(fileWriter, `{"custom_id":"req-1","method":"POST","url":"/v1/chat/completions","body":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteField("purpose", "batch"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/files", body).WithContext(ctx)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	w := httptest.NewRecorder()
+	handler.CreateFile(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d, body: %s", w.Code, w.Body.String())
+	}
+	if got := files.deleted.Load(); got != 1 {
+		t.Fatalf("expected the uploaded content to be deleted once, got %d deletes", got)
+	}
+}
