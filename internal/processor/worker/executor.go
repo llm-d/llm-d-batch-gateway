@@ -40,7 +40,7 @@ type outputError struct {
 const (
 	sloTTFTMSHeader          = "x-slo-ttft-ms"
 	inferenceObjectiveHeader = "x-gateway-inference-objective"
-	fairnessIDHeader         = "x-gateway-inference-fairness-id"
+	fairnessIDHeader         = "x-llm-d-inference-fairness-id"
 )
 
 // newBatchRequestID formats requestID into the "batch_req_<uuid>" form required by the

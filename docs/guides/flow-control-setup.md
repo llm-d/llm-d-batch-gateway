@@ -136,7 +136,7 @@ Batch Gateway sets the following flow-control headers on each inference request:
 
 - **`x-slo-ttft-ms`**: Remaining milliseconds until the batch job's SLO deadline. The Router EPP's `slo-deadline-ordering-policy` reads this header to order batch requests by urgency within the batch priority band.
 - **`x-gateway-inference-objective`**: Name of the `InferenceObjective` CRD that determines the priority band. Only sent when `inference_objective` is configured on the gateway (see below).
-- **`x-gateway-inference-fairness-id`**: Tenant identifier for per-tenant fairness within a priority band. Automatically set to the job's tenant ID when it is non-empty. The Router EPP uses this header to group requests into separate flows so that a `round-robin` fairness policy can schedule them fairly.
+- **`x-llm-d-inference-fairness-id`**: Tenant identifier for per-tenant fairness within a priority band. Set to the job's tenant ID when `send_fairness_header` (`processor.config.sendFairnessHeader` in the chart) is enabled and the tenant ID is non-empty; off by default. The deprecated alias `x-gateway-inference-fairness-id` is not sent. The Router EPP uses this header to group requests into separate flows so that a `round-robin` fairness policy can schedule them fairly.
 
 **Note:** The recommended batch band configuration above uses `global-strict` fairness, which ignores flow boundaries and maximizes throughput. The fairness header only has effect if operators switch the batch band's fairness policy to `round-robin`.
 
