@@ -28,8 +28,14 @@ func TestMergeHeaders(t *testing.T) {
 		if _, ok := got[sloTTFTMSHeader]; ok {
 			t.Fatalf("unexpected %s without SLO", sloTTFTMSHeader)
 		}
+		if _, ok := got[sloTTFTMSCurrentHeader]; ok {
+			t.Fatalf("unexpected %s without SLO", sloTTFTMSCurrentHeader)
+		}
 		if _, ok := got[inferenceObjectiveHeader]; ok {
 			t.Fatal("unexpected inference objective header")
+		}
+		if _, ok := got[inferenceObjectiveCurrentHeader]; ok {
+			t.Fatal("unexpected current inference objective header")
 		}
 		if _, ok := got[fairnessIDHeader]; ok {
 			t.Fatal("unexpected fairness header")
@@ -48,6 +54,10 @@ func TestMergeHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse header: %v", err)
 		}
+		if h[sloTTFTMSCurrentHeader] != h[sloTTFTMSHeader] {
+			t.Fatalf("%s = %q, want %q (same as the alias)",
+				sloTTFTMSCurrentHeader, h[sloTTFTMSCurrentHeader], h[sloTTFTMSHeader])
+		}
 		const slackMs int64 = 150
 		hi := want.Milliseconds()
 		lo := hi - slackMs
@@ -65,6 +75,9 @@ func TestMergeHeaders(t *testing.T) {
 		h := s.mergeHeaders(nil, "m1")
 		if _, ok := h[sloTTFTMSHeader]; ok {
 			t.Fatalf("unexpected %s with expired deadline", sloTTFTMSHeader)
+		}
+		if _, ok := h[sloTTFTMSCurrentHeader]; ok {
+			t.Fatalf("unexpected %s with expired deadline", sloTTFTMSCurrentHeader)
 		}
 	})
 
@@ -99,6 +112,33 @@ func TestMergeHeaders(t *testing.T) {
 		h := s.mergeHeaders(nil, "m1")
 		if h[inferenceObjectiveHeader] != "batch-sheddable-a" {
 			t.Fatalf("objective = %q, want %q", h[inferenceObjectiveHeader], "batch-sheddable-a")
+		}
+		if h[inferenceObjectiveCurrentHeader] != "batch-sheddable-a" {
+			t.Fatalf("%s = %q, want %q",
+				inferenceObjectiveCurrentHeader, h[inferenceObjectiveCurrentHeader], "batch-sheddable-a")
+		}
+	})
+
+	t.Run("caller-supplied objective alias is overwritten", func(t *testing.T) {
+		cfg := config.NewConfig()
+		cfg.DispatchMode = config.DispatchModeSync
+		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
+			"m1": {
+				URL:                "http://gw:8000",
+				InferenceObjective: "batch-sheddable-a",
+			},
+		}
+		s := &PlanFileSource{
+			cfg:    cfg,
+			logger: logr.Discard(),
+		}
+		h := s.mergeHeaders(map[string]string{
+			inferenceObjectiveHeader:        "interactive-default",
+			inferenceObjectiveCurrentHeader: "interactive-default",
+		}, "m1")
+		if h[inferenceObjectiveHeader] != "batch-sheddable-a" || h[inferenceObjectiveCurrentHeader] != "batch-sheddable-a" {
+			t.Fatalf("objective kept the caller value: %q / %q",
+				h[inferenceObjectiveCurrentHeader], h[inferenceObjectiveHeader])
 		}
 	})
 
