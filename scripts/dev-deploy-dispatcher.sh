@@ -29,6 +29,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
         die "The media fixtures need the full deploy: ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true make dev-deploy"
     fi
+    if [[ "${DISPATCHER_TRANSPORT}" == "sql" ]]; then
+        die "The SQL transport needs the full deploy: ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy"
+    fi
     check_prerequisites
 
     if ! kind get clusters 2>/dev/null | grep -qx "${KIND_CLUSTER_NAME}"; then

@@ -708,13 +708,21 @@ func TestDispatcherSQL(t *testing.T) {
 // sqlQueuedRequest is an async_requests row joined with the lease of its
 // partition, as the pinned producer-sql schema stores them: dispatch stamps a
 // request with its partition's epoch, and a new partition owner bumps the
-// epoch and redelivers what an older epoch left in flight.
+// epoch and redelivers what an older epoch left in flight. The schema keys a
+// submission by (id, request_token); token keeps request_token out of the
+// exported fields, and String leaves it out of logs and failure messages.
 type sqlQueuedRequest struct {
+	token         string
 	DispatchEpoch int64
 	Attempt       int64
 	Owner         string
 	LeaseEpoch    int64
 	LeaseLive     bool
+}
+
+func (r sqlQueuedRequest) String() string {
+	return fmt.Sprintf("{Owner:%s LeaseEpoch:%d LeaseLive:%t DispatchEpoch:%d Attempt:%d}",
+		r.Owner, r.LeaseEpoch, r.LeaseLive, r.DispatchEpoch, r.Attempt)
 }
 
 // inFlightFor reports whether the request is dispatched at its partition's
@@ -725,11 +733,35 @@ func (r sqlQueuedRequest) inFlightFor(pod asyncPod) bool {
 		strings.HasPrefix(r.Owner, pod.Name+"-")
 }
 
+// redeliveredTo reports whether replacement holds every request in owned and
+// has dispatched it again: same request_token, another owner, a higher lease
+// epoch and a higher attempt. A changed token fails at once: the same ID under
+// a new token is a second submission, not a redelivery of the first.
+func redeliveredTo(owned, rows map[string]sqlQueuedRequest, replacement asyncPod) (bool, error) {
+	done := len(rows) == len(owned)
+	for id, row := range rows {
+		before, ok := owned[id]
+		if !ok {
+			done = false
+			continue
+		}
+		if row.token != before.token {
+			return false, fmt.Errorf("request %s has a different request_token after the takeover: it was submitted again, not redelivered", id)
+		}
+		if !row.inFlightFor(replacement) || row.Owner == before.Owner ||
+			row.LeaseEpoch <= before.LeaseEpoch || row.Attempt <= before.Attempt {
+			done = false
+		}
+	}
+	return done, nil
+}
+
 // testBatchAPIHardKillRecoverySQL force-deletes the SQL dispatcher while it
 // holds both requests of a batch, with the Processor left running. It proves
 // from the database that the deleted pod held the work and that its
-// replacement took over the partition leases and redelivered each request,
-// then checks the batch's terminal counts and output records.
+// replacement took over the partition leases and redelivered each request
+// under its original request token, then checks the batch's terminal counts
+// and output records.
 func testBatchAPIHardKillRecoverySQL(t *testing.T) {
 	selector := asyncPodSelector("dispatcher-sql")
 	reclaimTimeout := hardKillConfig(t, selector)
@@ -822,23 +854,17 @@ func testBatchAPIHardKillRecoverySQL(t *testing.T) {
 	assertDurableAsyncImage(t, replacementPod, runtimeImageID)
 	redelivered := waitForSQLQueue(t, reclaimTimeout, fmt.Sprintf("lease takeover and redelivery by %s", replacementPod.Name),
 		func(rows map[string]sqlQueuedRequest) bool {
-			if len(rows) != requestCount {
-				return false
+			done, err := redeliveredTo(owned, rows, replacementPod)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for id, row := range rows {
-				before, ok := owned[id]
-				if !ok || !row.inFlightFor(replacementPod) || row.Owner == before.Owner ||
-					row.LeaseEpoch <= before.LeaseEpoch || row.Attempt <= before.Attempt {
-					return false
-				}
-			}
-			return true
+			return done
 		})
 	for id, row := range redelivered {
 		t.Logf("after takeover: request=%s owner=%s lease_epoch=%d->%d attempt=%d->%d",
 			id, row.Owner, owned[id].LeaseEpoch, row.LeaseEpoch, owned[id].Attempt, row.Attempt)
 	}
-	t.Logf("replacement pod %s (uid %s) leased the partitions at a higher epoch and redelivered all %d requests",
+	t.Logf("replacement pod %s (uid %s) leased the partitions at a higher epoch and redelivered all %d requests under their original request tokens",
 		replacementPod.Name, replacementPod.UID, requestCount)
 
 	if err := releaseEngine(); err != nil {
@@ -888,20 +914,38 @@ func testBatchAPIHardKillRecoverySQL(t *testing.T) {
 // back with an empty owner.
 func sqlQueuedRequests(t *testing.T) map[string]sqlQueuedRequest {
 	t.Helper()
-	out := psqlExec(t, fmt.Sprintf("SELECT r.id, r.dispatch_epoch, r.dispatch_attempt, COALESCE(p.owner, ''), COALESCE(p.epoch, 0), "+
-		"COALESCE(p.lease_expires_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint, false) "+
-		"FROM async_requests r LEFT JOIN async_partitions p ON p.queue = r.queue AND p.partition_id = r.partition_id "+
-		"WHERE r.queue = '%s'", gateReqQueue))
+	rows, err := parseSQLQueuedRequests(psqlExec(t, fmt.Sprintf(
+		"SELECT r.id, r.request_token, r.dispatch_epoch, r.dispatch_attempt, COALESCE(p.owner, ''), COALESCE(p.epoch, 0), "+
+			"COALESCE(p.lease_expires_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint, false) "+
+			"FROM async_requests r LEFT JOIN async_partitions p ON p.queue = r.queue AND p.partition_id = r.partition_id "+
+			"WHERE r.queue = '%s'", gateReqQueue)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// parseSQLQueuedRequests parses psql -At rows of id|request_token|
+// dispatch_epoch|dispatch_attempt|owner|lease_epoch|lease_live. A second row
+// for an ID is an error rather than an overwrite, and errors name the
+// request, never its token.
+func parseSQLQueuedRequests(out string) (map[string]sqlQueuedRequest, error) {
 	rows := make(map[string]sqlQueuedRequest)
 	if out == "" {
-		return rows
+		return rows, nil
 	}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Split(line, "|")
-		if len(fields) != 6 {
-			t.Fatalf("unexpected async_requests row %q", line)
+		id := fields[0]
+		if len(fields) != 7 {
+			return nil, fmt.Errorf("async_requests row for request %s has %d fields, want 7", id, len(fields))
 		}
-		var row sqlQueuedRequest
+		if fields[1] == "" {
+			return nil, fmt.Errorf("async_requests row for request %s has no request_token", id)
+		}
+		if _, dup := rows[id]; dup {
+			return nil, fmt.Errorf("async_requests holds more than one submission of request %s", id)
+		}
 		var err error
 		parse := func(s string) int64 {
 			n, parseErr := strconv.ParseInt(s, 10, 64)
@@ -910,14 +954,14 @@ func sqlQueuedRequests(t *testing.T) map[string]sqlQueuedRequest {
 			}
 			return n
 		}
-		row.DispatchEpoch, row.Attempt = parse(fields[1]), parse(fields[2])
-		row.Owner, row.LeaseEpoch, row.LeaseLive = fields[3], parse(fields[4]), fields[5] == "t"
+		row := sqlQueuedRequest{token: fields[1], Owner: fields[4], LeaseLive: fields[6] == "t"}
+		row.DispatchEpoch, row.Attempt, row.LeaseEpoch = parse(fields[2]), parse(fields[3]), parse(fields[5])
 		if err != nil {
-			t.Fatalf("parse async_requests row %q: %v", line, err)
+			return nil, fmt.Errorf("parse async_requests row for request %s: %w", id, err)
 		}
-		rows[fields[0]] = row
+		rows[id] = row
 	}
-	return rows
+	return rows, nil
 }
 
 // sqlResultDepth counts result rows routed to any Processor's gate result queue.
@@ -943,5 +987,61 @@ func waitForSQLQueue(t *testing.T, timeout time.Duration, description string, ok
 			t.Fatalf("%s not observed within %v; last rows: %+v", description, timeout, rows)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestParseSQLQueuedRequests(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	row := "req-a|" + token + "|1|1|old-pod-1a2b|1|t"
+	for _, tc := range []struct {
+		name    string
+		out     string
+		wantErr bool
+	}{
+		{"one submission", row, false},
+		{"two submissions of one ID", row + "\nreq-a|fedcba9876543210fedcba9876543210|0|0||0|f", true},
+		{"missing token", "req-a||1|1|old-pod-1a2b|1|t", true},
+		{"short row", "req-a|" + token + "|1", true},
+		{"bad epoch", "req-a|" + token + "|x|1|old-pod-1a2b|1|t", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := parseSQLQueuedRequests(tc.out)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parseSQLQueuedRequests() error = %v, wantErr = %t", err, tc.wantErr)
+			}
+			// The test logs rows with %+v and fails with these errors.
+			if msg := fmt.Sprintf("%v %+v", err, rows); strings.Contains(msg, token) {
+				t.Fatalf("output contains the request token: %s", msg)
+			}
+		})
+	}
+}
+
+func TestRedeliveredTo(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	replacement := asyncPod{Name: "new-pod"}
+	held := sqlQueuedRequest{token: token, DispatchEpoch: 1, Attempt: 1, Owner: "old-pod-1a2b", LeaseEpoch: 1, LeaseLive: true}
+	lapsed := held
+	lapsed.LeaseLive = false
+	redelivered := sqlQueuedRequest{token: token, DispatchEpoch: 2, Attempt: 2, Owner: "new-pod-3c4d", LeaseEpoch: 2, LeaseLive: true}
+	resubmitted := redelivered
+	resubmitted.token = "fedcba9876543210fedcba9876543210"
+	for _, tc := range []struct {
+		name     string
+		row      sqlQueuedRequest
+		wantDone bool
+		wantErr  bool
+	}{
+		{"redelivered under the same token", redelivered, true, false},
+		{"lease lapsed, not yet taken over", lapsed, false, false},
+		{"same ID under a new token", resubmitted, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done, err := redeliveredTo(map[string]sqlQueuedRequest{"req-a": held},
+				map[string]sqlQueuedRequest{"req-a": tc.row}, replacement)
+			if done != tc.wantDone || (err != nil) != tc.wantErr {
+				t.Fatalf("redeliveredTo() = %t, %v; want %t, error %t", done, err, tc.wantDone, tc.wantErr)
+			}
+		})
 	}
 }
