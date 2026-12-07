@@ -84,9 +84,9 @@ make test-e2e
 | `TEST_SIM_SERVICE_B`      | `vllm-sim-b`                     | K8s service name of the secondary model's simulator        |
 | `TEST_SIM_CONTROL_PORT`   | `8001`                           | vllm-vcr control API port on the simulator services        |
 | `TEST_DISPATCHER_RELEASE` | `dispatcher`                     | Helm release of the Async dispatcher (builds the default pod selector) |
-| `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=$TEST_DISPATCHER_RELEASE,app.kubernetes.io/name=llm-d-async` | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes |
+| `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=$TEST_DISPATCHER_RELEASE,app.kubernetes.io/name=llm-d-async` (`dispatcher-sql` release for `TestDispatcherSQL`) | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes |
 | `TEST_DISPATCHER_IMAGE`   | image from the selected dispatcher pod | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
-| `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` |
+| `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` (Redis) or `lease_ttl_seconds` (SQL) |
 | `TEST_CHART_PATH`         | `../../charts/batch-gateway`     | Path to the Helm chart (used by HelmUpgrade tests)         |
 
 Example with overrides:
@@ -116,6 +116,15 @@ The harness uses the llm-d Async `main` image and the chart published from `main
 `TestDispatcher/BatchAPIHardKillRecovery` covers the composed Kubernetes path from the Files and Batch APIs through the Batch Processor, Async, inference, the Processor's replica-specific result queue, and durable output/error files. It complements llm-d Async PR #412's in-process/miniredis component coverage by force-deleting the sole Async pod only after every request is durably claimed, then verifying lease takeover, terminal counts, files, and externally visible deduplication.
 
 `TestDispatcher/QuotaPerTenant` covers per-tenant quotas end to end. The processor runs with `tenantMetadataKey: userid`, so each async request carries the job tenant, and the `sim-model-quota` queue (`sim-pool-quota`) has a `redis-quota` gate that admits one request per tenant every 10 seconds. Two tenants each submit three requests; the test checks that each tenant gets its own `quota:userid:<tenant>` key while the batches run and that neither batch finishes in under two windows.
+
+`TestDispatcherSQL/BatchAPIHardKillRecovery` runs the same scenario on llm-d Async's SQL transport. `DISPATCHER_TRANSPORT=sql` moves the processor to the SQL transport on the gateway's PostgreSQL and adds the `dispatcher-sql` release (`test/e2e/dispatcher/helm-values-sql.yaml`):
+
+```bash
+ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy
+make test-e2e TEST_RUN=TestDispatcherSQL
+```
+
+Only the Async pod is force-deleted; the Processor stays up, so this does not depend on Processor-crash result recovery (#755). The test reads `async_requests` and `async_partitions` to show that the deleted pod's dispatcher held both requests at its partitions' current epoch under a live lease. After `lease_ttl_seconds`, the replacement pod leases those partitions at a higher epoch and dispatches each request again with a new attempt, so this is redelivery, not re-submission by the Processor. The batch must then complete with no failures, one output record per `custom_id`, no error file, and empty request and result tables. A unique record shows that no duplicate reached the user, not that the model server ran each request once. `TestDispatcher` skips on this deployment because its subtests drive Redis keys.
 
 `TestDispatcherMedia` covers the multipart media endpoints. It needs an llm-d Async with the `s3_multipart` transform (llm-d/llm-d-async#548). Its fixtures remain opt-in for local dev; CI turns them on in the dispatcher leg:
 

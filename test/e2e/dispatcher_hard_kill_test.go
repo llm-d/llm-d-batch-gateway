@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,9 +54,10 @@ type asyncClaimSnapshot struct {
 // new fenced ownership tokens for the same request generations, and validates
 // Batch Gateway's terminal counts and externally visible JSONL records.
 func testBatchAPIHardKillRecovery(t *testing.T, rdb *redis.Client) {
+	selector := asyncPodSelector(getEnvOrDefault("TEST_DISPATCHER_RELEASE", "dispatcher"))
 	// Reject bad overrides before touching the cluster: a failure after the
 	// force-delete would leave the claims for cleanup to drain.
-	reclaimTimeout := hardKillConfig(t)
+	reclaimTimeout := hardKillConfig(t, selector)
 	ctx := context.Background()
 	const requestCount = 2
 	var batchID string
@@ -92,7 +94,7 @@ func testBatchAPIHardKillRecovery(t *testing.T, rdb *redis.Client) {
 		if err := releaseEngine(); err != nil {
 			t.Errorf("cleanup: release recovery engine: %v", err)
 		}
-		if _, err := waitForReplacementAsyncPod(t, "", 2*time.Minute); err != nil {
+		if _, err := waitForReplacementAsyncPod(t, selector, "", 2*time.Minute); err != nil {
 			t.Errorf("cleanup: wait for Async pod: %v", err)
 		}
 		if batchID != "" {
@@ -163,7 +165,7 @@ func testBatchAPIHardKillRecovery(t *testing.T, rdb *redis.Client) {
 		t.Fatalf("open dispatch gate: %v", err)
 	}
 	initialClaims := waitForClaims(t, rdb, requestCount, nil, 30*time.Second)
-	originalPod, err := readyAsyncPod(t)
+	originalPod, err := readyAsyncPod(t, selector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +179,7 @@ func testBatchAPIHardKillRecovery(t *testing.T, rdb *redis.Client) {
 		t.Fatalf("force-delete Async pod %s: %v\n%s", originalPod.Name, err, out)
 	}
 
-	replacementPod, err := waitForReplacementAsyncPod(t, originalPod.UID, 2*time.Minute)
+	replacementPod, err := waitForReplacementAsyncPod(t, selector, originalPod.UID, 2*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,9 +227,9 @@ func testBatchAPIHardKillRecovery(t *testing.T, rdb *redis.Client) {
 	t.Logf("batch %s completed after hard-kill redelivery with %d unique external records", batchID, requestCount)
 }
 
-func readyAsyncPod(t *testing.T) (asyncPod, error) {
+func readyAsyncPod(t *testing.T, selector string) (asyncPod, error) {
 	t.Helper()
-	pods, err := listAsyncPods(t)
+	pods, err := listAsyncPods(t, selector)
 	if err != nil {
 		return asyncPod{}, err
 	}
@@ -240,11 +242,15 @@ func readyAsyncPod(t *testing.T) (asyncPod, error) {
 	return pods[0], nil
 }
 
-func listAsyncPods(t *testing.T) ([]asyncPod, error) {
+// asyncPodSelector selects the Async pods of a Helm release unless
+// TEST_DISPATCHER_POD_SELECTOR overrides it.
+func asyncPodSelector(release string) string {
+	return getEnvOrDefault("TEST_DISPATCHER_POD_SELECTOR", fmt.Sprintf(
+		"app.kubernetes.io/instance=%s,app.kubernetes.io/name=llm-d-async", release))
+}
+
+func listAsyncPods(t *testing.T, selector string) ([]asyncPod, error) {
 	t.Helper()
-	selector := getEnvOrDefault("TEST_DISPATCHER_POD_SELECTOR", fmt.Sprintf(
-		"app.kubernetes.io/instance=%s,app.kubernetes.io/name=llm-d-async",
-		getEnvOrDefault("TEST_DISPATCHER_RELEASE", "dispatcher")))
 	out, err := exec.Command("kubectl", "get", "pods",
 		"--namespace", testNamespace,
 		"--selector", selector,
@@ -308,9 +314,9 @@ func listAsyncPods(t *testing.T) ([]asyncPod, error) {
 	return pods, nil
 }
 
-func findReadyAsyncPod(t *testing.T, excludedUID string) (asyncPod, error) {
+func findReadyAsyncPod(t *testing.T, selector, excludedUID string) (asyncPod, error) {
 	t.Helper()
-	pods, err := listAsyncPods(t)
+	pods, err := listAsyncPods(t, selector)
 	if err != nil {
 		return asyncPod{}, err
 	}
@@ -322,12 +328,12 @@ func findReadyAsyncPod(t *testing.T, excludedUID string) (asyncPod, error) {
 	return asyncPod{}, fmt.Errorf("no ready replacement Async pod found (excluded UID %q)", excludedUID)
 }
 
-func waitForReplacementAsyncPod(t *testing.T, excludedUID string, timeout time.Duration) (asyncPod, error) {
+func waitForReplacementAsyncPod(t *testing.T, selector, excludedUID string, timeout time.Duration) (asyncPod, error) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		pod, err := findReadyAsyncPod(t, excludedUID)
+		pod, err := findReadyAsyncPod(t, selector, excludedUID)
 		if err == nil {
 			return pod, nil
 		}
@@ -341,12 +347,12 @@ var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // hardKillConfig validates the desired immutable image and reclaim timeout
 // before the test submits requests or deletes a pod.
-func hardKillConfig(t *testing.T) time.Duration {
+func hardKillConfig(t *testing.T, selector string) time.Duration {
 	t.Helper()
 	source := "TEST_DISPATCHER_IMAGE"
 	if durableAsyncImage == "" {
 		source = "selected dispatcher pod"
-		pods, err := listAsyncPods(t)
+		pods, err := listAsyncPods(t, selector)
 		if err != nil {
 			t.Fatalf("read %s image: %v", source, err)
 		}
@@ -682,4 +688,260 @@ func sameStringMap(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// TestDispatcherSQL runs the hard-kill scenario on llm-d-async's SQL
+// transport. It needs a deployment from
+// ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy.
+func TestDispatcherSQL(t *testing.T) {
+	if !detectDispatcherDeployed(t) {
+		t.Skip("skipping: dispatcher not deployed")
+	}
+	if transport := deployedAsyncTransport(t); transport != "sql" {
+		t.Skipf("skipping: processor async transport is %q, not sql", transport)
+	}
+	waitForServerUp(t, testApiserverURL, 30*time.Second)
+
+	t.Run("BatchAPIHardKillRecovery", testBatchAPIHardKillRecoverySQL)
+}
+
+// sqlQueuedRequest is an async_requests row joined with the lease of its
+// partition, as the pinned producer-sql schema stores them: dispatch stamps a
+// request with its partition's epoch, and a new partition owner bumps the
+// epoch and redelivers what an older epoch left in flight.
+type sqlQueuedRequest struct {
+	DispatchEpoch int64
+	Attempt       int64
+	Owner         string
+	LeaseEpoch    int64
+	LeaseLive     bool
+}
+
+// inFlightFor reports whether the request is dispatched at its partition's
+// current epoch under a live lease held by a dispatcher on pod. llm-d-async
+// names each dispatcher "<hostname>-<random hex>", and a pod's hostname is its name.
+func (r sqlQueuedRequest) inFlightFor(pod asyncPod) bool {
+	return r.DispatchEpoch > 0 && r.DispatchEpoch == r.LeaseEpoch && r.LeaseLive &&
+		strings.HasPrefix(r.Owner, pod.Name+"-")
+}
+
+// testBatchAPIHardKillRecoverySQL force-deletes the SQL dispatcher while it
+// holds both requests of a batch, with the Processor left running. It proves
+// from the database that the deleted pod held the work and that its
+// replacement took over the partition leases and redelivered each request,
+// then checks the batch's terminal counts and output records.
+func testBatchAPIHardKillRecoverySQL(t *testing.T) {
+	selector := asyncPodSelector("dispatcher-sql")
+	reclaimTimeout := hardKillConfig(t, selector)
+	const requestCount = 2
+	var batchID string
+
+	if rows := sqlQueuedRequests(t); len(rows) != 0 {
+		t.Fatalf("SQL queue %s holds %d requests before the test: %+v", gateReqQueue, len(rows), rows)
+	}
+	if depth := sqlResultDepth(t); depth != 0 {
+		t.Fatalf("SQL results for %s hold %d rows before the test", gateResultQueue, depth)
+	}
+	originalPod, err := readyAsyncPod(t, selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeImageID := assertDurableAsyncImage(t, originalPod, "")
+
+	engineReleased := false
+	releaseEngine := func() error {
+		if engineReleased {
+			return nil
+		}
+		if err := tryPatchEngineConfig(t, testSimService, `{"max_num_seqs":128,"time_to_first_token":50,"inter_token_latency":100}`); err != nil {
+			return err
+		}
+		engineReleased = true
+		return nil
+	}
+	t.Cleanup(func() {
+		if err := releaseEngine(); err != nil {
+			t.Errorf("cleanup: release recovery engine: %v", err)
+		}
+		if _, err := waitForReplacementAsyncPod(t, selector, "", 2*time.Minute); err != nil {
+			t.Errorf("cleanup: wait for Async pod: %v", err)
+		}
+		if batchID != "" {
+			if err := waitForRecoveryBatchTerminal(batchID, 2*time.Minute); err != nil {
+				t.Errorf("cleanup: %v", err)
+			}
+		}
+	})
+
+	// Keep dispatched work in flight long enough to delete its owner and
+	// observe the takeover. The database rows, not this window, are the proof.
+	patchEngineConfig(t, testSimService, `{"max_num_seqs":1,"time_to_first_token":30000,"inter_token_latency":100}`)
+
+	customIDs := []string{
+		fmt.Sprintf("sql-hard-kill-a-%s", testRunID),
+		fmt.Sprintf("sql-hard-kill-b-%s", testRunID),
+	}
+	lines := make([]string, 0, requestCount)
+	for _, customID := range customIDs {
+		lines = append(lines, fmt.Sprintf(
+			`{"custom_id":%q,"method":"POST","url":"/v1/chat/completions","body":{"model":%q,"max_tokens":5,"messages":[{"role":"user","content":"sql hard kill recovery"}]}}`,
+			customID, gateModel))
+	}
+	fileID := mustCreateFile(t, fmt.Sprintf("dispatcher-sql-hard-kill-%s.jsonl", testRunID), strings.Join(lines, "\n"))
+	batchID = mustCreateBatch(t, fileID)
+
+	owned := waitForSQLQueue(t, time.Minute, fmt.Sprintf("%d requests in flight on %s", requestCount, originalPod.Name),
+		func(rows map[string]sqlQueuedRequest) bool {
+			if len(rows) != requestCount {
+				return false
+			}
+			for _, row := range rows {
+				if !row.inFlightFor(originalPod) {
+					return false
+				}
+			}
+			return true
+		})
+	for id, row := range owned {
+		t.Logf("before delete: request=%s owner=%s lease_epoch=%d dispatch_epoch=%d attempt=%d",
+			id, row.Owner, row.LeaseEpoch, row.DispatchEpoch, row.Attempt)
+	}
+
+	t.Logf("hard-deleting Async pod %s (uid %s) while it holds %d SQL requests", originalPod.Name, originalPod.UID, requestCount)
+	out, err := exec.Command("kubectl", "delete", "pod", originalPod.Name,
+		"--namespace", testNamespace,
+		"--grace-period=0", "--force", "--wait=true").CombinedOutput()
+	if err != nil {
+		t.Fatalf("force-delete Async pod %s: %v\n%s", originalPod.Name, err, out)
+	}
+
+	replacementPod, err := waitForReplacementAsyncPod(t, selector, originalPod.UID, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDurableAsyncImage(t, replacementPod, runtimeImageID)
+	redelivered := waitForSQLQueue(t, reclaimTimeout, fmt.Sprintf("lease takeover and redelivery by %s", replacementPod.Name),
+		func(rows map[string]sqlQueuedRequest) bool {
+			if len(rows) != requestCount {
+				return false
+			}
+			for id, row := range rows {
+				before, ok := owned[id]
+				if !ok || !row.inFlightFor(replacementPod) || row.Owner == before.Owner ||
+					row.LeaseEpoch <= before.LeaseEpoch || row.Attempt <= before.Attempt {
+					return false
+				}
+			}
+			return true
+		})
+	for id, row := range redelivered {
+		t.Logf("after takeover: request=%s owner=%s lease_epoch=%d->%d attempt=%d->%d",
+			id, row.Owner, owned[id].LeaseEpoch, row.LeaseEpoch, owned[id].Attempt, row.Attempt)
+	}
+	t.Logf("replacement pod %s (uid %s) leased the partitions at a higher epoch and redelivered all %d requests",
+		replacementPod.Name, replacementPod.UID, requestCount)
+
+	if err := releaseEngine(); err != nil {
+		t.Fatalf("release recovery engine: %v", err)
+	}
+	finalBatch, results := waitForBatchStatus(t, batchID, 3*time.Minute, openai.BatchStatusCompleted)
+	if finalBatch.RequestCounts.Total != requestCount ||
+		finalBatch.RequestCounts.Completed != requestCount ||
+		finalBatch.RequestCounts.Failed != 0 {
+		t.Errorf("terminal counts = total:%d completed:%d failed:%d, want %d/%d/0",
+			finalBatch.RequestCounts.Total,
+			finalBatch.RequestCounts.Completed,
+			finalBatch.RequestCounts.Failed,
+			requestCount, requestCount)
+	}
+	if results == nil {
+		t.Fatal("expected terminal output file")
+	}
+	if finalBatch.OutputFileID == "" || finalBatch.ErrorFileID != "" {
+		t.Fatalf("terminal files = output:%q error:%q, want non-empty output and empty error",
+			finalBatch.OutputFileID, finalBatch.ErrorFileID)
+	}
+	if results.OutputLines != requestCount || results.ErrorLines != 0 {
+		t.Fatalf("terminal file lines = output:%d error:%d, want %d/0",
+			results.OutputLines, results.ErrorLines, requestCount)
+	}
+	// One record per custom_id shows no duplicate reached the user; the
+	// deleted pod's requests may still have run on the model server.
+	assertUniqueRecoveryRecords(t, results.OutputBody, customIDs)
+
+	waitForSQLQueue(t, 30*time.Second, "empty SQL request queue", func(rows map[string]sqlQueuedRequest) bool {
+		return len(rows) == 0
+	})
+	deadline := time.Now().Add(30 * time.Second)
+	for depth := sqlResultDepth(t); depth != 0; depth = sqlResultDepth(t) {
+		if time.Now().After(deadline) {
+			t.Fatalf("SQL results for %s still hold %d rows after %v", gateResultQueue, depth, 30*time.Second)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Logf("batch %s completed after SQL lease takeover with %d unique output records; request and result rows drained",
+		batchID, requestCount)
+}
+
+// sqlQueuedRequests reads the gate queue's async_requests rows, keyed by
+// request ID. Pending requests in a partition nobody has leased yet come
+// back with an empty owner.
+func sqlQueuedRequests(t *testing.T) map[string]sqlQueuedRequest {
+	t.Helper()
+	out := psqlExec(t, fmt.Sprintf("SELECT r.id, r.dispatch_epoch, r.dispatch_attempt, COALESCE(p.owner, ''), COALESCE(p.epoch, 0), "+
+		"COALESCE(p.lease_expires_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint, false) "+
+		"FROM async_requests r LEFT JOIN async_partitions p ON p.queue = r.queue AND p.partition_id = r.partition_id "+
+		"WHERE r.queue = '%s'", gateReqQueue))
+	rows := make(map[string]sqlQueuedRequest)
+	if out == "" {
+		return rows
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) != 6 {
+			t.Fatalf("unexpected async_requests row %q", line)
+		}
+		var row sqlQueuedRequest
+		var err error
+		parse := func(s string) int64 {
+			n, parseErr := strconv.ParseInt(s, 10, 64)
+			if parseErr != nil && err == nil {
+				err = parseErr
+			}
+			return n
+		}
+		row.DispatchEpoch, row.Attempt = parse(fields[1]), parse(fields[2])
+		row.Owner, row.LeaseEpoch, row.LeaseLive = fields[3], parse(fields[4]), fields[5] == "t"
+		if err != nil {
+			t.Fatalf("parse async_requests row %q: %v", line, err)
+		}
+		rows[fields[0]] = row
+	}
+	return rows
+}
+
+// sqlResultDepth counts result rows routed to any Processor's gate result queue.
+func sqlResultDepth(t *testing.T) int {
+	t.Helper()
+	out := psqlExec(t, fmt.Sprintf("SELECT count(*) FROM async_results WHERE route LIKE '%s%%'", gateResultQueue))
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		t.Fatalf("parse async_results count %q: %v", out, err)
+	}
+	return n
+}
+
+func waitForSQLQueue(t *testing.T, timeout time.Duration, description string, ok func(map[string]sqlQueuedRequest) bool) map[string]sqlQueuedRequest {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		rows := sqlQueuedRequests(t)
+		if ok(rows) {
+			return rows
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s not observed within %v; last rows: %+v", description, timeout, rows)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
