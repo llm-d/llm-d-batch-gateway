@@ -82,6 +82,13 @@ func TestFileNamePattern(t *testing.T) {
 
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	return newTestPoolWithParams(t, nil)
+}
+
+// newTestPoolWithParams is newTestPool with extra connection run-time
+// parameters, such as default_transaction_isolation.
+func newTestPoolWithParams(t *testing.T, params map[string]string) *pgxpool.Pool {
+	t.Helper()
 	url := os.Getenv("TEST_POSTGRES_URL")
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
@@ -93,6 +100,9 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("parse url: %v", err)
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	for name, value := range params {
+		cfg.ConnConfig.RuntimeParams[name] = value
+	}
 
 	ctx := context.Background()
 	admin, err := pgx.Connect(ctx, url)
@@ -209,44 +219,57 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent runs apply each migration once", func(t *testing.T) {
-		pool := newTestPool(t)
-		const runners = 8
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+	}{
+		{name: "concurrent runs apply each migration once"},
+		{
+			// A runner that waited for the lock must still see what the
+			// runner before it committed.
+			name:   "concurrent runs with REPEATABLE READ as the database default",
+			params: map[string]string{"default_transaction_isolation": "repeatable read"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := newTestPoolWithParams(t, tc.params)
+			const runners = 8
 
-		var wg sync.WaitGroup
-		results := make(chan int, runners)
-		errs := make(chan error, runners)
-		for range runners {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				applied, err := Run(ctx, pool)
-				if err != nil {
-					errs <- err
-					return
-				}
-				results <- len(applied)
-			}()
-		}
-		wg.Wait()
-		close(results)
-		close(errs)
+			var wg sync.WaitGroup
+			results := make(chan int, runners)
+			errs := make(chan error, runners)
+			for range runners {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					applied, err := Run(ctx, pool)
+					if err != nil {
+						errs <- err
+						return
+					}
+					results <- len(applied)
+				}()
+			}
+			wg.Wait()
+			close(results)
+			close(errs)
 
-		for err := range errs {
-			t.Errorf("concurrent Run: %v", err)
-		}
-		total := 0
-		for n := range results {
-			total += n
-		}
-		latest, _ := LatestVersion()
-		if total != latest {
-			t.Fatalf("migrations applied across %d runners = %d, want %d", runners, total, latest)
-		}
-		if got := appliedVersions(t, pool); len(got) != latest {
-			t.Fatalf("version rows = %v, want %d rows", got, latest)
-		}
-	})
+			for err := range errs {
+				t.Errorf("concurrent Run: %v", err)
+			}
+			total := 0
+			for n := range results {
+				total += n
+			}
+			latest, _ := LatestVersion()
+			if total != latest {
+				t.Fatalf("migrations applied across %d runners = %d, want %d", runners, total, latest)
+			}
+			if got := appliedVersions(t, pool); len(got) != latest {
+				t.Fatalf("version rows = %v, want %d rows", got, latest)
+			}
+		})
+	}
 }
 
 func TestCheck(t *testing.T) {

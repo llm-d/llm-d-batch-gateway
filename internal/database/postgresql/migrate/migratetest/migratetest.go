@@ -37,6 +37,7 @@ func Apply(t testing.TB, url string) {
 // Adopt applies the migrations to a database that has tables but no version
 // record, as the first migrate run does on a database created before
 // migrations were versioned. Use it after putting tables into an older shape.
+// It reruns every migration, so the tables must predate all of them.
 func Adopt(t testing.TB, url string) {
 	t.Helper()
 	run(t, url, true)

@@ -74,7 +74,7 @@ type Migration struct {
 
 // Beginner starts a transaction. *pgxpool.Pool satisfies it.
 type Beginner interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
+	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
 }
 
 // Querier runs a query. *pgxpool.Pool and pgx.Tx satisfy it.
@@ -134,7 +134,10 @@ func Run(ctx context.Context, db Beginner) (applied []Migration, err error) {
 		return nil, err
 	}
 
-	tx, err := db.Begin(ctx)
+	// READ COMMITTED whatever the database default is. Under REPEATABLE READ
+	// the snapshot is taken before the wait for the lock, so a runner that
+	// waited would not see the version the runner before it recorded.
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}

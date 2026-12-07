@@ -7,21 +7,31 @@ to start if it is missing or behind the version they were built with.
 
 ## How the schema gets applied
 
-Every binary has a `migrate` subcommand:
+Every binary has a `migrate` subcommand. It takes the connection URL from
+`--postgresql-url`, then from `POSTGRESQL_URL`, then from the mounted app
+secret:
 
 ```bash
-batch-gateway-apiserver migrate                      # URL from /etc/.secrets/postgresql-url
-batch-gateway-gc migrate --postgresql-url 'postgres://user:pass@host:5432/batch'
+batch-gateway-apiserver migrate      # URL from /etc/.secrets/postgresql-url
+
+export POSTGRESQL_URL='postgres://<user>:<password>@<host>:5432/<database>'
+batch-gateway-gc migrate             # URL from the environment
 ```
+
+Prefer the environment variable to the flag outside a pod: a URL passed as a
+flag shows up, password included, in the process list.
 
 A binary started outside the chart (`make run-apiserver`, for example) does
 not get that step: run the subcommand against its database once before the
 first start and after adding a migration.
 
 The Helm chart renders it as an initContainer on each component's pods when
-`global.dbClient.type` is `postgresql`, using the pod's own image. The
-operator renders the same chart, so both install paths get it without any
-extra configuration.
+`global.dbClient.type` is `postgresql`, using the pod's own image.
+
+The initContainer mounts the app secret (`global.secretName`) and the
+component's extra `volumeMounts`, and nothing else from the main container. A
+file the connection URL refers to, such as `sslrootcert`, has to come from one
+of those two.
 
 A run takes a transaction-scoped advisory lock before it does anything else,
 creates `schema_migrations` if needed, applies every migration newer than the

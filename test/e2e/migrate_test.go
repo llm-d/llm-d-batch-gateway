@@ -69,7 +69,8 @@ func doTestDeployedDatabaseMigrated(t *testing.T) {
 
 // doTestConcurrentMigrate creates an empty database and runs the migrate
 // subcommand from the deployed apiserver image against it from several pods
-// at once, then checks the schema was created exactly once.
+// at once, then checks the schema was created exactly once. The pods read the
+// connection URL from a mounted Secret, as the chart's initContainer does.
 func doTestConcurrentMigrate(t *testing.T) {
 	dbName := "migrate_e2e_" + testRunID
 	psqlExec(t, "CREATE DATABASE "+dbName)
@@ -82,14 +83,22 @@ func doTestConcurrentMigrate(t *testing.T) {
 	pullPolicy := kubectlGet(t, "deployment", testHelmRelease+"-apiserver", "{.spec.template.spec.containers[0].imagePullPolicy}")
 
 	jobName := "migrate-e2e-" + testRunID
-	manifest := fmt.Sprintf(`apiVersion: batch/v1
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+stringData:
+  postgresql-url: %[6]q
+---
+apiVersion: batch/v1
 kind: Job
 metadata:
-  name: %s
-  namespace: %s
+  name: %[1]s
+  namespace: %[2]s
 spec:
-  parallelism: %d
-  completions: %d
+  parallelism: %[3]d
+  completions: %[3]d
   backoffLimit: 0
   template:
     spec:
@@ -100,23 +109,36 @@ spec:
           type: RuntimeDefault
       containers:
       - name: migrate
-        image: %s
-        imagePullPolicy: %s
-        args: ["migrate", "--postgresql-url=%s"]
+        image: %[4]s
+        imagePullPolicy: %[5]s
+        args: ["migrate"]
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
             drop: ["ALL"]
-`, jobName, testNamespace, migrateJobParallelism, migrateJobParallelism, image, pullPolicy, dbURL)
+        volumeMounts:
+        - name: secrets
+          mountPath: /etc/.secrets
+          readOnly: true
+      volumes:
+      - name: secrets
+        secret:
+          secretName: %[1]s
+`, jobName, testNamespace, migrateJobParallelism, image, pullPolicy, dbURL)
 
+	// Registered before the apply: the Secret holds the database password
+	// and must go even when the Job is rejected.
+	t.Cleanup(func() {
+		if out, err := exec.Command("kubectl", "delete", "job,secret", jobName, "-n", testNamespace,
+			"--ignore-not-found", "--wait=false").CombinedOutput(); err != nil {
+			t.Errorf("delete job and secret %s: %v\n%s", jobName, err, out)
+		}
+	})
 	apply := exec.Command("kubectl", "apply", "-f", "-")
 	apply.Stdin = strings.NewReader(manifest)
 	if out, err := apply.CombinedOutput(); err != nil {
 		t.Fatalf("kubectl apply job: %v\n%s", err, out)
 	}
-	t.Cleanup(func() {
-		_ = exec.Command("kubectl", "delete", "job", jobName, "-n", testNamespace, "--ignore-not-found", "--wait=false").Run()
-	})
 
 	if out, err := exec.Command("kubectl", "wait", "--for=condition=complete", "job/"+jobName,
 		"-n", testNamespace, "--timeout="+migrateJobTimeout).CombinedOutput(); err != nil {
