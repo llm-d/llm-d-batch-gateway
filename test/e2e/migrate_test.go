@@ -36,28 +36,32 @@ func testSchemaMigrations(t *testing.T) {
 		t.Skip("kubectl not available")
 	}
 
-	t.Run("DeploymentsRunMigrateInitContainer", doTestMigrateInitContainers)
+	t.Run("WorkloadsRunMigrateInitContainer", doTestMigrateInitContainers)
 	t.Run("DeployedDatabaseIsMigrated", doTestDeployedDatabaseMigrated)
 	t.Run("ConcurrentMigrateOnFreshDatabase", doTestConcurrentMigrate)
 }
 
 func doTestMigrateInitContainers(t *testing.T) {
-	for _, component := range []string{"apiserver", "processor", "gc"} {
-		deploy := fmt.Sprintf("%s-%s", testHelmRelease, component)
-		out := kubectlGet(t, "deployment", deploy, "{.spec.template.spec.initContainers[*].name}")
+	for _, workload := range []struct{ kind, component string }{
+		{kind: "deployment", component: "apiserver"},
+		{kind: "statefulset", component: "processor"},
+		{kind: "deployment", component: "gc"},
+	} {
+		name := fmt.Sprintf("%s-%s", testHelmRelease, workload.component)
+		out := kubectlGet(t, workload.kind, name, "{.spec.template.spec.initContainers[*].name}")
 		if out != "migrate" {
-			t.Errorf("deployment %s initContainers = %q, want %q", deploy, out, "migrate")
+			t.Errorf("%s %s initContainers = %q, want %q", workload.kind, name, out, "migrate")
 		}
 	}
 }
 
 func doTestDeployedDatabaseMigrated(t *testing.T) {
-	out := psqlExec(t, testDBName, "SELECT count(*) || ',' || max(version) FROM schema_migrations")
+	out := psqlExec(t, "SELECT count(*) || ',' || max(version) FROM schema_migrations")
 	if out != "1,1" {
 		t.Fatalf("schema_migrations count,max = %q, want %q", out, "1,1")
 	}
 	for _, table := range []string{"batch_items", "file_items"} {
-		if got := psqlExec(t, testDBName, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {
+		if got := psqlExec(t, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {
 			t.Errorf("table %s exists = %q, want t", table, got)
 		}
 	}
@@ -68,9 +72,9 @@ func doTestDeployedDatabaseMigrated(t *testing.T) {
 // at once, then checks the schema was created exactly once.
 func doTestConcurrentMigrate(t *testing.T) {
 	dbName := "migrate_e2e_" + testRunID
-	psqlExec(t, testDBName, "CREATE DATABASE "+dbName)
+	psqlExec(t, "CREATE DATABASE "+dbName)
 	t.Cleanup(func() {
-		psqlExec(t, testDBName, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
+		psqlExec(t, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
 	})
 
 	dbURL := postgresqlURLForDatabase(t, dbName)
@@ -125,12 +129,12 @@ spec:
 		t.Fatalf("job succeeded = %q, want %d", succeeded, migrateJobParallelism)
 	}
 
-	versions := psqlExec(t, dbName, "SELECT string_agg(version::text, ',' ORDER BY version) FROM schema_migrations")
+	versions := psqlExecIn(t, dbName, "SELECT string_agg(version::text, ',' ORDER BY version) FROM schema_migrations")
 	if versions != "1" {
 		t.Fatalf("schema_migrations versions after %d concurrent runs = %q, want %q", migrateJobParallelism, versions, "1")
 	}
 	for _, table := range []string{"batch_items", "file_items"} {
-		if got := psqlExec(t, dbName, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {
+		if got := psqlExecIn(t, dbName, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {
 			t.Errorf("table %s exists = %q, want t", table, got)
 		}
 	}

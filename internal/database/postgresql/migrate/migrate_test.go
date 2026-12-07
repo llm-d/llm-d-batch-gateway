@@ -77,14 +77,14 @@ func TestFileNamePattern(t *testing.T) {
 	}
 }
 
-// The tests below run against a real PostgreSQL given by TEST_POSTGRESQL_URL.
+// The tests below run against a real PostgreSQL given by TEST_POSTGRES_URL.
 // Each test works in its own schema so runs are isolated and leave nothing behind.
 
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_POSTGRESQL_URL")
+	url := os.Getenv("TEST_POSTGRES_URL")
 	if url == "" {
-		t.Skip("TEST_POSTGRESQL_URL not set")
+		t.Skip("TEST_POSTGRES_URL not set")
 	}
 
 	schema := fmt.Sprintf("migrate_test_%d", time.Now().UnixNano())

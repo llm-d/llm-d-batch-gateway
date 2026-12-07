@@ -14,7 +14,11 @@ batch-gateway-apiserver migrate                      # URL from /etc/.secrets/po
 batch-gateway-gc migrate --postgresql-url 'postgres://user:pass@host:5432/batch'
 ```
 
-The Helm chart renders it as an initContainer on each Deployment when
+A binary started outside the chart (`make run-apiserver`, for example) does
+not get that step: run the subcommand against its database once before the
+first start and after adding a migration.
+
+The Helm chart renders it as an initContainer on each component's pods when
 `global.dbClient.type` is `postgresql`, using the pod's own image. The
 operator renders the same chart, so both install paths get it without any
 extra configuration.
@@ -28,7 +32,17 @@ completely, so the database is never left half-migrated.
 
 Upgrading a deployment that predates this mechanism needs nothing special.
 Migration `0001` uses `IF NOT EXISTS`, so it adopts the existing tables and
-records version 1.
+records version 1. That one run executes the whole schema over the live
+tables, so it takes the table locks the binaries used to take on every start
+and can deadlock with the processor's entry writes
+([#652](https://github.com/llm-d/llm-d-batch-gateway/issues/652)). If the
+migration is the one PostgreSQL aborts, the initContainer fails and Kubernetes
+runs it again.
+
+Rolling back to a release that predates this mechanism also needs nothing
+special. Those binaries ignore `schema_migrations` and run their own DDL at
+startup. The table stays, and the next upgrade starts from the version it
+records.
 
 ## Writing a migration
 
@@ -52,12 +66,12 @@ records version 1.
 
 ## Running locally
 
-Point `TEST_POSTGRESQL_URL` at a disposable PostgreSQL to run the package tests
+Point `TEST_POSTGRES_URL` at a disposable PostgreSQL to run the package tests
 against a real database:
 
 ```bash
 podman run -d --name pg -e POSTGRES_PASSWORD=pg -p 5432:5432 docker.io/library/postgres:16
-TEST_POSTGRESQL_URL='postgres://postgres:pg@localhost:5432/postgres?sslmode=disable' \
+TEST_POSTGRES_URL='postgres://postgres:pg@localhost:5432/postgres?sslmode=disable' \
     go test ./internal/database/postgresql/migrate/
 ```
 

@@ -256,7 +256,9 @@ GC image string
 {{/*
 initContainer that runs the binary's `migrate` subcommand before the main
 container starts. Only rendered for the postgresql backend. Concurrent runs
-across pods serialize inside PostgreSQL, so every replica can carry it.
+across pods serialize inside PostgreSQL, so every replica can carry it. It
+gets the component's extra volumeMounts, so a connection URL that points at a
+mounted file (a CA bundle, for example) works here as in the main container.
 Usage: {{ include "batch-gateway.migrateInitContainer" (dict "root" . "component" .Values.apiserver "image" (include "batch-gateway.apiserver.image" .)) }}
 */}}
 {{- define "batch-gateway.migrateInitContainer" -}}
@@ -271,11 +273,16 @@ initContainers:
   - migrate
   resources:
     {{- toYaml .component.resources | nindent 4 }}
-  {{- if .root.Values.global.secretName }}
+  {{- if or .root.Values.global.secretName .component.volumeMounts }}
   volumeMounts:
+  {{- if .root.Values.global.secretName }}
   - name: secrets
     mountPath: /etc/.secrets
     readOnly: true
+  {{- end }}
+  {{- with .component.volumeMounts }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
   {{- end }}
 {{- end }}
 {{- end }}

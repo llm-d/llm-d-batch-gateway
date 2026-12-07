@@ -382,7 +382,7 @@ tests:
   - it: should run migrate as an initContainer on every component with postgresql
     templates:
       - templates/apiserver-deployment.yaml
-      - templates/processor-deployment.yaml
+      - templates/processor-statefulset.yaml
       - templates/gc-deployment.yaml
     set:
       global.secretName: "app-secret"
@@ -416,16 +416,55 @@ tests:
       - equal:
           path: spec.template.spec.initContainers[0].image
           value: "example.com/processor:v2"
-        template: templates/processor-deployment.yaml
+        template: templates/processor-statefulset.yaml
       - equal:
           path: spec.template.spec.initContainers[0].image
           value: "example.com/gc:v3"
         template: templates/gc-deployment.yaml
 
+  - it: should give the migrate initContainer the component's extra volumeMounts
+    set:
+      global.secretName: "app-secret"
+      apiserver.volumes:
+        - name: pg-ca
+          secret:
+            secretName: pg-ca
+      apiserver.volumeMounts:
+        - name: pg-ca
+          mountPath: /etc/pg-ca
+          readOnly: true
+      processor.volumes:
+        - name: pg-ca
+          secret:
+            secretName: pg-ca
+      processor.volumeMounts:
+        - name: pg-ca
+          mountPath: /etc/pg-ca
+          readOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: pg-ca
+            mountPath: /etc/pg-ca
+            readOnly: true
+        template: templates/apiserver-deployment.yaml
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: pg-ca
+            mountPath: /etc/pg-ca
+            readOnly: true
+        template: templates/processor-statefulset.yaml
+      - lengthEqual:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          count: 1
+        template: templates/gc-deployment.yaml
+
   - it: should not render the migrate initContainer for redis
     templates:
       - templates/apiserver-deployment.yaml
-      - templates/processor-deployment.yaml
+      - templates/processor-statefulset.yaml
       - templates/gc-deployment.yaml
     set:
       global.dbClient.type: "redis"
