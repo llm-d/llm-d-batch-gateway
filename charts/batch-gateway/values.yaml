@@ -483,7 +483,7 @@ processor:
     # Mutually exclusive with modelGateways — the processor rejects config with both set.
     # globalInferenceGateway:
     #   url: "http://inference-gateway:8000"
-    #   inferenceObjective: ""        # InferenceObjective CRD name for x-gateway-inference-objective header
+    #   inferenceObjective: ""        # InferenceObjective CRD name for the x-llm-d-inference-objective header
     #   requestTimeout: "5m"
     #   maxRetries: 3
     #   initialBackoff: "1s"
@@ -497,7 +497,7 @@ processor:
     # Only models listed here are routed; unlisted models get a request-level error.
     # Either globalInferenceGateway or modelGateways must be configured.
     # Each entry may set inferenceObjective to specify the InferenceObjective CRD name
-    # for the x-gateway-inference-objective header. This enables multi-pool deployments
+    # for the x-llm-d-inference-objective header. This enables multi-pool deployments
     # where each model routes through a separate InferencePool with its own priority band.
     # modelGateways:
     #   "llama-3":
