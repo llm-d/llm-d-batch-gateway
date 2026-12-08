@@ -668,11 +668,6 @@ func TestAsyncResolverSQLPostgres_RecoveryClientFor_crossProcessor(t *testing.T)
 		t.Fatalf("results after lease = %d, want 1 (recoverable until acked)", got)
 	}
 
-	// The lease lapses, as time passage would.
-	if _, err := pool.Exec(ctx, `UPDATE async_results SET claim_expires_ms = 0 WHERE route = $1`, ownerRoute); err != nil {
-		t.Fatalf("backdate claim lease: %v", err)
-	}
-
 	recoveryClient, err := recoverer.RecoveryClientFor("m1", "proc-a")
 	if err != nil {
 		t.Fatalf("RecoveryClientFor: %v", err)
@@ -681,6 +676,20 @@ func TestAsyncResolverSQLPostgres_RecoveryClientFor_crossProcessor(t *testing.T)
 	if !ok {
 		t.Fatal("the recovery client must expose durable result delivery")
 	}
+
+	// proc-a's live lease hides the delivery from proc-b.
+	liveCtx, liveCancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	_, _, err = recoveryDurable.ReceiveResult(liveCtx)
+	liveCancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("proc-b ReceiveResult under a live lease = %v, want context.DeadlineExceeded", err)
+	}
+
+	// The lease lapses, as time passage would.
+	if _, err := pool.Exec(ctx, `UPDATE async_results SET claim_expires_ms = 1 WHERE route = $1`, ownerRoute); err != nil {
+		t.Fatalf("expire claim lease: %v", err)
+	}
+
 	resp2, ack2, err := recoveryDurable.ReceiveResult(ctx)
 	if err != nil {
 		t.Fatalf("proc-b recovery ReceiveResult: %v", err)
