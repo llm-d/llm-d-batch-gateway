@@ -17,6 +17,7 @@ limitations under the License.
 package worker
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -77,11 +78,21 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "dot-dot prefix is a name, not a segment", endpoint: transcribe, body: `"file":"s3://files/pfx/t-mine/..hidden/a.wav"`},
 		{name: "dot segment in another bucket", endpoint: transcribe, body: `"file":"s3://media/./a.wav"`, wantErr: "relative path segment"},
 		{name: "no tenant rule without an s3 files store", endpoint: transcribe, body: `"file":"s3://files/pfx/t-other/a.wav"`, noFiles: true},
-		{name: "https URL", endpoint: transcribe, body: `"file":"https://example.com/a.wav"`, wantErr: "must be an s3:// reference"},
+		{name: "https URL is validated as signed GCS later", endpoint: transcribe, body: `"file":"https://example.com/a.wav"`},
 		{name: "s3 reference without a key", endpoint: transcribe, body: `"file":"s3://files"`, wantErr: "not an s3://bucket/key reference"},
 		{name: "s3 reference with an empty key", endpoint: transcribe, body: `"file":"s3://media/"`, wantErr: "not an s3://bucket/key reference"},
-		{name: "missing file", endpoint: transcribe, body: `"language":"en"`, wantErr: "file must be"},
-		{name: "file not a string", endpoint: transcribe, body: `"file":42`, wantErr: "file must be"},
+		{
+			name:     "missing file",
+			endpoint: transcribe,
+			body:     `"language":"en"`,
+			wantErr:  "file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS",
+		},
+		{
+			name:     "file not a string",
+			endpoint: transcribe,
+			body:     `"file":42`,
+			wantErr:  "file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS",
+		},
 		{name: "verbose_json", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":"verbose_json"`},
 		{name: "null response_format", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":null`},
 		{name: "text response_format", endpoint: transcribe, body: `"file":"data:audio/wav;base64,UklGRg==","response_format":"text"`, wantErr: "response_format must be one of json, verbose_json"},
@@ -92,6 +103,10 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 		{name: "data URL not base64", endpoint: transcribe, body: `"file":"data:audio/wav,QUJD"`, wantErr: "must be base64-encoded"},
 		{name: "data URL with invalid base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,!!!"`, wantErr: "invalid base64"},
 		{name: "data URL with padding mid-data", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD=QUJD"`, wantErr: "invalid base64"},
+		{name: "data URL with non-empty file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":"QUJD"`},
+		{name: "S3 reference with non-empty file_base64", endpoint: transcribe, body: `"file":"s3://media/call.wav","file_base64":"QUJD"`},
+		{name: "data URL with null file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":null`},
+		{name: "data URL with non-string file_base64", endpoint: transcribe, body: `"file":"data:audio/wav;base64,QUJD","file_base64":42`},
 		// base64.NewDecoder alone accepts padding that ends a 1024-byte chunk.
 		{name: "data URL with padding at a decoder chunk boundary", endpoint: transcribe, body: `"file":"data:audio/wav;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"`, wantErr: "invalid base64"},
 		{name: "image data URL with padding at a decoder chunk boundary", endpoint: edit, body: `"images":[{"image_url":"data:image/png;base64,` + strings.Repeat("A", 1020) + `QQ==QUJD"}]`, wantErr: "invalid base64"},
@@ -141,6 +156,42 @@ func TestExtractAndValidateLine_MediaEndpoints(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
 				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestMediaLargeValueHandling(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    map[string]json.RawMessage
+		wantErr string
+	}{
+		{
+			name: "large file_base64 is rejected without decoding",
+			body: map[string]json.RawMessage{
+				"file":        []byte(`"https://storage.googleapis.com/bucket/audio.wav"`),
+				"file_base64": []byte(`"` + strings.Repeat("A", 1<<20) + `"`),
+			},
+			wantErr: "body.file_base64 is not supported with body.file set to https:// for GCS",
+		},
+		{
+			name: "long body.file URL is rejected",
+			body: map[string]json.RawMessage{
+				"file": []byte(`"https://` + strings.Repeat("a", maxSignedGCSURLTokenBytes+1) + `"`),
+			},
+			wantErr: fmt.Sprintf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rules mediaRules
+			check, err := rules.checkAudio(tt.body)
+			if err != nil {
+				t.Fatalf("checkAudio() error = %v, want nil", err)
+			}
+			if check.err == nil || !strings.Contains(check.err.Error(), tt.wantErr) {
+				t.Fatalf("deferred GCS error = %v, want one containing %q", check.err, tt.wantErr)
 			}
 		})
 	}

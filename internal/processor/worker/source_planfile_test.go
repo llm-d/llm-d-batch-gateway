@@ -28,8 +28,14 @@ func TestMergeHeaders(t *testing.T) {
 		if _, ok := got[sloTTFTMSHeader]; ok {
 			t.Fatalf("unexpected %s without SLO", sloTTFTMSHeader)
 		}
+		if _, ok := got[sloTTFTMSCurrentHeader]; ok {
+			t.Fatalf("unexpected %s without SLO", sloTTFTMSCurrentHeader)
+		}
 		if _, ok := got[inferenceObjectiveHeader]; ok {
 			t.Fatal("unexpected inference objective header")
+		}
+		if _, ok := got[inferenceObjectiveCurrentHeader]; ok {
+			t.Fatal("unexpected current inference objective header")
 		}
 		if _, ok := got[fairnessIDHeader]; ok {
 			t.Fatal("unexpected fairness header")
@@ -48,6 +54,10 @@ func TestMergeHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse header: %v", err)
 		}
+		if h[sloTTFTMSCurrentHeader] != h[sloTTFTMSHeader] {
+			t.Fatalf("%s = %q, want %q (same as the alias)",
+				sloTTFTMSCurrentHeader, h[sloTTFTMSCurrentHeader], h[sloTTFTMSHeader])
+		}
 		const slackMs int64 = 150
 		hi := want.Milliseconds()
 		lo := hi - slackMs
@@ -65,6 +75,9 @@ func TestMergeHeaders(t *testing.T) {
 		h := s.mergeHeaders(nil, "m1")
 		if _, ok := h[sloTTFTMSHeader]; ok {
 			t.Fatalf("unexpected %s with expired deadline", sloTTFTMSHeader)
+		}
+		if _, ok := h[sloTTFTMSCurrentHeader]; ok {
+			t.Fatalf("unexpected %s with expired deadline", sloTTFTMSCurrentHeader)
 		}
 	})
 
@@ -99,6 +112,33 @@ func TestMergeHeaders(t *testing.T) {
 		h := s.mergeHeaders(nil, "m1")
 		if h[inferenceObjectiveHeader] != "batch-sheddable-a" {
 			t.Fatalf("objective = %q, want %q", h[inferenceObjectiveHeader], "batch-sheddable-a")
+		}
+		if h[inferenceObjectiveCurrentHeader] != "batch-sheddable-a" {
+			t.Fatalf("%s = %q, want %q",
+				inferenceObjectiveCurrentHeader, h[inferenceObjectiveCurrentHeader], "batch-sheddable-a")
+		}
+	})
+
+	t.Run("caller-supplied objective alias is overwritten", func(t *testing.T) {
+		cfg := config.NewConfig()
+		cfg.DispatchMode = config.DispatchModeSync
+		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
+			"m1": {
+				URL:                "http://gw:8000",
+				InferenceObjective: "batch-sheddable-a",
+			},
+		}
+		s := &PlanFileSource{
+			cfg:    cfg,
+			logger: logr.Discard(),
+		}
+		h := s.mergeHeaders(map[string]string{
+			inferenceObjectiveHeader:        "interactive-default",
+			inferenceObjectiveCurrentHeader: "interactive-default",
+		}, "m1")
+		if h[inferenceObjectiveHeader] != "batch-sheddable-a" || h[inferenceObjectiveCurrentHeader] != "batch-sheddable-a" {
+			t.Fatalf("objective kept the caller value: %q / %q",
+				h[inferenceObjectiveCurrentHeader], h[inferenceObjectiveHeader])
 		}
 	})
 
@@ -486,6 +526,110 @@ func TestTenantMetadata(t *testing.T) {
 			got := tenantMetadata(cfg, tt.tenantID)
 			if len(got) != len(tt.want) || got[tt.key] != tt.want[tt.key] {
 				t.Errorf("tenantMetadata(%q, %q) = %v, want %v", tt.key, tt.tenantID, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPlanFileSource_ProduceFileDispatch(t *testing.T) {
+	signedURL := signedGCSFileURL(time.Now().Add(time.Hour))
+	tests := []struct {
+		name               string
+		endpoint           string
+		file               string
+		wantFile           any
+		wantGCSURI         any
+		wantProvider       string
+		wantTenantMetadata bool
+	}{
+		{
+			name:               "signed GCS URL is rewritten",
+			endpoint:           "/v1/audio/transcriptions",
+			file:               signedURL,
+			wantGCSURI:         signedURL,
+			wantProvider:       "whisper",
+			wantTenantMetadata: true,
+		},
+		{
+			name:               "prefixed signed GCS URL is rewritten",
+			endpoint:           "/api/v1/audio/transcriptions",
+			file:               signedURL,
+			wantGCSURI:         signedURL,
+			wantProvider:       "whisper",
+			wantTenantMetadata: true,
+		},
+		{
+			name:     "s3 file is unchanged",
+			endpoint: "/v1/audio/transcriptions",
+			file:     "s3://media/call.wav",
+			wantFile: "s3://media/call.wav",
+		},
+		{
+			name:     "non-audio file is unchanged",
+			endpoint: "/v1/chat/completions",
+			file:     "https://example.com/not-audio.wav",
+			wantFile: "https://example.com/not-audio.wav",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			request := fmt.Sprintf(
+				`{"custom_id":"audio-1","method":"POST","url":%q,"body":{"model":"whisper","file":%q,"language":"en"}}`+"\n",
+				tt.endpoint,
+				tt.file,
+			)
+			inputPath := filepath.Join(dir, "input.jsonl")
+			if err := os.WriteFile(inputPath, []byte(request), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writePlanFile(t, filepath.Join(dir, "plans"), "whisper", []planEntry{
+				{Offset: 0, Length: uint32(len(request))},
+			})
+
+			inputFile, err := os.Open(inputPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inputFile.Close()
+
+			cfg := config.NewConfig()
+			cfg.DispatchMode = config.DispatchModeAsync
+			cfg.TenantMetadataKey = "userid"
+			cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
+				"whisper": {InferencePoolName: "whisper-pool", Provider: "whisper"},
+			}
+
+			source := NewPlanFileSource(PlanFileSourceConfig{
+				InputFile: inputFile,
+				PlansDir:  filepath.Join(dir, "plans"),
+				ModelMap:  &modelMapFile{SafeToModel: map[string]string{"whisper": "whisper"}, LineCount: 1},
+				Cfg:       cfg,
+				TenantID:  "tenant-a",
+				Logger:    logr.Discard(),
+			})
+
+			out := make(chan pipeline.RequestItem, 1)
+			if err := source.Produce(context.Background(), out); err != nil {
+				t.Fatalf("Produce error: %v", err)
+			}
+			item, ok := <-out
+			if !ok {
+				t.Fatal("no request produced")
+			}
+			if got := item.Body["file"]; got != tt.wantFile {
+				t.Fatalf("body file = %v, want %v", got, tt.wantFile)
+			}
+			if got := item.Body["gcs_uri"]; got != tt.wantGCSURI {
+				t.Fatalf("body gcs_uri = %v, want %v", got, tt.wantGCSURI)
+			}
+			if got := item.Metadata["provider"]; got != tt.wantProvider {
+				t.Fatalf("metadata provider = %q, want %q", got, tt.wantProvider)
+			}
+			if tt.wantTenantMetadata {
+				if got := item.Metadata["userid"]; got != "tenant-a" {
+					t.Fatalf("metadata userid = %q, want %q", got, "tenant-a")
+				}
 			}
 		})
 	}

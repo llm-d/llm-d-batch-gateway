@@ -106,6 +106,19 @@ func newDispatcherProducer(t *testing.T, rdb *redis.Client, poolName string) *pr
 	return p
 }
 
+func dispatcherRequestPayload(t *testing.T, prompt string) json.RawMessage {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"model":      testModel,
+		"prompt":     prompt,
+		"max_tokens": 5,
+	})
+	if err != nil {
+		t.Fatalf("Failed to marshal dispatcher request payload: %v", err)
+	}
+	return payload
+}
+
 // detectDispatcherDeployed checks the processor's active dispatch mode. This
 // avoids treating stale llm-d-async deployments as evidence that the processor
 // is still configured for async dispatch. A config that cannot be read or
@@ -501,7 +514,7 @@ func testDispatcherRedisGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {
@@ -834,7 +847,7 @@ func testDispatcherEndpointScrapeGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello scrape gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello scrape gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {
@@ -987,7 +1000,7 @@ func testDispatcherPrometheusGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello prom gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello prom gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {
