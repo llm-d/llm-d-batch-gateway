@@ -250,3 +250,55 @@ GC image string
 {{- printf "%s:%s" .Values.gc.image.repository $tag }}
 {{- end -}}
 {{- end }}
+
+{{/*
+Update strategy of a Deployment or StatefulSet: .strategy from the values
+merged over .default, so a release whose values predate the key or set only
+part of it (helm upgrade --reuse-values) still gets a complete strategy.
+rollingUpdate is rendered only for RollingUpdate, because the API rejects it
+with any other type.
+*/}}
+{{- define "batch-gateway.updateStrategy" -}}
+{{- $strategy := mergeOverwrite (deepCopy .default) (.strategy | default dict) -}}
+type: {{ $strategy.type }}
+{{- if eq $strategy.type "RollingUpdate" }}
+{{- with $strategy.rollingUpdate }}
+rollingUpdate:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Seconds in a Go duration string such as "30s", "1m30s" or "500ms", rounded up.
+Accepts what time.ParseDuration accepts for a duration written with units and
+no "-" sign; a bare number fails. Each part is cut to whole nanoseconds, as
+ParseDuration does, and computed exactly in integers: the fraction digit by
+digit from the last one, n = (digit * unit + n) / 10. That is the result of
+ParseDuration for fractions of up to 13 digits. ParseDuration computes the
+fraction in float64, so with 14 or more digits after the point it can be one
+nanosecond off the written value ("0.00000040000000m" is read as 23999 ns,
+"0.0000004m" as 24000 ns), and off this result. A value too large for
+ParseDuration is not detected here; the processor rejects it.
+*/}}
+{{- define "batch-gateway.durationSeconds" -}}
+{{- $d := toString . -}}
+{{- $number := "([0-9]+(\\.[0-9]*)?|\\.[0-9]+)" -}}
+{{- $unitNames := "(ns|us|µs|μs|ms|s|m|h)" -}}
+{{- if not (regexMatch (printf "^\\+?(%s%s)+$" $number $unitNames) $d) -}}
+{{- fail (printf "%q is not a duration such as \"30s\" or \"2m\"" $d) -}}
+{{- end -}}
+{{- $unit := dict "ns" 1 "us" 1000 "µs" 1000 "μs" 1000 "ms" 1000000 "s" 1000000000 "m" 60000000000 "h" 3600000000000 -}}
+{{- $total := 0 -}}
+{{- range regexFindAll (printf "%s%s" $number $unitNames) $d -1 -}}
+{{- $n := regexFind (printf "^%s" $number) . -}}
+{{- $perUnit := get $unit (trimPrefix $n .) -}}
+{{- $whole := regexFind "^[0-9]+" $n | default "0" | atoi -}}
+{{- $fraction := 0 -}}
+{{- range regexFind "\\.[0-9]+" $n | trimPrefix "." | splitList "" | reverse -}}
+{{- $fraction = div (add (mul (atoi .) $perUnit) $fraction) 10 -}}
+{{- end -}}
+{{- $total = add $total (mul $whole $perUnit) $fraction -}}
+{{- end -}}
+{{- add (div $total 1000000000) (ternary 1 0 (gt (mod $total 1000000000) 0)) -}}
+{{- end -}}

@@ -71,6 +71,43 @@ helm upgrade my-release ./charts/batch-gateway \
   --dry-run --debug
 ```
 
+### What a rolling upgrade does
+
+Any `helm upgrade` or `helm rollback` that changes an image, a pod template or a
+component's ConfigMap replaces that component's pods. The table describes the
+default strategies.
+
+| Component | How pods are replaced | What to expect |
+|-----------|-----------------------|----------------|
+| API server (Deployment) | `apiserver.strategy`, default `RollingUpdate` with `maxUnavailable: 0`: a new pod is Ready before an old one is removed. | An old pod stops listening when it receives SIGTERM and lets open requests finish for up to `apiserver.config.apiShutdownTimeoutSeconds`. A request sent to it before the Service or gateway drops the endpoint is refused and has to be retried. |
+| Processor (StatefulSet) | `processor.updateStrategy`, default `RollingUpdate`: one pod at a time, and a pod is deleted before its replacement starts. | A pod that receives SIGTERM stops taking new jobs, interrupts the jobs it is running and waits up to `processor.config.shutdownTimeout` for them to stop. Their batches stay non-terminal. The replacement pod has the same name and recovers them when it starts. With one replica, no batch makes progress while the pod restarts. |
+| Garbage collector (Deployment) | `gc.strategy`, default `Recreate`: the old pod stops before the new one starts, so two collectors never run at once. | No collection and no orphan reconciliation until the new pod is up. It runs a collection cycle when it starts. |
+
+A batch whose processor pod does not come back, for example after the processor
+is scaled down, is picked up by the garbage collector's reconciler, which
+requeues it. A batch that was being cancelled or has passed its completion
+window is moved to a terminal state (`cancelled`, `failed` or `expired`) instead
+of running again. The reconciler runs when the processor StatefulSet reaches its
+desired number of ready pods, and every `gc.config.reconciler.interval`.
+
+The chart fails to render when a grace period cannot cover the component's
+shutdown:
+
+- `apiserver.terminationGracePeriodSeconds` must be at least
+  `apiserver.config.apiShutdownTimeoutSeconds` plus
+  `apiserver.config.observabilityShutdownTimeoutSeconds`; a timeout of 0 or
+  less counts as 60. This is a lower bound: after the two servers stop, the
+  process waits up to 5 s for its serve loop and up to 5 s to flush traces. The
+  default of 150 leaves room for that above the default timeouts of 60 s each.
+- `processor.terminationGracePeriodSeconds` must be at least
+  `processor.config.shutdownTimeout`.
+
+With more than one replica, the API server and the processor each get a
+PodDisruptionBudget (`podDisruptionBudget.maxUnavailable`, default `1`). It
+limits voluntary evictions such as a node drain; it does not change how
+`helm upgrade` replaces pods. Set `podDisruptionBudget.enabled: false` to leave
+it out.
+
 ## Configuration
 
 For a complete list of parameters, see [values.yaml](./values.yaml).

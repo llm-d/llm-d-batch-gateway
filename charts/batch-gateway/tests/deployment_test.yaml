@@ -53,17 +53,71 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
-          value: 120
+          value: 150
         template: templates/apiserver-deployment.yaml
 
   - it: should allow overriding apiserver terminationGracePeriodSeconds
     set:
-      apiserver.terminationGracePeriodSeconds: 90
+      apiserver.terminationGracePeriodSeconds: 200
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 200
+        template: templates/apiserver-deployment.yaml
+
+  - it: should set default processor terminationGracePeriodSeconds
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+        template: templates/processor-statefulset.yaml
+
+  - it: should accept a processor grace period equal to a compound shutdownTimeout
+    set:
+      processor.terminationGracePeriodSeconds: 90
+      processor.config.shutdownTimeout: "1m30s"
     asserts:
       - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 90
+        template: templates/processor-statefulset.yaml
+
+  - it: should set an explicit apiserver update strategy
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 25%
+              maxUnavailable: 0
         template: templates/apiserver-deployment.yaml
+
+  - it: should drop rollingUpdate when the apiserver strategy is Recreate
+    set:
+      apiserver.strategy.type: Recreate
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+        template: templates/apiserver-deployment.yaml
+
+  - it: should recreate the gc pod by default
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+        template: templates/gc-deployment.yaml
+
+  - it: should set an explicit processor update strategy
+    asserts:
+      - equal:
+          path: spec.updateStrategy
+          value:
+            type: RollingUpdate
+        template: templates/processor-statefulset.yaml
 
   - it: should set processor replicaCount
     set:
@@ -376,3 +430,190 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "apiserver.tls: enabled but neither secretName nor certManager is configured"
+
+  - it: should render the default strategies for values that predate them (helm upgrade --reuse-values)
+    set:
+      apiserver.strategy: null
+      gc.strategy: null
+      processor.updateStrategy: null
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 25%
+              maxUnavailable: 0
+        template: templates/apiserver-deployment.yaml
+      - equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+        template: templates/gc-deployment.yaml
+      - equal:
+          path: spec.updateStrategy
+          value:
+            type: RollingUpdate
+        template: templates/processor-statefulset.yaml
+
+  - it: should complete a strategy that sets only part of the key
+    set:
+      apiserver.strategy.type: null
+      apiserver.strategy.rollingUpdate.maxSurge: null
+      apiserver.strategy.rollingUpdate.maxUnavailable: 1
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 25%
+              maxUnavailable: 1
+        template: templates/apiserver-deployment.yaml
+
+  - it: should drop rollingUpdate when the processor strategy is OnDelete
+    set:
+      processor.updateStrategy.type: OnDelete
+      processor.updateStrategy.rollingUpdate.partition: 1
+    asserts:
+      - equal:
+          path: spec.updateStrategy
+          value:
+            type: OnDelete
+        template: templates/processor-statefulset.yaml
+
+  - it: should accept the number forms of a Go duration
+    set:
+      processor.terminationGracePeriodSeconds: 91
+      processor.config.shutdownTimeout: "+1.m30.5s"
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 91
+        template: templates/processor-statefulset.yaml
+
+  - it: should count the number forms of a Go duration at their value
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.terminationGracePeriodSeconds: 90
+      processor.config.shutdownTimeout: "+1.m30.5s"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (90) must be at least processor.config.shutdownTimeout (+1.m30.5s)"
+
+  - it: should cut each part of a duration to whole nanoseconds before rounding up
+    set:
+      processor.terminationGracePeriodSeconds: 60
+      processor.config.shutdownTimeout: "59.9s100ms0.0000000009999999s"
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+        template: templates/processor-statefulset.yaml
+
+  - it: should fail one nanosecond above the grace period
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.terminationGracePeriodSeconds: 60
+      processor.config.shutdownTimeout: "010s50000000001ns"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (010s50000000001ns)"
+
+  - it: should count a fraction whose 19th digit decides the nanosecond
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.terminationGracePeriodSeconds: 60
+      processor.config.shutdownTimeout: "60s.0000000000002777778h"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (60s.0000000000002777778h)"
+
+  - it: should compute a long fraction exactly
+    set:
+      processor.terminationGracePeriodSeconds: 60
+      processor.config.shutdownTimeout: "59s999999.5789999999999999360824004us422ns"
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+        template: templates/processor-statefulset.yaml
+
+  - it: should compare the largest Go duration without overflowing
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.config.shutdownTimeout: "9223372036854775807ns"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (9223372036854775807ns)"
+
+  - it: should treat an unset shutdownTimeout as the processor's 30s default
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.config.shutdownTimeout: null
+      processor.terminationGracePeriodSeconds: 29
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (29) must be at least processor.config.shutdownTimeout (30s)"
+
+  - it: should fail when the processor grace period is one second short of a compound shutdownTimeout
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.terminationGracePeriodSeconds: 89
+      processor.config.shutdownTimeout: "1m30s"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (89) must be at least processor.config.shutdownTimeout (1m30s)"
+
+  - it: should round a fractional shutdownTimeout up
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.config.shutdownTimeout: "60.001s"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (60.001s)"
+
+  - it: should count apiserver shutdown timeouts of zero or less as 60 seconds
+    templates:
+      - templates/apiserver-deployment.yaml
+    set:
+      apiserver.terminationGracePeriodSeconds: 119
+      apiserver.config.apiShutdownTimeoutSeconds: 0
+      apiserver.config.observabilityShutdownTimeoutSeconds: -1
+    asserts:
+      - failedTemplate:
+          errorMessage: "apiserver.terminationGracePeriodSeconds (119) must be at least apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds (120)"
+
+  - it: should fail when the apiserver grace period is shorter than its shutdown timeouts
+    templates:
+      - templates/apiserver-deployment.yaml
+    set:
+      apiserver.terminationGracePeriodSeconds: 90
+    asserts:
+      - failedTemplate:
+          errorMessage: "apiserver.terminationGracePeriodSeconds (90) must be at least apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds (120)"
+
+  - it: should fail when the processor grace period is shorter than shutdownTimeout
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.config.shutdownTimeout: "90s"
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (90s)"
+
+  - it: should fail when shutdownTimeout is not a duration
+    templates:
+      - templates/processor-statefulset.yaml
+    set:
+      processor.config.shutdownTimeout: "soon"
+    asserts:
+      - failedTemplate:
+          errorMessage: '"soon" is not a duration such as "30s" or "2m"'
