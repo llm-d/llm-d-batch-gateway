@@ -421,10 +421,9 @@ func (p *Processor) recoverResumable(
 // checkManifestIntegrity verifies that the persisted entry set matches the
 // manifest re-derived from the immutable input file: same length, and each
 // entry's identity triple (request ID, ordinal, custom ID) equal at its
-// index. An activation-rejected entry must appear as failed with zero
-// attempts — rejected entries are inserted directly as failed while only
-// MarkEntryInFlight increments attempts — so allowlist drift between
-// incarnations is caught in both directions.
+// index. Activation rejections are stored as failed with zero attempts.
+// A pre-submit storage failure can also leave zero attempts, but it is
+// checkpointed with server_error, which ingestion does not emit.
 func checkManifestIntegrity(manifest *requestManifest, entries []*db.ResumableEntry) error {
 	if len(entries) != len(manifest.Entries) {
 		return fmt.Errorf("entry set has %d entries, manifest has %d", len(entries), len(manifest.Entries))
@@ -435,7 +434,7 @@ func checkManifestIntegrity(manifest *requestManifest, entries []*db.ResumableEn
 			return fmt.Errorf("entry %d identity mismatch: persisted (%s, %d, %s), manifest (%s, %d, %s)",
 				i, e.RequestID, e.Ordinal, e.CustomID, m.RequestID, m.Ordinal, m.CustomID)
 		}
-		rejected := e.Status == db.ResumableEntryFailed && e.Attempts == 0
+		rejected := e.Status == db.ResumableEntryFailed && e.Attempts == 0 && e.ErrorCode != "server_error"
 		if rejected != m.Rejected {
 			return fmt.Errorf("entry %d (%s) rejected-set mismatch: persisted %v, manifest %v",
 				i, e.RequestID, rejected, m.Rejected)

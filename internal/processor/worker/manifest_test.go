@@ -17,6 +17,36 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
 )
 
+func TestCheckManifestIntegrity(t *testing.T) {
+	tests := []struct {
+		name      string
+		rejected  bool
+		errorCode string
+		attempts  int64
+		wantError bool
+	}{
+		{name: "pre-submit failure in accepted entry", errorCode: "server_error"},
+		{name: "ingestion rejection", rejected: true, errorCode: "model_not_found"},
+		{name: "previous rejection now accepted", errorCode: "model_not_found", wantError: true},
+		{name: "previous dispatch failure now rejected", rejected: true, errorCode: "server_error", attempts: 1, wantError: true},
+		{name: "pre-submit failure now rejected", rejected: true, errorCode: "server_error", wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manifest := &requestManifest{Entries: []manifestEntry{{
+				RequestID: "request-1", CustomID: "line-1", Rejected: tt.rejected,
+			}}}
+			entries := []*db.ResumableEntry{{
+				RequestID: "request-1", CustomID: "line-1", Status: db.ResumableEntryFailed,
+				Attempts: tt.attempts, ErrorCode: tt.errorCode,
+			}}
+			if err := checkManifestIntegrity(manifest, entries); (err != nil) != tt.wantError {
+				t.Fatalf("checkManifestIntegrity returned %v, want error: %t", err, tt.wantError)
+			}
+		})
+	}
+}
+
 func TestStableBatchRequestID(t *testing.T) {
 	id := stableBatchRequestID("job-1", "req-1")
 	if len(id) <= len("batch_req_") || id[:len("batch_req_")] != "batch_req_" {
