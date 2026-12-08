@@ -81,6 +81,12 @@ func doTestConcurrentMigrate(t *testing.T) {
 	dbURL := postgresqlURLForDatabase(t, dbName)
 	image := kubectlGet(t, "deployment", testHelmRelease+"-apiserver", "{.spec.template.spec.containers[0].image}")
 	pullPolicy := kubectlGet(t, "deployment", testHelmRelease+"-apiserver", "{.spec.template.spec.containers[0].imagePullPolicy}")
+	// kubectl prints the list as JSON, which is valid YAML, and prints
+	// nothing when the deployment has no pull secrets.
+	pullSecrets := kubectlGet(t, "deployment", testHelmRelease+"-apiserver", "{.spec.template.spec.imagePullSecrets}")
+	if pullSecrets == "" {
+		pullSecrets = "[]"
+	}
 
 	jobName := "migrate-e2e-" + testRunID
 	manifest := fmt.Sprintf(`apiVersion: v1
@@ -103,6 +109,7 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      imagePullSecrets: %[7]s
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -124,7 +131,7 @@ spec:
       - name: secrets
         secret:
           secretName: %[1]s
-`, jobName, testNamespace, migrateJobParallelism, image, pullPolicy, dbURL)
+`, jobName, testNamespace, migrateJobParallelism, image, pullPolicy, dbURL, pullSecrets)
 
 	// Registered before the apply: the Secret holds the database password
 	// and must go even when the Job is rejected.
