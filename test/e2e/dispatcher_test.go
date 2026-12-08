@@ -440,6 +440,14 @@ func testDispatcherMultiReplicaBatch(t *testing.T) {
 	workload := processorWorkload(t)
 	originalReplicas := processorReplicaCount(t, workload)
 
+	// A controller-owned workload has its replica count reconciled from the
+	// owning resource, so scaling the workload itself is undone before the
+	// batches run. TEST_PROCESSOR_SCALE_TARGET points at that resource and
+	// makes the scale stick; without it there is no way to reach two replicas.
+	if owner := processorWorkloadOwner(workload); owner != "" && originalReplicas != 2 && processorScaleTarget == "" {
+		t.Skipf("%s is owned by a %s; set TEST_PROCESSOR_SCALE_TARGET to that resource to run this test", workload, owner)
+	}
+
 	if originalReplicas != 2 {
 		t.Cleanup(func() {
 			if err := scaleProcessorWorkload(workload, originalReplicas); err != nil {
