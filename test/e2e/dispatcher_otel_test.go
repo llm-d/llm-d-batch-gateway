@@ -27,9 +27,7 @@ import (
 )
 
 func TestDispatcherOTelTraces(t *testing.T) {
-	if !detectDispatcherDeployed(t) {
-		t.Skip("skipping: dispatcher not deployed")
-	}
+	skipUnlessDeployed(t, "ENABLE_DISPATCHER", detectDispatcherDeployed)
 	if os.Getenv("TEST_APISERVER_OBS_URL") == "" {
 		probe := &http.Client{Timeout: 5 * time.Second}
 		if resp, err := probe.Get(testApiserverObsURL + "/ready"); err == nil {

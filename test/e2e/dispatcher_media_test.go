@@ -43,32 +43,65 @@ const (
 var testMediaBucket = getEnvOrDefault("TEST_MEDIA_BUCKET", "llm-d-batch-gateway")
 
 // detectMediaDispatcherDeployed reports whether the processor dispatches async
-// and allows the media endpoints (dev-deploy ENABLE_DISPATCHER_MEDIA=true).
-func detectMediaDispatcherDeployed(t *testing.T) bool {
+// and allows the media endpoints (dev-deploy ENABLE_DISPATCHER_MEDIA=true). A
+// config that cannot be read or parsed is reported as an error, not as "not
+// deployed".
+func detectMediaDispatcherDeployed(t *testing.T) (bool, error) {
 	t.Helper()
 
-	out, ok := processorConfigYAML(t)
-	if !ok {
-		return false
+	out, err := processorConfigYAML(t)
+	if err != nil {
+		return false, err
 	}
+	return mediaDispatchConfigured(out)
+}
+
+// mediaDispatchConfigured reports whether a processor config.yaml dispatches
+// async and allows the multipart media endpoints.
+func mediaDispatchConfigured(data []byte) (bool, error) {
 	var cfg struct {
 		DispatchMode   string   `yaml:"dispatch_mode"`
 		ExtraEndpoints []string `yaml:"extra_endpoints"`
 	}
-	if err := yaml.Unmarshal(out, &cfg); err != nil {
-		t.Logf("parse processor config failed: %v", err)
-		return false
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return false, fmt.Errorf("parse processor config: %w", err)
 	}
-	return cfg.DispatchMode == "async" && slices.Contains(cfg.ExtraEndpoints, mediaTranscription)
+	return cfg.DispatchMode == "async" && slices.Contains(cfg.ExtraEndpoints, mediaTranscription), nil
+}
+
+func TestMediaDispatchConfigured(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{name: "async with media", data: "dispatch_mode: \"async\"\nextra_endpoints: [\"/v1/audio/transcriptions\"]", want: true},
+		{name: "async without media", data: "dispatch_mode: \"async\"", want: false},
+		{name: "sync with media endpoints", data: "dispatch_mode: \"sync\"\nextra_endpoints: [\"/v1/audio/transcriptions\"]", want: false},
+		{name: "no dispatch mode", data: "poll_interval: \"5s\"", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := mediaDispatchConfigured([]byte(tt.data))
+			if err != nil {
+				t.Fatalf("mediaDispatchConfigured() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("mediaDispatchConfigured() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	if _, err := mediaDispatchConfigured([]byte("	not: [valid")); err == nil {
+		t.Fatal("mediaDispatchConfigured() error = nil, want a parse error")
+	}
 }
 
 // TestDispatcherMedia sends JSON batch lines for the multipart-only media
 // endpoints through llm-d-async's s3_multipart transform to the mediaecho
 // backend, which answers with the SHA-256 of the media it received.
 func TestDispatcherMedia(t *testing.T) {
-	if !detectMediaDispatcherDeployed(t) {
-		t.Skip("skipping: media dispatcher not deployed (ENABLE_DISPATCHER_MEDIA=true)")
-	}
+	skipUnlessDeployed(t, "ENABLE_DISPATCHER_MEDIA", detectMediaDispatcherDeployed)
 	waitForServerUp(t, testApiserverURL, 30*time.Second)
 
 	t.Run("Transcription", doTestMediaTranscription)

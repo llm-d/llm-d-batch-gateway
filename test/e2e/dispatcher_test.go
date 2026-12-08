@@ -121,24 +121,24 @@ func dispatcherRequestPayload(t *testing.T, prompt string) json.RawMessage {
 
 // detectDispatcherDeployed checks the processor's active dispatch mode. This
 // avoids treating stale llm-d-async deployments as evidence that the processor
-// is still configured for async dispatch.
-func detectDispatcherDeployed(t *testing.T) bool {
+// is still configured for async dispatch. A config that cannot be read or
+// parsed is reported as an error, not as "not deployed".
+func detectDispatcherDeployed(t *testing.T) (bool, error) {
 	t.Helper()
 
-	out, ok := processorConfigYAML(t)
-	if !ok {
-		return false
+	out, err := processorConfigYAML(t)
+	if err != nil {
+		return false, err
 	}
 	dispatchMode, err := processorDispatchMode(out)
 	if err != nil {
-		t.Logf("parse processor config failed: %v", err)
-		return false
+		return false, fmt.Errorf("parse processor config: %w", err)
 	}
-	return dispatchMode == "async"
+	return dispatchMode == "async", nil
 }
 
 // processorConfigYAML returns the deployed processor's config.yaml.
-func processorConfigYAML(t *testing.T) ([]byte, bool) {
+func processorConfigYAML(t *testing.T) ([]byte, error) {
 	t.Helper()
 
 	configMap := fmt.Sprintf("%s-processor-config", testHelmRelease)
@@ -147,10 +147,9 @@ func processorConfigYAML(t *testing.T) ([]byte, bool) {
 		"-o", "jsonpath={.data.config\\.yaml}",
 	).CombinedOutput()
 	if err != nil {
-		t.Logf("kubectl get processor config failed: %v\n%s", err, out)
-		return nil, false
+		return nil, fmt.Errorf("kubectl get configmap %s/%s failed: %w: %s", testNamespace, configMap, err, strings.TrimSpace(string(out)))
 	}
-	return out, true
+	return out, nil
 }
 
 func processorDispatchMode(data []byte) (string, error) {
@@ -187,9 +186,7 @@ func TestProcessorDispatchMode(t *testing.T) {
 }
 
 func TestDispatcher(t *testing.T) {
-	if !detectDispatcherDeployed(t) {
-		t.Skip("skipping: dispatcher not deployed")
-	}
+	skipUnlessDeployed(t, "ENABLE_DISPATCHER", detectDispatcherDeployed)
 	rdb := newDispatcherRedisClient(t)
 	defer rdb.Close()
 

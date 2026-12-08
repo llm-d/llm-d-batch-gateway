@@ -121,12 +121,14 @@ The harness uses the llm-d Async `main` image and the chart published from `main
 
 ```bash
 ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true make dev-deploy
-make test-e2e TEST_RUN=TestDispatcherMedia
+ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true make test-e2e TEST_RUN=TestDispatcherMedia
 ```
+
+A test runs whenever the deployed processor provides the feature, so exporting the variable is optional locally. It is what makes the run strict: with the variable set, a processor that does not provide the feature fails the test instead of skipping it, which is how CI keeps a leg from passing without running its tests. For that reason the same variables must reach `make test-e2e`, not only `make dev-deploy`.
 
 All four releases use `DISPATCHER_IMAGE`. `DISPATCHER_SOURCE=~/src/llm-d-async` instead builds a local image for every release; it takes precedence over `DISPATCHER_IMAGE`. A custom image must include #548 for the media test to pass.
 
-This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-media` release with the transform (`test/e2e/dispatcher/helm-values-media.yaml`), and the media endpoints and `media-model` route (`test/e2e/dispatcher/processor-media-values.yaml`). The test uploads audio and an image through the Files API, refers to them as `s3://` references, and checks the SHA-256 that media-echo reports for every input it received, including an image it downloads through a presigned URL. It also checks that a reference to another tenant's upload fails the batch at ingestion. The test skips when the processor does not allow the media endpoints.
+This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-media` release with the transform (`test/e2e/dispatcher/helm-values-media.yaml`), and the media endpoints and `media-model` route (`test/e2e/dispatcher/processor-media-values.yaml`). The test uploads audio and an image through the Files API, refers to them as `s3://` references, and checks the SHA-256 that media-echo reports for every input it received, including an image it downloads through a presigned URL. It also checks that a reference to another tenant's upload fails the batch at ingestion. The test runs when the deployed processor allows the media endpoints and skips otherwise; with `ENABLE_DISPATCHER_MEDIA=true` set it fails rather than skips when the endpoints are missing.
 
 The `v0` chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
 
