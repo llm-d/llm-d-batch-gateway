@@ -15,7 +15,7 @@ llm-d Router's flow control is a sharded queuing and dispatch engine that sits b
 
 1. **Priority Band Selection** -- Requests are assigned to priority bands by numerical level. Higher-priority bands are dispatched first; lower bands are served only when higher bands are empty.
 2. **Fairness Policy** -- Within a priority band, a fairness policy selects which flow (logical grouping of requests) to serve next. Options are `round-robin` (prevents starvation) or `global-strict` (maximizes throughput).
-3. **Ordering Policy** -- Within a selected flow, an ordering policy picks the next request. Options are `FCFS`, `EDF` (earliest-deadline-first), or `SLO-deadline` (orders by `ReceivedTimestamp + x-slo-ttft-ms`).
+3. **Ordering Policy** -- Within a selected flow, an ordering policy picks the next request. Options are `FCFS`, `EDF` (earliest-deadline-first), or `SLO-deadline` (orders by `ReceivedTimestamp + x-llm-d-slo-ttft-ms`).
 
 A **saturation detector** monitors backend load and applies head-of-line blocking when saturation reaches 1.0 -- pausing all dispatch until capacity becomes available. Higher-priority bands resume first.
 
@@ -32,11 +32,11 @@ For full details, see the [llm-d Router flow-control guide](https://github.com/l
 
 **Why this works:** When the backend is not saturated, both bands dispatch freely. When saturation reaches 1.0 and head-of-line blocking activates, the priority hierarchy ensures interactive requests (priority 100) are dispatched before batch requests (priority -1). Because batch requests have negative priority, they are **sheddable** — the Router EPP rejects them immediately at admission when the system is saturated, instead of queuing them. Batch dispatch resumes as soon as saturation drops. Interactive requests without an `InferenceObjective` header default to priority 0 and are still protected, since they outrank the -1 batch band. If batch requests are queued but saturation persists, they are evicted when their TTL expires.
 
-**Why sheddable (negative priority) for batch:** With non-negative priority, batch requests would queue inside the Router EPP during saturation — consuming queue memory and likely getting evicted by TTL anyway. Shedding rejects them early and lets the batch processor handle backoff, which it's already designed to do. The processor sends a fresh `x-slo-ttft-ms` on each retry, so retried requests are re-prioritized correctly by SLO urgency when they're eventually admitted.
+**Why sheddable (negative priority) for batch:** With non-negative priority, batch requests would queue inside the Router EPP during saturation — consuming queue memory and likely getting evicted by TTL anyway. Shedding rejects them early and lets the batch processor handle backoff, which it's already designed to do. The processor sends a fresh `x-llm-d-slo-ttft-ms` on each retry, so retried requests are re-prioritized correctly by SLO urgency when they're eventually admitted.
 
-**SLO-deadline ordering for batch:** The batch band uses `slo-deadline-ordering-policy`, which orders requests by their SLO deadline (`ReceivedTimestamp + x-slo-ttft-ms`), ensuring inference requests of jobs closer to their completion deadline are dispatched first. See the [Router SLO Deadline Ordering Policy](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/flowcontrol/ordering/slodeadline/README.md).
+**SLO-deadline ordering for batch:** The batch band uses `slo-deadline-ordering-policy`, which orders requests by their SLO deadline (`ReceivedTimestamp + x-llm-d-slo-ttft-ms`), ensuring inference requests of jobs closer to their completion deadline are dispatched first. See the [Router SLO Deadline Ordering Policy](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/flowcontrol/ordering/slodeadline/README.md).
 
-**FCFS ordering for interactive:** Interactive requests typically don't carry `x-slo-ttft-ms` headers, so `slo-deadline-ordering-policy` would assign them all a far-future deadline — effectively degrading to FCFS with extra overhead. FCFS also provides predictable arrival-order dispatch. If interactive clients do send SLO headers (e.g., latency-sensitive API tiers), consider switching the interactive band to `slo-deadline` as well.
+**FCFS ordering for interactive:** Interactive requests typically don't carry `x-llm-d-slo-ttft-ms` headers, so `slo-deadline-ordering-policy` would assign them all a far-future deadline — effectively degrading to FCFS with extra overhead. FCFS also provides predictable arrival-order dispatch. If interactive clients do send SLO headers (e.g., latency-sensitive API tiers), consider switching the interactive band to `slo-deadline` as well.
 
 ### EndpointPickerConfig
 
@@ -66,7 +66,7 @@ flowControl:
   # Size according to expected peak concurrent requests.
   maxBytes: 4294967296  # 4Gi
 
-  # Fallback TTL for requests that don't specify x-slo-ttft-ms.
+  # Fallback TTL for requests that don't specify x-llm-d-slo-ttft-ms.
   # Interactive requests without SLO headers expire after 30 seconds.
   defaultRequestTTL: 30s
 
@@ -95,7 +95,7 @@ flowControl:
 
 ### How Requests Get Assigned to Bands
 
-Flow control assigns requests to priority bands based on the `InferenceObjective` Kubernetes CRD referenced by each request. The request carries the CRD name in the `x-gateway-inference-objective` header, and the Router EPP looks up the corresponding `InferenceObjective` resource to determine the priority band.
+Flow control assigns requests to priority bands based on the `InferenceObjective` Kubernetes CRD referenced by each request. The request carries the CRD name in the `x-llm-d-inference-objective` header, and the Router EPP looks up the corresponding `InferenceObjective` resource to determine the priority band.
 
 **Setup:**
 
@@ -126,7 +126,7 @@ spec:
 
 2. Configure Batch Gateway to reference the batch objective (see [Recommended Batch Gateway Configuration](#recommended-batch-gateway-configuration) below).
 
-3. Interactive workloads can optionally send `x-gateway-inference-objective: interactive-default` to get priority 100. Without this header, requests default to priority 0, which still outranks the batch band (priority -1).
+3. Interactive workloads can optionally send `x-llm-d-inference-objective: interactive-default` to get priority 100. Without this header, requests default to priority 0, which still outranks the batch band (priority -1).
 
 ## Recommended Batch Gateway Configuration
 
@@ -134,11 +134,13 @@ spec:
 
 Batch Gateway sets the following flow-control headers on each inference request:
 
-- **`x-slo-ttft-ms`**: Remaining milliseconds until the batch job's SLO deadline. The Router EPP's `slo-deadline-ordering-policy` reads this header to order batch requests by urgency within the batch priority band.
-- **`x-gateway-inference-objective`**: Name of the `InferenceObjective` CRD that determines the priority band. Only sent when `inference_objective` is configured on the gateway (see below).
+- **`x-llm-d-slo-ttft-ms`**: Remaining milliseconds until the batch job's SLO deadline. The Router EPP's `slo-deadline-ordering-policy` reads this header to order batch requests by urgency within the batch priority band.
+- **`x-llm-d-inference-objective`**: Name of the `InferenceObjective` CRD that determines the priority band. Only sent when `inference_objective` is configured on the gateway (see below).
 - **`x-gateway-inference-fairness-id`**: Tenant identifier for per-tenant fairness within a priority band. Automatically set to the job's tenant ID when it is non-empty. The Router EPP uses this header to group requests into separate flows so that a `round-robin` fairness policy can schedule them fairly.
 
 **Note:** The recommended batch band configuration above uses `global-strict` fairness, which ignores flow boundaries and maximizes throughput. The fairness header only has effect if operators switch the batch band's fairness policy to `round-robin`.
+
+**Header names:** the Endpoint Picker treats `x-llm-d-slo-ttft-ms` and `x-llm-d-inference-objective` as the current names and reads the older `x-slo-ttft-ms` and `x-gateway-inference-objective` only as deprecated aliases. The Processor sends both names with the same value, so routers older than v0.10.0 keep working. The aliases will be removed in a later release.
 
 ### Recommended Processor Settings
 
@@ -165,7 +167,7 @@ max_backoff: "30s"             # Max retry backoff
 
 #### InferenceObjective Configuration
 
-The `inference_objective` setting controls which `InferenceObjective` CRD name is sent in the `x-gateway-inference-objective` header. Set it directly on each gateway entry — `global_inference_gateway.inference_objective` or `model_gateways.<model>.inference_objective`. When empty, the header is not sent.
+The `inference_objective` setting controls which `InferenceObjective` CRD name is sent in the `x-llm-d-inference-objective` header. Set it directly on each gateway entry — `global_inference_gateway.inference_objective` or `model_gateways.<model>.inference_objective`. When empty, the header is not sent.
 
 **Single-pool example** (all models share one InferencePool):
 
@@ -284,7 +286,7 @@ processor:
 
 ### Scenario 4: Batch Job Near SLO Deadline
 
-1. Batch Gateway sends requests with decreasing `x-slo-ttft-ms` values as the deadline approaches.
+1. Batch Gateway sends requests with decreasing `x-llm-d-slo-ttft-ms` values as the deadline approaches.
 2. SLO-deadline ordering policy promotes these requests to the front of the batch queue.
 3. These urgent batch requests are dispatched ahead of newer batch requests with more remaining time.
 4. If the SLO deadline passes before dispatch, the processor checks the deadline and skips the request without sending it to the backend.
@@ -314,7 +316,7 @@ Key metrics to watch when running batch and interactive workloads together:
 The combination of llm-d Router flow control and Batch Gateway provides automatic, infrastructure-level workload balancing:
 
 - **llm-d Router flow control** handles admission, queuing, and dispatch ordering based on priority and SLO deadlines.
-- **Batch Gateway** communicates priority via `x-gateway-inference-objective`, urgency via `x-slo-ttft-ms`, and handles backpressure via retries.
+- **Batch Gateway** communicates priority via `x-llm-d-inference-objective`, urgency via `x-llm-d-slo-ttft-ms`, and handles backpressure via retries.
 - **Priority bands** ensure interactive traffic always takes precedence.
 - **SLO-deadline ordering** ensures the most urgent batch requests are served first within the batch band.
 - **Saturation detection** automatically throttles all dispatch when the backend is overloaded.

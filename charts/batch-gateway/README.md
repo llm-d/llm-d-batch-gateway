@@ -113,6 +113,17 @@ This procedure requires operator coordination. Accepted batches do not retain a 
 
 The endpoint remains batch-scoped: every request URL in the input JSONL must exactly match the endpoint declared when creating the batch. The configured path is forwarded unchanged in synchronous and asynchronous dispatch modes. Omitting `global.extraEndpoints` preserves the default OpenAI-only behavior.
 
+#### Media endpoints
+
+`/v1/audio/transcriptions`, `/v1/audio/translations` (vLLM) and `/v1/images/edits` (vllm-omni) accept only `multipart/form-data`, so they need `processor.config.dispatchMode: async` and an llm-d Async with the `s3_multipart` request transform (llm-d/llm-d-async#548). The transform rewrites each JSON batch line into the multipart body; configure it with `ap.transformConfig` on the llm-d Async release and give it storage credentials through `ap.env`. A processor in sync mode refuses to start when `extraEndpoints` lists one of them. Like the transform, the gateway recognizes these endpoints by path suffix, so the same rules apply when one is enabled under a prefix (for example `/api/v1/audio/transcriptions`).
+
+Input lines reference media as `s3://bucket/key` or as `data:` URLs:
+
+- Transcriptions and translations: `file` is the audio, an `s3://` reference or a base64 `data:` URL. `response_format` must be absent, `json`, or `verbose_json`.
+- Image edits: `images` is a list of `{"image_url": ...}`, each an `s3://` reference or a base64 `data:image/` URL; `file_id`, a non-null `mask`, and caller-supplied `url`, `url[]`, `mask_image` or `reference_image` fields are rejected. `response_format` must be absent or `b64_json`.
+
+An `s3://` reference into the gateway's files bucket must sit under the batch tenant's folder (`[prefix/]t-<hash>/`), so a batch can only read its own tenant's uploads; any other reference fails the batch at ingestion. This check needs the files store to be S3 (`global.fileClient.type: s3`); with any other files store there is no files bucket to guard. For every bucket and files store, an `s3://` reference whose key has a `.` or `..` segment (split on `/` or `\`) fails the batch at ingestion, matching the transform. References to other buckets are governed only by the transform's `allowedBuckets`, which every tenant can read: never list a bucket there that holds data any tenant must not see.
+
 ### Resumable pipeline tunables
 
 `processor.config.resumable` tunes the durable pipeline that async dispatch always runs on — there is no enabled flag; `processor.config.dispatchMode` is the mode boundary.
@@ -120,6 +131,7 @@ The endpoint remains batch-scoped: every request URL in the input JSONL must exa
 | Key | Default | Description |
 | --- | ------- | ----------- |
 | `processor.config.resumable.leaseDuration` | `"5m"` | Ownership lease an activated batch holds in PostgreSQL; the owning processor renews it at half this interval. |
+| `processor.config.resumable.checkpointConcurrency` | `64` | Bounds the parallel result checkpoints (one object-store PUT plus entry commits each) within one batch; a processor can hold `numWorkers` times this many. Tune it to the object store and the database: lower it when the object store throttles, and note that the resumable PostgreSQL pool caps the entry commits. |
 | `processor.config.resumable.finalizeConcurrency` | `16` | Bounds the parallel result-object fetches during resumable finalization. |
 | `processor.config.resumable.finalizeTimeout` | `"30m"` | Budget for one resumable finalization attempt. |
 
@@ -245,6 +257,80 @@ re-submitted immediately; a result consumed before its Batch Gateway
 checkpoint may therefore cause inference to run again. SQL does not preserve
 completed results across the crash window and should not be treated as
 Redis-equivalent recovery.
+
+### Signed GCS audio media
+
+Audio batch requests keep using `body.file`. For signed GCS media, put the signed URL in `body.file`:
+
+```json
+{
+  "custom_id": "audio-1",
+  "method": "POST",
+  "url": "/v1/audio/transcriptions",
+  "body": {
+    "model": "whisper",
+    "file": "https://storage.googleapis.com/<bucket>/<object>?<signed-query>",
+    "response_format": "json"
+  }
+}
+```
+
+For `/v1/audio/transcriptions` and `/v1/audio/translations`, the processor requires
+`processor.config.dispatchMode: async`. Enable the endpoint through `global.extraEndpoints`, as
+described in [Media endpoints](#media-endpoints). The processor validates the signed URL’s required V4 fields,
+signature format, expiry, and host against `processor.config.asyncDispatch.gcsSignedURLHosts`.
+Only signed `https://` GCS URLs from configured hosts are supported. Both GCS V4 signing
+algorithms are accepted: `GOOG4-RSA-SHA256` and `GOOG4-HMAC-SHA256`.
+The URL must remain valid beyond the batch deadline (`created_at + completion_window`). If it
+expires at or before the deadline, the processor rejects that line with `invalid_request_error`.
+Other requests in the batch can continue.
+
+Set each model’s `processor.config.asyncDispatch.models.<model>.provider` to exactly match an
+entry in the downstream transform’s `parameters.providers` list. Before dispatch, the processor
+rewrites the signed GCS `body.file` value to `payload.gcs_uri` and sends `metadata.provider`;
+llm-d-async’s `gcs_file_multipart` transform then downloads the object and sends the bytes to
+vLLM as multipart `file` data. Existing `s3://` and inline `data:` `body.file` requests continue
+to use llm-d-async’s `s3_multipart` transform.
+
+Use an llm-d-async image built with `gcs_file_multipart` ([Async PR #566](https://github.com/llm-d/llm-d-async/pull/566)).
+Adding the `gcs_file_multipart` entry to Async's `requestTransforms` makes startup fail if the image lacks that transform.
+If the transform is loaded but no transform matches the request's provider, Async can forward the untransformed `gcs_uri` body to the inference backend.
+
+```yaml
+processor:
+  config:
+    dispatchMode: async
+    asyncDispatch:
+      gcsSignedURLHosts:
+        - storage.googleapis.com
+      models:
+        whisper:
+          inferencePoolName: whisper-pool
+          provider: whisper-file
+```
+
+Configure the llm-d-async transform on its separately deployed chart. Add this entry to the existing `requestTransforms` list and keep the existing `s3_multipart` entry. Use a provider value unique to `gcs_file_multipart`; if `gcs_uri_multipart` also matches the same provider and runs first, it sends the URL as a multipart `url` field instead of downloading bytes for the `file` field:
+
+```yaml
+ap:
+  transformConfig:
+    requestTransforms:
+      - name: gcs-media
+        type: gcs_file_multipart
+        parameters:
+          providers: ["whisper-file"]
+          allowedHosts: '["storage.googleapis.com"]'
+          maxFileBytes: "4194304"
+```
+
+`parameters.maxFileBytes` is a hard per-file download cap, and `4194304` (4 MiB) is only an
+example. Set it to at least the largest GCS audio object you accept, and budget Async memory
+for roughly `maxFileBytes × active transform concurrency` before buffer overhead.
+
+The transform downloads the GCS object with the signed URL, writes the bytes to the multipart
+`file` field, and removes `gcs_uri` from the request sent to vLLM. For a virtual-hosted URL,
+list the exact bucket hostname in both host settings. Treat signed URLs as secrets; do not copy
+complete URLs into logs.
 
 ## Usage
 
@@ -381,6 +467,31 @@ spec:
     - name: <release-name>-batch-gateway-apiserver
       port: 8000
 ```
+
+### Restricting access with a NetworkPolicy
+
+The API server trusts the tenant header set by the auth proxy, so nothing else should reach its API port. Enable the NetworkPolicy and list the gateway's pods (e.g. `my-gateway` in `gateway-system`, as in the HTTPRoute above):
+
+```yaml
+apiserver:
+  networkPolicy:
+    enabled: true
+    api:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: my-gateway
+    observability:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+```
+
+Use your own namespaces and labels. Without the `podSelector`, every pod in the gateway's namespace could reach the API port. `api.from` is required when the policy is enabled. An empty `observability.from` allows no peer on the observability port; kubelet probes keep working. The policy has an effect only with a network plugin that enforces `NetworkPolicy`.
 
 ## Health Checks
 
