@@ -32,6 +32,12 @@ import (
 
 const modelMapFileName = "model_map.json"
 
+// maxSignedGCSURLTokenBytes bounds the raw JSON string token before decoding.
+// Real GCS V4 URLs are a few KiB; 16 KiB leaves headroom while rejecting
+// request-file-sized URLs before they are decoded, parsed, copied, and queued,
+// preventing OOM across concurrent workers.
+const maxSignedGCSURLTokenBytes = 16 * 1024
+
 type planRequestLine struct {
 	CustomID string `json:"custom_id"`
 	Method   string `json:"method"`

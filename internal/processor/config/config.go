@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	sharedcfg "github.com/llm-d/llm-d-batch-gateway/internal/shared/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
@@ -113,6 +114,13 @@ const (
 	RouteKeyMethodTenant RouteKeyMethod = "tenant"
 )
 
+const (
+	// AsyncProviderMetadataKey selects the gcs_file_multipart transform in llm-d-async.
+	AsyncProviderMetadataKey = "provider"
+	// DefaultGCSSignedURLHost is the only signed GCS URL host accepted by default.
+	DefaultGCSSignedURLHost = "storage.googleapis.com"
+)
+
 // AsyncModelConfig describes the async dispatch target for a single model.
 type AsyncModelConfig struct {
 	// InferencePoolName identifies the async dispatch pool for this model.
@@ -136,6 +144,10 @@ type AsyncModelConfig struct {
 	// Deprecated fallback: the derived naming convention will be removed in
 	// a future release. Set an explicit queue base name for new deployments.
 	ResultQueueName string `yaml:"result_queue_name"`
+
+	// Provider is sent as async request metadata so llm-d-async can select a
+	// request transform such as gcs_file_multipart.
+	Provider string `yaml:"provider"`
 }
 
 // AsyncDispatchConfig holds configuration for the llm-d-async dispatch backend.
@@ -166,6 +178,9 @@ type AsyncDispatchConfig struct {
 	// Models maps model names to their async dispatch targets.
 	// Required when DispatchMode == "async".
 	Models map[string]AsyncModelConfig `yaml:"models"`
+
+	// GCSSignedURLHosts limits the hosts accepted in body.file GCS URLs.
+	GCSSignedURLHosts []string `yaml:"gcs_signed_url_hosts"`
 }
 
 // ResumableConfig holds the tunables of the resumable pipeline that async
@@ -389,6 +404,14 @@ func (c *ProcessorConfig) InferenceObjectiveFor(modelID string) string {
 	return ""
 }
 
+// AsyncProviderFor returns the provider metadata configured for an async model.
+func (c *ProcessorConfig) AsyncProviderFor(modelID string) string {
+	if !c.IsAsync() {
+		return ""
+	}
+	return c.AsyncDispatchConfig.Models[modelID].Provider
+}
+
 // LoadFromYAML loads the configuration from a YAML file.
 // Callers should start from NewConfig() so that concurrency/AIMD defaults
 // are already set; YAML values then override only what is explicitly specified.
@@ -467,6 +490,7 @@ func NewConfig() *ProcessorConfig {
 			MaxConnections:    inference.DefaultSQLMaxConns,
 			ResultPollTimeout: 5 * time.Second,
 			PollInterval:      time.Second,
+			GCSSignedURLHosts: []string{DefaultGCSSignedURLHost},
 		},
 		Resumable: ResumableConfig{
 			LeaseDuration:         5 * time.Minute,
@@ -674,12 +698,30 @@ func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 	if len(c.AsyncDispatchConfig.Models) == 0 {
 		return fmt.Errorf("async_dispatch.models must be configured when dispatch_mode is %q; configure async mappings or explicitly set dispatch_mode: sync to use global_inference_gateway or model_gateways", DispatchModeAsync)
 	}
+	usesProviderMetadata := false
 	for model, m := range c.AsyncDispatchConfig.Models {
 		if m.InferencePoolName == "" {
 			return fmt.Errorf("async_dispatch.models[%s].inference_pool_name must be set", model)
 		}
+		if m.Provider != "" && m.Provider != strings.TrimSpace(m.Provider) {
+			return fmt.Errorf("invalid value %q for Helm field processor.config.asyncDispatch.models.%s.provider: remove leading and trailing spaces", m.Provider, model)
+		}
+		if m.Provider != "" {
+			usesProviderMetadata = true
+		}
 		if (m.RequestQueueName == "") != (m.ResultQueueName == "") {
 			return fmt.Errorf("async_dispatch.models[%s]: request_queue_name and result_queue_name must both be set or both be empty", model)
+		}
+	}
+	if usesProviderMetadata && strings.EqualFold(c.TenantMetadataKey, AsyncProviderMetadataKey) {
+		return fmt.Errorf("invalid value %q for Helm field processor.config.tenantMetadataKey: %q is reserved for async provider metadata; use another key", c.TenantMetadataKey, AsyncProviderMetadataKey)
+	}
+	if len(c.AsyncDispatchConfig.GCSSignedURLHosts) == 0 {
+		c.AsyncDispatchConfig.GCSSignedURLHosts = []string{DefaultGCSSignedURLHost}
+	}
+	for _, host := range c.AsyncDispatchConfig.GCSSignedURLHosts {
+		if host == "" || strings.ContainsAny(host, ":/?#*") || strings.ContainsFunc(host, unicode.IsSpace) {
+			return fmt.Errorf("invalid value %q for Helm field processor.config.asyncDispatch.gcsSignedURLHosts: use an exact non-empty host without a scheme, port, path, query, fragment, wildcard, or whitespace", host)
 		}
 	}
 	return nil

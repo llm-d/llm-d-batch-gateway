@@ -445,6 +445,9 @@ processor:
       # SQL transport only: max PostgreSQL connections per processor replica.
       # Budget processor replicas × maxConnections against max_connections.
       maxConnections: 8
+      # Hostnames allowed in signed body.file GCS HTTPS URLs.
+      gcsSignedURLHosts:
+        - "storage.googleapis.com"
       models: {}
 
     # Resumable pipeline tunables — every batch runs resumably, so there is
@@ -480,7 +483,7 @@ processor:
     # Mutually exclusive with modelGateways — the processor rejects config with both set.
     # globalInferenceGateway:
     #   url: "http://inference-gateway:8000"
-    #   inferenceObjective: ""        # InferenceObjective CRD name for x-gateway-inference-objective header
+    #   inferenceObjective: ""        # InferenceObjective CRD name for the x-llm-d-inference-objective header
     #   requestTimeout: "5m"
     #   maxRetries: 3
     #   initialBackoff: "1s"
@@ -494,7 +497,7 @@ processor:
     # Only models listed here are routed; unlisted models get a request-level error.
     # Either globalInferenceGateway or modelGateways must be configured.
     # Each entry may set inferenceObjective to specify the InferenceObjective CRD name
-    # for the x-gateway-inference-objective header. This enables multi-pool deployments
+    # for the x-llm-d-inference-objective header. This enables multi-pool deployments
     # where each model routes through a separate InferencePool with its own priority band.
     # modelGateways:
     #   "llama-3":
@@ -529,6 +532,7 @@ processor:
     #   models:
     #     "llama-3":
     #       inferencePoolName: "pool-a"
+    #       provider: "whisper-file"          # optional: unique metadata.provider for an llm-d-async transform
     #       inferenceObjective: "batch-sheddable-a"  # optional: Router InferenceObjective CRD name
     #       requestQueueName: "llm-d-async:requests:pool-a"  # optional: explicit request queue
     #       resultQueueName: "llm-d-async:results:pool-a"    # optional: explicit result queue base

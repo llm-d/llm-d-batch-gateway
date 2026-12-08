@@ -17,6 +17,7 @@ limitations under the License.
 package worker
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,13 @@ type mediaRules struct {
 	tenantPrefix string
 }
 
+// gcsFileValidation carries GCS-specific input checks that must run after model lookup.
+// err is deferred so an unregistered model still gets model_not_found.
+type gcsFileValidation struct {
+	file string
+	err  error
+}
+
 // mediaRulesFor returns the media rules for a job owned by tenantID.
 func (p *Processor) mediaRulesFor(tenantID string) (mediaRules, error) {
 	files := p.cfg.FileClientCfg
@@ -71,38 +79,64 @@ func (p *Processor) mediaRulesFor(tenantID string) (mediaRules, error) {
 // It decodes the body the way dispatch does (types.Request: a "body" struct
 // field holding a case-sensitive map), so it checks the exact fields the
 // transform receives; a "File" key cannot stand in for the "file" sent on.
-func (m mediaRules) check(line []byte, endpoint string) error {
+//
+// For audio endpoints it also classifies the https:// URL in body.file for later signed-GCS validation.
+// It returns an empty gcsFileValidation for other file values and for other endpoints.
+func (m mediaRules) check(line []byte, endpoint string) (gcsFileValidation, error) {
 	if !openai.IsMultipartMediaEndpoint(openai.Endpoint(endpoint)) {
-		return nil
+		return gcsFileValidation{}, nil
 	}
 	var req struct {
 		Body map[string]json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
-		return err
+		return gcsFileValidation{}, err
 	}
 	// By suffix, like IsMultipartMediaEndpoint: a prefixed image edit path
 	// must get the image rules, not the audio ones.
 	if strings.HasSuffix(endpoint, string(openai.EndpointImagesEdits)) {
-		return m.checkImageEdit(req.Body)
+		return gcsFileValidation{}, m.checkImageEdit(req.Body)
 	}
 	return m.checkAudio(req.Body)
 }
 
-func (m mediaRules) checkAudio(body map[string]json.RawMessage) error {
+// checkAudio validates an audio request body. S3 references and data URLs stay in body.file for s3_multipart.
+// HTTPS body.file values are classified for signed-GCS validation after model lookup.
+func (m mediaRules) checkAudio(body map[string]json.RawMessage) (gcsFileValidation, error) {
+	if _, hasGCSURI := body["gcs_uri"]; hasGCSURI {
+		return gcsFileValidation{err: errors.New("body.gcs_uri is not accepted; use body.file for gcs multifile")}, nil
+	}
+	if raw := bytes.TrimSpace(body["file"]); jsonStringPrefix(raw, "https://") && len(raw) > maxSignedGCSURLTokenBytes {
+		return gcsFileValidation{err: fmt.Errorf("body.file URL is too long; limit is %d bytes", maxSignedGCSURLTokenBytes)}, nil
+	}
 	var ref string
 	if err := json.Unmarshal(body["file"], &ref); err != nil {
-		return errors.New("file must be an s3:// reference or a data: URL")
+		return gcsFileValidation{}, errors.New("file must be an s3:// reference or data: URL for S3, or a signed GCS URL for GCS")
+	}
+	if strings.HasPrefix(ref, "https://") {
+		if raw, ok := body["file_base64"]; ok {
+			isString, isEmpty := jsonStringState(raw)
+			if !isEmpty {
+				if isString {
+					return gcsFileValidation{err: errors.New("body.file_base64 is not supported with body.file set to https:// for GCS")}, nil
+				}
+				return gcsFileValidation{err: errors.New("file_base64 must be a string")}, nil
+			}
+		}
+		if err := checkResponseFormat(body["response_format"], "json", "verbose_json"); err != nil {
+			return gcsFileValidation{}, err
+		}
+		return gcsFileValidation{file: ref}, nil
 	}
 	err := m.checkRef(ref, "data:")
 	if err == nil && strings.HasPrefix(ref, "data:") {
 		err = checkDataURL(ref)
 	}
 	if err != nil {
-		return fmt.Errorf("file: %w", err)
+		return gcsFileValidation{}, fmt.Errorf("file: %w", err)
 	}
 	// text, srt and vtt come back as plain text, which batch output can't parse.
-	return checkResponseFormat(body["response_format"], "json", "verbose_json")
+	return gcsFileValidation{}, checkResponseFormat(body["response_format"], "json", "verbose_json")
 }
 
 func (m mediaRules) checkImageEdit(body map[string]json.RawMessage) error {

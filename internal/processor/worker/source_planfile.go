@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -117,6 +118,42 @@ func tenantMetadata(cfg *config.ProcessorConfig, tenantID string) map[string]str
 		return nil
 	}
 	return map[string]string{cfg.TenantMetadataKey: tenantID}
+}
+
+// requestMetadata returns the batch metadata, plus the provider key when
+// provider is set. Only requests rewritten to gcs_uri get a provider, so
+// llm-d-async never runs the GCS transform on a request the gateway did not
+// rewrite and validate.
+func (s *PlanFileSource) requestMetadata(provider string) map[string]string {
+	if provider == "" {
+		return s.metadata
+	}
+	metadata := maps.Clone(s.metadata)
+	if metadata == nil {
+		metadata = make(map[string]string, 1)
+	}
+	metadata[config.AsyncProviderMetadataKey] = provider
+	return metadata
+}
+
+// dispatchBody moves a signed GCS URL in body.file to body.gcs_uri for audio
+// requests of a model with a provider. It returns the provider when it
+// rewrote the body, and "" when it left the body unchanged.
+func (s *PlanFileSource) dispatchBody(modelID, endpoint string, body map[string]any) (map[string]any, string) {
+	provider := s.cfg.AsyncProviderFor(modelID)
+	if provider == "" {
+		return body, ""
+	}
+	if !isAudioEndpoint(endpoint) {
+		return body, ""
+	}
+	file, ok := body["file"].(string)
+	if !ok || !strings.HasPrefix(file, "https://") {
+		return body, ""
+	}
+	body["gcs_uri"] = file
+	delete(body, "file")
+	return body, provider
 }
 
 // PreStoreRecovering stores every recovering entry in the job's pending
@@ -304,20 +341,22 @@ func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.R
 	// When route_key_method is "tenant", scope the gateway lookup key by
 	// tenant so identically-named models of different tenants route to their
 	// own backends (model_gateways entries keyed "<tenantID>/<modelID>").
-	// The request body itself is forwarded verbatim to the inference backend.
+	// The body is forwarded verbatim except for signed GCS audio, which is
+	// rewritten to gcs_uri for llm-d-async.
 	lookupID := routeKey(s.cfg.RouteKeyMethod, s.tenantID, modelID)
 
 	headers := maps.Clone(s.passThroughHeaders)
 	headers = s.mergeHeaders(headers, lookupID)
+	body, provider := s.dispatchBody(modelID, req.URL, req.Body)
 
 	return &pipeline.RequestItem{
 		RequestID: requestID,
 		CustomID:  req.CustomID,
 		ModelID:   lookupID,
 		Endpoint:  req.URL,
-		Body:      req.Body,
+		Body:      body,
 		Headers:   headers,
-		Metadata:  s.metadata,
+		Metadata:  s.requestMetadata(provider),
 	}, nil
 }
 
@@ -326,14 +365,24 @@ func (s *PlanFileSource) mergeHeaders(headers map[string]string, modelID string)
 		headers = make(map[string]string)
 	}
 
+	// The router reads the current header names and falls back to the aliases
+	// only when the current name is absent, so both carry the same value:
+	// routers from v0.10.0 use the current names, older ones still see the
+	// deprecated ones.
 	if !s.sloDeadline.IsZero() {
 		ms := time.Until(s.sloDeadline).Milliseconds()
 		if ms >= 0 {
-			headers[sloTTFTMSHeader] = strconv.FormatInt(ms, 10)
+			value := strconv.FormatInt(ms, 10)
+			headers[sloTTFTMSCurrentHeader] = value
+			headers[sloTTFTMSHeader] = value
 		}
 	}
 
 	if obj := s.cfg.InferenceObjectiveFor(modelID); obj != "" {
+		// Both names are overwritten, including any caller-supplied alias, so
+		// a forwarded header cannot put the request in a different priority
+		// band than the one this source is configured with.
+		headers[inferenceObjectiveCurrentHeader] = obj
 		headers[inferenceObjectiveHeader] = obj
 	}
 
