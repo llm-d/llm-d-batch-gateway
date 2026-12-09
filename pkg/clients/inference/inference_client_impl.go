@@ -38,7 +38,11 @@ type InferenceHTTPClient struct {
 
 // NewInferenceClient creates a new HTTP-based inference client
 func NewInferenceClient(config *HTTPClientConfig, logger logr.Logger) (*InferenceHTTPClient, error) {
-	client, err := httpclient.NewHTTPClient(*config, logger)
+	clientConfig := *config
+	if clientConfig.TLSMinVersion == 0 {
+		clientConfig.TLSMinVersion = defaultClientTLSMinVersion
+	}
+	client, err := httpclient.NewHTTPClient(clientConfig, logger)
 	if err != nil {
 		return nil, err
 	}

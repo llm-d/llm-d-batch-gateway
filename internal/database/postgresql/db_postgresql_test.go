@@ -18,6 +18,7 @@ package postgresql
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"math"
 	"os"
@@ -100,6 +101,45 @@ func TestPoolConfigValidate(t *testing.T) {
 				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestPostgreSQLConfigValidateTLSMinVersion(t *testing.T) {
+	tests := []struct {
+		name       string
+		minVersion string
+		wantErr    bool
+	}{
+		{name: "empty defaults to TLS 1.3"},
+		{name: "TLS 1.2 override", minVersion: "VersionTLS12"},
+		{name: "invalid version", minVersion: "TLS1.3", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&PostgreSQLConfig{Url: "postgres://localhost/db", TLSMinVersion: tt.minVersion}).Validate()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSetTLSMinVersion(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://user:pass@localhost/db?sslmode=prefer")
+	if err != nil {
+		t.Fatalf("pgxpool.ParseConfig: %v", err)
+	}
+
+	setTLSMinVersion(cfg, tls.VersionTLS13)
+
+	if cfg.ConnConfig.TLSConfig == nil || cfg.ConnConfig.TLSConfig.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("unexpected primary TLS config: %+v", cfg.ConnConfig.TLSConfig)
+	}
+	for _, fallback := range cfg.ConnConfig.Fallbacks {
+		if fallback.TLSConfig != nil && fallback.TLSConfig.MinVersion != tls.VersionTLS13 {
+			t.Fatalf("fallback MinVersion = %v, want %v", fallback.TLSConfig.MinVersion, tls.VersionTLS13)
+		}
 	}
 }
 
