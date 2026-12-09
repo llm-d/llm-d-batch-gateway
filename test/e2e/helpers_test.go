@@ -1277,20 +1277,89 @@ func processorReplicaCount(t *testing.T, workload string) int {
 	return replicas
 }
 
-// scaleProcessorWorkload scales the Processor workload to the given replica
-// count and waits for the rollout to complete.
+// processorWorkloadOwner returns the kind of the controller that owns the
+// Processor workload, or "" when nothing owns it. On an operator-managed
+// deployment the owner reconciles spec.replicas back to its own value, so the
+// workload cannot be scaled directly.
+func processorWorkloadOwner(workload string) string {
+	out, err := exec.Command("kubectl", "get", workload,
+		"-n", testNamespace,
+		"-o", `jsonpath={.metadata.ownerReferences[?(@.controller==true)].kind}`).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// processorScaleTarget names the resource whose replica field controls the
+// Processor workload, as kind/name, when something other than the workload
+// itself owns that count. Empty (the default) scales the workload directly.
+// A deployment where an operator owns the workload sets it to the owning
+// resource, e.g. "llmbatchgateway/batch-gateway", so this test can raise the
+// replica count the way that deployment expects.
+var (
+	processorScaleTarget  = getEnvOrDefault("TEST_PROCESSOR_SCALE_TARGET", "")
+	processorReplicasPath = getEnvOrDefault("TEST_PROCESSOR_REPLICAS_PATH", "/spec/replicas")
+)
+
+// scaleProcessorWorkload sets the Processor replica count and waits until that
+// many replicas are ready.
+//
+// It waits on the observed replica count rather than `kubectl rollout status`:
+// a rollout is complete as soon as the current spec is satisfied, so a scale
+// that never took effect still reports success and leaves the caller believing
+// it has more replicas than exist.
 func scaleProcessorWorkload(workload string, replicas int) error {
-	out, err := exec.Command("kubectl", "scale", workload,
-		"-n", testNamespace, fmt.Sprintf("--replicas=%d", replicas)).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("scale Processor to %d replicas: %w\n%s", replicas, err, out)
+	var cmd *exec.Cmd
+	if processorScaleTarget != "" {
+		patch := fmt.Sprintf(`[{"op":"add","path":%q,"value":%d}]`, processorReplicasPath, replicas)
+		cmd = exec.Command("kubectl", "patch", processorScaleTarget,
+			"-n", testNamespace, "--type=json", "-p", patch)
+	} else {
+		cmd = exec.Command("kubectl", "scale", workload,
+			"-n", testNamespace, fmt.Sprintf("--replicas=%d", replicas))
 	}
-	out, err = exec.Command("kubectl", "rollout", "status", workload,
-		"-n", testNamespace, "--timeout=180s").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("wait for %d Processor replicas: %w\n%s", replicas, err, out)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		target := workload
+		if processorScaleTarget != "" {
+			target = processorScaleTarget + processorReplicasPath
+		}
+		return fmt.Errorf("set Processor replicas to %d via %s: %w\n%s", replicas, target, err, out)
 	}
-	return nil
+	return waitForProcessorReplicas(workload, replicas, 180*time.Second)
+}
+
+// waitForProcessorReplicas waits until the workload reports the requested
+// number of ready replicas.
+func waitForProcessorReplicas(workload string, replicas int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var ready int
+	for {
+		out, err := exec.Command("kubectl", "get", workload,
+			"-n", testNamespace, "-o", "jsonpath={.status.readyReplicas}").Output()
+		if err == nil {
+			// readyReplicas is omitted, not zero, while no replica is ready.
+			field := strings.TrimSpace(string(out))
+			if field == "" {
+				ready = 0
+			} else if ready, err = strconv.Atoi(field); err != nil {
+				return fmt.Errorf("parse ready replica count %q for %s: %w", field, workload, err)
+			}
+			if ready == replicas {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			detail := ""
+			if owner := processorWorkloadOwner(workload); owner != "" {
+				detail = fmt.Sprintf("; %s is owned by a %s, which may reconcile spec.replicas back to its own value",
+					workload, owner)
+			}
+			return fmt.Errorf("wait for %d ready Processor replicas on %s: still %d after %s%s",
+				replicas, workload, ready, timeout, detail)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // processorPodNames returns the names of the Processor pods.
