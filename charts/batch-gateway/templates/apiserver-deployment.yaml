@@ -1,12 +1,16 @@
 {{- if .Values.apiserver.enabled -}}
 {{- include "batch-gateway.validateTLS" (dict "tls" .Values.apiserver.tls "component" "apiserver") -}}
-{{- /* The API and observability servers shut down one after the other; the binary uses 60s for a timeout of 0 or less. */ -}}
+{{- /*
+The API and observability servers shut down one after the other; the binary
+uses 60s for a timeout of 0 or less. The process then waits up to 5s for its
+serve loop and up to 5s to flush traces.
+*/ -}}
 {{- $grace := int (.Values.apiserver.terminationGracePeriodSeconds | default 150) -}}
 {{- $apiShutdown := int (.Values.apiserver.config.apiShutdownTimeoutSeconds | default 0) -}}
 {{- $obsShutdown := int (.Values.apiserver.config.observabilityShutdownTimeoutSeconds | default 0) -}}
-{{- $shutdown := add (ternary 60 $apiShutdown (le $apiShutdown 0)) (ternary 60 $obsShutdown (le $obsShutdown 0)) -}}
+{{- $shutdown := add (ternary 60 $apiShutdown (le $apiShutdown 0)) (ternary 60 $obsShutdown (le $obsShutdown 0)) 10 -}}
 {{- if lt $grace (int $shutdown) -}}
-{{- fail (printf "apiserver.terminationGracePeriodSeconds (%d) must be at least apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds (%d)" $grace $shutdown) -}}
+{{- fail (printf "apiserver.terminationGracePeriodSeconds (%d) must be at least %d: apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds plus 10 for the two 5s waits that follow" $grace $shutdown) -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment

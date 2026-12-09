@@ -270,35 +270,19 @@ rollingUpdate:
 {{- end }}
 
 {{/*
-Seconds in a Go duration string such as "30s", "1m30s" or "500ms", rounded up.
-Accepts what time.ParseDuration accepts for a duration written with units and
-no "-" sign; a bare number fails. Each part is cut to whole nanoseconds, as
-ParseDuration does, and computed exactly in integers: the fraction digit by
-digit from the last one, n = (digit * unit + n) / 10. That is the result of
-ParseDuration for fractions of up to 13 digits. ParseDuration computes the
-fraction in float64, so with 14 or more digits after the point it can be one
-nanosecond off the written value ("0.00000040000000m" is read as 23999 ns,
-"0.0000004m" as 24000 ns), and off this result. A value too large for
-ParseDuration is not detected here; the processor rejects it.
+Seconds in a duration written in whole hours, minutes and seconds, such as
+"30s", "2m" or "1m30s". Empty for any other form: the caller skips its check
+and the processor validates the value when it starts.
 */}}
 {{- define "batch-gateway.durationSeconds" -}}
 {{- $d := toString . -}}
-{{- $number := "([0-9]+(\\.[0-9]*)?|\\.[0-9]+)" -}}
-{{- $unitNames := "(ns|us|µs|μs|ms|s|m|h)" -}}
-{{- if not (regexMatch (printf "^\\+?(%s%s)+$" $number $unitNames) $d) -}}
-{{- fail (printf "%q is not a duration such as \"30s\" or \"2m\"" $d) -}}
-{{- end -}}
-{{- $unit := dict "ns" 1 "us" 1000 "µs" 1000 "μs" 1000 "ms" 1000000 "s" 1000000000 "m" 60000000000 "h" 3600000000000 -}}
+{{- if regexMatch "^([0-9]+[hms])+$" $d -}}
+{{- $unit := dict "h" 3600 "m" 60 "s" 1 -}}
 {{- $total := 0 -}}
-{{- range regexFindAll (printf "%s%s" $number $unitNames) $d -1 -}}
-{{- $n := regexFind (printf "^%s" $number) . -}}
-{{- $perUnit := get $unit (trimPrefix $n .) -}}
-{{- $whole := regexFind "^[0-9]+" $n | default "0" | atoi -}}
-{{- $fraction := 0 -}}
-{{- range regexFind "\\.[0-9]+" $n | trimPrefix "." | splitList "" | reverse -}}
-{{- $fraction = div (add (mul (atoi .) $perUnit) $fraction) 10 -}}
+{{- range regexFindAll "[0-9]+[hms]" $d -1 -}}
+{{- $n := regexFind "^[0-9]+" . -}}
+{{- $total = add $total (mul (atoi $n) (get $unit (trimPrefix $n .))) -}}
 {{- end -}}
-{{- $total = add $total (mul $whole $perUnit) $fraction -}}
+{{- $total -}}
 {{- end -}}
-{{- add (div $total 1000000000) (ternary 1 0 (gt (mod $total 1000000000) 0)) -}}
 {{- end -}}

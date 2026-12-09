@@ -143,9 +143,9 @@ apiserver:
   replicaCount: 1
   # Must be at least config.apiShutdownTimeoutSeconds plus
   # config.observabilityShutdownTimeoutSeconds (a value of 0 or less counts as
-  # 60); the chart fails to render otherwise. The two servers shut down one
-  # after the other, and the process then waits up to 5 s for its serve loop
-  # and up to 5 s to flush traces, so leave room above the sum.
+  # 60) plus 10; the chart fails to render otherwise. The two servers shut down
+  # one after the other, and the process then waits up to 5 s for its serve
+  # loop and up to 5 s to flush traces.
   terminationGracePeriodSeconds: 150
 
   # Deployment update strategy. With maxUnavailable 0, a new pod is Ready
@@ -330,7 +330,8 @@ processor:
   enabled: true
   replicaCount: 1
   # Must be at least config.shutdownTimeout (30s when unset); the chart fails
-  # to render otherwise.
+  # to render otherwise. The check reads whole hours, minutes and seconds
+  # ("30s", "1m30s"); other forms are not checked.
   terminationGracePeriodSeconds: 60
 
   # StatefulSet update strategy. RollingUpdate replaces one pod at a time.

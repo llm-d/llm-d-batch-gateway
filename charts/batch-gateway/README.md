@@ -95,12 +95,16 @@ shutdown:
 
 - `apiserver.terminationGracePeriodSeconds` must be at least
   `apiserver.config.apiShutdownTimeoutSeconds` plus
-  `apiserver.config.observabilityShutdownTimeoutSeconds`; a timeout of 0 or
-  less counts as 60. This is a lower bound: after the two servers stop, the
-  process waits up to 5 s for its serve loop and up to 5 s to flush traces. The
-  default of 150 leaves room for that above the default timeouts of 60 s each.
+  `apiserver.config.observabilityShutdownTimeoutSeconds` plus 10; a timeout of
+  0 or less counts as 60. The 10 s are for what follows the two servers'
+  shutdown: the process waits up to 5 s for its serve loop and up to 5 s to
+  flush traces. With the default timeouts of 60 s each the minimum is 130; the
+  default is 150. An upgrade with `--reuse-values` from a release that used the
+  earlier default of 120 has to set it to 130 or more.
 - `processor.terminationGracePeriodSeconds` must be at least
-  `processor.config.shutdownTimeout`.
+  `processor.config.shutdownTimeout`. The check reads a timeout written in
+  whole hours, minutes and seconds (`30s`, `1m30s`); other forms are not
+  checked.
 
 With more than one replica, the API server and the processor each get a
 PodDisruptionBudget (`podDisruptionBudget.maxUnavailable`, default `1`). It

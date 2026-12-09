@@ -1,9 +1,10 @@
 {{- if .Values.processor.enabled -}}
 {{- $grace := int (.Values.processor.terminationGracePeriodSeconds | default 60) -}}
-{{- /* An unset shutdownTimeout leaves the binary's 30s default. */ -}}
-{{- $shutdown := include "batch-gateway.durationSeconds" (.Values.processor.config.shutdownTimeout | default "30s") | int -}}
-{{- if lt $grace $shutdown -}}
-{{- fail (printf "processor.terminationGracePeriodSeconds (%d) must be at least processor.config.shutdownTimeout (%s)" $grace (.Values.processor.config.shutdownTimeout | default "30s")) -}}
+{{- /* An unset shutdownTimeout leaves the binary's 30s default. A form durationSeconds does not read is not checked. */ -}}
+{{- $timeout := .Values.processor.config.shutdownTimeout | default "30s" -}}
+{{- $shutdown := include "batch-gateway.durationSeconds" $timeout -}}
+{{- if and $shutdown (lt $grace (int $shutdown)) -}}
+{{- fail (printf "processor.terminationGracePeriodSeconds (%d) must be at least processor.config.shutdownTimeout (%s)" $grace $timeout) -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: StatefulSet

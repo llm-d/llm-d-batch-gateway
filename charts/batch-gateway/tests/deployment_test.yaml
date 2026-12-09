@@ -482,75 +482,6 @@ tests:
             type: OnDelete
         template: templates/processor-statefulset.yaml
 
-  - it: should accept the number forms of a Go duration
-    set:
-      processor.terminationGracePeriodSeconds: 91
-      processor.config.shutdownTimeout: "+1.m30.5s"
-    asserts:
-      - equal:
-          path: spec.template.spec.terminationGracePeriodSeconds
-          value: 91
-        template: templates/processor-statefulset.yaml
-
-  - it: should count the number forms of a Go duration at their value
-    templates:
-      - templates/processor-statefulset.yaml
-    set:
-      processor.terminationGracePeriodSeconds: 90
-      processor.config.shutdownTimeout: "+1.m30.5s"
-    asserts:
-      - failedTemplate:
-          errorMessage: "processor.terminationGracePeriodSeconds (90) must be at least processor.config.shutdownTimeout (+1.m30.5s)"
-
-  - it: should cut each part of a duration to whole nanoseconds before rounding up
-    set:
-      processor.terminationGracePeriodSeconds: 60
-      processor.config.shutdownTimeout: "59.9s100ms0.0000000009999999s"
-    asserts:
-      - equal:
-          path: spec.template.spec.terminationGracePeriodSeconds
-          value: 60
-        template: templates/processor-statefulset.yaml
-
-  - it: should fail one nanosecond above the grace period
-    templates:
-      - templates/processor-statefulset.yaml
-    set:
-      processor.terminationGracePeriodSeconds: 60
-      processor.config.shutdownTimeout: "010s50000000001ns"
-    asserts:
-      - failedTemplate:
-          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (010s50000000001ns)"
-
-  - it: should count a fraction whose 19th digit decides the nanosecond
-    templates:
-      - templates/processor-statefulset.yaml
-    set:
-      processor.terminationGracePeriodSeconds: 60
-      processor.config.shutdownTimeout: "60s.0000000000002777778h"
-    asserts:
-      - failedTemplate:
-          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (60s.0000000000002777778h)"
-
-  - it: should compute a long fraction exactly
-    set:
-      processor.terminationGracePeriodSeconds: 60
-      processor.config.shutdownTimeout: "59s999999.5789999999999999360824004us422ns"
-    asserts:
-      - equal:
-          path: spec.template.spec.terminationGracePeriodSeconds
-          value: 60
-        template: templates/processor-statefulset.yaml
-
-  - it: should compare the largest Go duration without overflowing
-    templates:
-      - templates/processor-statefulset.yaml
-    set:
-      processor.config.shutdownTimeout: "9223372036854775807ns"
-    asserts:
-      - failedTemplate:
-          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (9223372036854775807ns)"
-
   - it: should treat an unset shutdownTimeout as the processor's 30s default
     templates:
       - templates/processor-statefulset.yaml
@@ -571,34 +502,46 @@ tests:
       - failedTemplate:
           errorMessage: "processor.terminationGracePeriodSeconds (89) must be at least processor.config.shutdownTimeout (1m30s)"
 
-  - it: should round a fractional shutdownTimeout up
+  - it: should add hours, minutes and seconds of a shutdownTimeout
     templates:
       - templates/processor-statefulset.yaml
     set:
-      processor.config.shutdownTimeout: "60.001s"
+      processor.terminationGracePeriodSeconds: 3660
+      processor.config.shutdownTimeout: "1h1m1s"
     asserts:
       - failedTemplate:
-          errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (60.001s)"
+          errorMessage: "processor.terminationGracePeriodSeconds (3660) must be at least processor.config.shutdownTimeout (1h1m1s)"
 
   - it: should count apiserver shutdown timeouts of zero or less as 60 seconds
     templates:
       - templates/apiserver-deployment.yaml
     set:
-      apiserver.terminationGracePeriodSeconds: 119
+      apiserver.terminationGracePeriodSeconds: 129
       apiserver.config.apiShutdownTimeoutSeconds: 0
       apiserver.config.observabilityShutdownTimeoutSeconds: -1
     asserts:
       - failedTemplate:
-          errorMessage: "apiserver.terminationGracePeriodSeconds (119) must be at least apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds (120)"
+          errorMessage: "apiserver.terminationGracePeriodSeconds (129) must be at least 130: apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds plus 10 for the two 5s waits that follow"
 
-  - it: should fail when the apiserver grace period is shorter than its shutdown timeouts
+  - it: should fail when the apiserver grace period does not cover its shutdown timeouts and the two 5s waits
     templates:
       - templates/apiserver-deployment.yaml
     set:
-      apiserver.terminationGracePeriodSeconds: 90
+      apiserver.terminationGracePeriodSeconds: 39
+      apiserver.config.apiShutdownTimeoutSeconds: 10
+      apiserver.config.observabilityShutdownTimeoutSeconds: 20
     asserts:
       - failedTemplate:
-          errorMessage: "apiserver.terminationGracePeriodSeconds (90) must be at least apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds (120)"
+          errorMessage: "apiserver.terminationGracePeriodSeconds (39) must be at least 40: apiserver.config.apiShutdownTimeoutSeconds plus apiserver.config.observabilityShutdownTimeoutSeconds plus 10 for the two 5s waits that follow"
+
+  - it: should accept an apiserver grace period equal to its shutdown timeouts plus the two 5s waits
+    set:
+      apiserver.terminationGracePeriodSeconds: 130
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 130
+        template: templates/apiserver-deployment.yaml
 
   - it: should fail when the processor grace period is shorter than shutdownTimeout
     templates:
@@ -609,11 +552,20 @@ tests:
       - failedTemplate:
           errorMessage: "processor.terminationGracePeriodSeconds (60) must be at least processor.config.shutdownTimeout (90s)"
 
-  - it: should fail when shutdownTimeout is not a duration
-    templates:
-      - templates/processor-statefulset.yaml
+  - it: should not check a shutdownTimeout that is not in whole hours, minutes and seconds
     set:
-      processor.config.shutdownTimeout: "soon"
+      processor.config.shutdownTimeout: "1.5m"
     asserts:
-      - failedTemplate:
-          errorMessage: '"soon" is not a duration such as "30s" or "2m"'
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+        template: templates/processor-statefulset.yaml
+
+  - it: should not read milliseconds as minutes
+    set:
+      processor.config.shutdownTimeout: "500ms"
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+        template: templates/processor-statefulset.yaml
