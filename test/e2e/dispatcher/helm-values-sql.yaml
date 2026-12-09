@@ -1,0 +1,27 @@
+# The dispatcher-sql release: llm-d-async on the SQL transport, sharing the
+# gateway's PostgreSQL. ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql
+# make dev-deploy installs it and moves the processor to the SQL transport.
+ap:
+  imagePullPolicy: Never
+  transport: "sql"
+  # TestDispatcherSQL needs both of its requests in flight on one pod.
+  concurrency: 4
+  transportConfig:
+    urlSecret:
+      # dev-deploy.sh sets name to the gateway's app secret.
+      key: postgresql-url
+    poll_interval_ms: 500
+    # A force-deleted pod's partitions lapse after this TTL.
+    lease_ttl_seconds: 3
+    queues:
+      - queue_name: "llm-d-async:requests:sim-pool"
+        request_path_url: "/v1/completions"
+        igw_base_url: "http://vllm-sim.default.svc.cluster.local:8000"
+      - queue_name: "llm-d-async:requests:sim-pool-b"
+        request_path_url: "/v1/completions"
+        igw_base_url: "http://vllm-sim-b.default.svc.cluster.local:8000"
+      - queue_name: "llm-d-async:requests:sim-pool-gate"
+        request_path_url: "/v1/completions"
+        igw_base_url: "http://vllm-sim.default.svc.cluster.local:8000"
+  modelServerMonitor:
+    enabled: false

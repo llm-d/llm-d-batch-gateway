@@ -73,6 +73,10 @@ ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
 # multipart media fixtures: the media-echo test backend and the dispatcher-media release.
 # Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548.
 ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
+# Set DISPATCHER_TRANSPORT=sql (with ENABLE_DISPATCHER=true) to move the processor to
+# llm-d-async's SQL transport on the gateway's PostgreSQL and add the dispatcher-sql
+# release that consumes it (test/e2e/dispatcher/helm-values-sql.yaml).
+DISPATCHER_TRANSPORT="${DISPATCHER_TRANSPORT:-redis-sortedset}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:main}"
 
 # ── Cross-version upgrade e2e ───────────────────────────────────────────────
@@ -163,6 +167,18 @@ check_prerequisites() {
             fi
         done
     fi
+    case "${DISPATCHER_TRANSPORT}" in
+        redis-sortedset) ;;
+        sql)
+            if [ "${ENABLE_DISPATCHER}" != "true" ] || [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
+                die "DISPATCHER_TRANSPORT=sql requires ENABLE_DISPATCHER=true and ENABLE_DISPATCHER_MEDIA=false."
+            fi
+            if [ "${DB_CLIENT_TYPE}" != "postgresql" ]; then
+                die "DISPATCHER_TRANSPORT=sql requires DB_CLIENT_TYPE=postgresql: the SQL transport shares the gateway database."
+            fi
+            ;;
+        *) die "DISPATCHER_TRANSPORT must be redis-sortedset or sql." ;;
+    esac
     local missing=()
     local required=(kubectl helm kind make)
     if [ "${ENABLE_DISPATCHER}" = "true" ]; then
@@ -1206,6 +1222,26 @@ EOF
     log "InferenceObjectives created per model (interactive-default: priority 100, ${GIE_OBJECTIVE_PREFIX}: priority -1)."
 }
 
+# Uses the chart and image dev-deploy-dispatcher.sh resolved. Runs before
+# install_batch_gateway: the dispatcher migrates the queue schema, and the
+# processor only checks it.
+install_sql_dispatcher() {
+    local release="dispatcher-sql"
+    step "Deploying async-processor on the SQL transport (release: ${release})..."
+    helm upgrade --install "${release}" "${DISPATCHER_CHART}" \
+        "${HELM_VERSION_FLAG[@]}" \
+        --namespace "${NAMESPACE}" \
+        --values "${REPO_ROOT}/test/e2e/dispatcher/helm-values-sql.yaml" \
+        --set-string "ap.transportConfig.urlSecret.name=${APP_SECRET_NAME}" \
+        --set-string "ap.image.repository=${DISPATCHER_IMAGE_REPO}" \
+        --set-string "ap.image.tag=${DISPATCHER_IMAGE_TAG}" \
+        --set-string "ap.imagePullPolicy=${DISPATCHER_IMAGE_PULL_POLICY}" \
+        --timeout=120s
+    kubectl wait --for=condition=available deployment/"${release}-llm-d-async" \
+        --namespace "${NAMESPACE}" --timeout=60s
+    verify_dispatcher_runtime_image "${release}"
+}
+
 # ── Batch Gateway ─────────────────────────────────────────────────────────────
 
 install_batch_gateway() {
@@ -1264,6 +1300,9 @@ install_batch_gateway() {
 
     if [ "${ENABLE_DISPATCHER}" = "true" ]; then
         helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-async-values.yaml")
+        if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
+            helm_args+=(--set-string processor.config.asyncDispatch.transport=sql)
+        fi
         if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
             helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-media-values.yaml")
         fi
@@ -1665,6 +1704,9 @@ main() {
     fi
     if [ "${ENABLE_DISPATCHER}" = "true" ]; then
         source "${SCRIPT_DIR}/dev-deploy-dispatcher.sh"
+        if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
+            install_sql_dispatcher
+        fi
     fi
     install_batch_gateway
     verify_deployment

@@ -36,6 +36,7 @@ cleanup_kubernetes_resources() {
     helm uninstall "${DISPATCHER_SCRAPE_RELEASE:-dispatcher-scrape}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall dispatcher-scrape (may not exist)"
     helm uninstall "${DISPATCHER_PROM_RELEASE:-dispatcher-prom}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall dispatcher-prom (may not exist)"
     helm uninstall "${DISPATCHER_MEDIA_RELEASE:-dispatcher-media}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall dispatcher-media (may not exist)"
+    helm uninstall dispatcher-sql -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall dispatcher-sql (may not exist)"
     helm uninstall "${HELM_RELEASE}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall ${HELM_RELEASE} (may not exist)"
     helm uninstall "${REDIS_RELEASE}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall ${REDIS_RELEASE} (may not exist)"
     helm uninstall "${POSTGRESQL_RELEASE}" -n "${NAMESPACE}" 2>/dev/null || warn "Failed to uninstall ${POSTGRESQL_RELEASE} (may not exist)"
