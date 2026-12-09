@@ -18,6 +18,10 @@ variable "VERSION" {
   default = "dev"
 }
 
+variable "EXPORT_CACHE" {
+  default = "true"
+}
+
 # Docker metadata for labels
 variable "SOURCE_REPO" {
   default = "https://github.com/llm-d/llm-d-batch-gateway"
@@ -56,9 +60,9 @@ target "apiserver" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-apiserver:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-apiserver:buildcache,mode=max"
-  ]
+  ] : []
 }
 
 # Batch Processor target
@@ -89,9 +93,9 @@ target "processor" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-processor:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-processor:buildcache,mode=max"
-  ]
+  ] : []
 }
 
 # Garbage Collector target
@@ -122,7 +126,7 @@ target "gc" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-gc:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-gc:buildcache,mode=max"
-  ]
+  ] : []
 }

@@ -1,4 +1,5 @@
-# Release workflow: triggered by a v*.*.* tag created via scripts/generate-release.sh.
+# Release workflow: publishes from a v*.*.* tag created via scripts/generate-release.sh,
+# or rehearses an immutable release plan through the manual dry-run entry point.
 # Builds multi-arch binaries (.tar.gz), builds and pushes Docker images, packages and
 # publishes the Helm chart to GHCR, then creates the GitHub Release with generated notes.
 # Docker images are built before the Helm chart so image references are always resolvable.
@@ -9,14 +10,62 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to rehearse (for example, v1.2.0-rc.1)'
+        required: true
+        type: string
+      source_sha:
+        description: 'Exact 40-character Batch Gateway source SHA from the release plan'
+        required: true
+        type: string
+      plan_sha256:
+        description: 'SHA-256 identity of the immutable llm-d release plan'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and verify without pushing or publishing'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: batch-gateway-release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  dry-run:
+    name: Rehearse planned release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-release-dry-run.yml
+    with:
+      repository: ${{ github.repository }}
+      version: ${{ inputs.version }}
+      source_sha: ${{ inputs.source_sha }}
+      plan_sha256: ${{ inputs.plan_sha256 }}
+
+  reject-manual-publish:
+    name: Reject manual publishing
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce tag-only publishing
+        run: |
+          echo '::error::Manual publishing is disabled. Push an approved release tag.'
+          exit 1
+
   verify-tag-on-allowed-branch:
     name: Verify tag is on main or a release-vX.Y.Z branch
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -62,6 +111,7 @@ jobs:
 
   build-binaries:
     name: Build binaries
+    if: ${{ github.event_name == 'push' }}
     needs: verify-tag-on-allowed-branch
     runs-on: ubuntu-latest
     steps:
@@ -86,6 +136,7 @@ jobs:
 
   build-images:
     name: Build and push Docker images
+    if: ${{ github.event_name == 'push' }}
     needs: verify-tag-on-allowed-branch
     runs-on: ubuntu-latest
     steps:
@@ -109,7 +160,7 @@ jobs:
         id: meta
         run: |
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          echo "build_date=${BUILD_DATE}" >> $GITHUB_OUTPUT
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker images
         uses: docker/bake-action@v7
@@ -132,6 +183,7 @@ jobs:
 
   release:
     name: Create release
+    if: ${{ github.event_name == 'push' }}
     needs: [build-binaries, build-images]
     runs-on: ubuntu-latest
     steps:

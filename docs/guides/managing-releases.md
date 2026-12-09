@@ -11,6 +11,7 @@ This guide describes how to create a new release of Batch Gateway and manage rel
   4. **Create GitHub Release**: generated release notes, all `.tar.gz` and `.tgz` assets, `SHA256SUMS`.
   Docker images are guaranteed to exist before the Helm chart is published.
   Tags with a `-` (e.g. `v0.3.0-RC1`) are marked **Pre-release**; tags without one (e.g. `v0.3.0`) are full releases marked **Latest**.
+- **Release rehearsal** (the manual path in the same workflow): Accepts the version, exact source SHA, and immutable llm-d release-plan SHA-256. It runs the binary, image, and chart build graph with read-only repository permission, uploads the complete bundle and machine-readable evidence, and does not create a tag, log in to GHCR, push artifacts, or create a GitHub Release. Manual publishing is rejected.
 - **CI Build workflow** (`.github/workflows/ci-build.yaml`): Builds and pushes container images on every merge to `main`. Images are tagged `latest` and with the commit SHA. Does **not** run on version tags — those are handled entirely by `create-release.yml`.
 - **Release notes config** (`.github/release.yml`): Defines how PRs are grouped in auto-generated release notes (e.g. Features, Bug fixes, Documentation).
 - **Release template** (`.github/RELEASE_TEMPLATE.md`): **Not used by any workflow.** Manual reference only — paste it into the release description on GitHub if you want the boilerplate (Docker image names, Helm install command, binary instructions) to appear above the auto-generated changelog.
@@ -75,20 +76,24 @@ tar xzf batch-gateway-apiserver-linux-amd64.tar.gz
 
 ## Testing the release workflow
 
-To verify the release workflow without affecting a real version, use a test tag (e.g. `v0.0.0-test`):
+Use the manual dry-run path to verify the release graph without creating cleanup work:
 
-1. **Create a test tag** from any commit on `main` or a `release-vX.Y.Z` branch:
-   ```bash
-   ./scripts/generate-release.sh $(git rev-parse HEAD) v0.0.0-test
-   # or via Make:
-   make generate-release REL_SHA=$(git rev-parse HEAD) REL_VERSION=v0.0.0-test
-   ```
+1. Generate and approve an immutable llm-d release plan. Copy these three values from it:
+   - `version`, which must be `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rc.N`;
+   - the full 40-character source SHA for `llm-d/llm-d-batch-gateway`;
+   - the 64-character SHA-256 identity of the plan.
+2. Open **Actions** → **Release** → **Run workflow**.
+3. Enter the three planned values, leave **dry_run** enabled, and start the run.
+4. Download `release-rehearsal-<version>` from the completed run. It contains:
+   - six Linux binary archives (three components for amd64 and arm64);
+   - the packaged Helm chart;
+   - `SHA256SUMS`;
+   - the exact Go module graph;
+   - `release-evidence.json`, tying artifact and image digests to the source SHA, plan SHA-256, and workflow run.
 
-2. **Check that the workflow runs** in the **Actions** tab. When it finishes, a new release and new image tags will exist.
+The dry run builds all three multi-platform images as local OCI archives on the runner, but does not upload those archives or publish them. The evidence record captures their BuildKit digests. If BuildKit does not return all three digests, `evidence_status` is `partial`, making that gap visible rather than claiming complete evidence.
 
-3. **Important:** Running a failed workflow again uses the workflow file from the original trigger commit. To run with updated workflow code, push the fix and then re-create the tag from the new commit so a fresh run is triggered.
-
-4. **Clean up when done** — see [Manually deleting a release](#manually-deleting-a-release).
+Setting **dry_run** to false on a manual run deliberately fails. Real publishing remains tag-only and follows [Creating a release](#creating-a-release).
 
 ## Manually deleting a release
 

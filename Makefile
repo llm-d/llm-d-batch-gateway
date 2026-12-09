@@ -98,12 +98,13 @@ package-release:
 	  cat SHA256SUMS && \
 	  ls -la
 
-## publish-helm-chart: Patch chart for VERSION, package, append chart to SHA256SUMS, push to oci://ghcr.io/llm-d/charts (requires VERSION, yq, helm; GITHUB_TOKEN, GITHUB_ACTOR for push).
+## publish-helm-chart: Patch chart for VERSION, package, append chart to SHA256SUMS, and publish unless DRY_RUN=true (requires VERSION, yq, helm; GITHUB_TOKEN, GITHUB_ACTOR for push).
 publish-helm-chart:
 	@if [ -z "$(VERSION)" ]; then \
 	  echo "VERSION is required (e.g. VERSION=v1.0.0 make publish-helm-chart)"; exit 1; \
 	fi
 	@export VERSION="$(VERSION)"; \
+	export DRY_RUN="$(DRY_RUN)"; \
 	export GITHUB_TOKEN="$(GITHUB_TOKEN)"; \
 	export GITHUB_ACTOR="$(GITHUB_ACTOR)"; \
 	./scripts/publish-helm-chart.sh
@@ -173,6 +174,8 @@ test:
 test-scripts:
 	@echo "Running shell script tests..."
 	@bash scripts/generate-release_test.sh
+	@bash scripts/publish-helm-chart_test.sh
+	@python3 -m unittest scripts/test_generate_release_evidence.py
 	@bash scripts/dev-deploy_test.sh
 	@bash benchmarks/setup_test.sh
 
