@@ -23,12 +23,16 @@ permissions:
 
 jobs:
   integration-tests:
-    name: Integration Tests (${{ matrix.file_client_type }}, ${{ matrix.db_client_type }}, ${{ matrix.exchange_client_type }}${{ matrix.enable_gie == 'true' && ', epp' || '' }}${{ matrix.enable_dispatcher == 'true' && ', dispatcher' || '' }}${{ matrix.upgrade_from && format(', upgrade from {0}', matrix.upgrade_from) || '' }})
+    name: Integration Tests (${{ matrix.file_client_type }}, ${{ matrix.db_client_type }}, ${{ matrix.exchange_client_type }}${{ matrix.enable_gie == 'true' && ', epp' || '' }}${{ matrix.enable_dispatcher == 'true' && ', dispatcher' || '' }}${{ matrix.upgrade == 'true' && ', upgrade from previous release' || '' }})
     runs-on: ubuntu-latest
     # The e2e suite is bounded by the Makefile's 60m `go test -timeout`; the
     # resumable scenarios (pod loss, multi-replica takeover) alone add ~15m,
     # which pushed the dispatcher and epp legs past the previous 30m cap.
     timeout-minutes: 60
+    env:
+      # The release the upgrade leg installs before it upgrades to this
+      # checkout. Set it to the new version after each release.
+      PREVIOUS_RELEASE: "1.1.0"
     strategy:
       fail-fast: false
       matrix:
@@ -51,12 +55,12 @@ jobs:
             exchange_client_type: redis
             enable_dispatcher: "true"
             enable_dispatcher_media: "true"
-          # Installs the previous release, then runs only TestUpgrade, which
-          # upgrades it to this checkout and rolls it back. Bump on each release.
+          # Installs PREVIOUS_RELEASE, then runs only TestUpgrade, which
+          # upgrades it to this checkout and rolls it back.
           - file_client_type: s3
             db_client_type: postgresql
             exchange_client_type: redis
-            upgrade_from: "1.1.0"
+            upgrade: "true"
     steps:
       - uses: actions/checkout@v7
 
@@ -79,12 +83,12 @@ jobs:
           ENABLE_GIE: ${{ matrix.enable_gie || 'false' }}
           ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
           ENABLE_DISPATCHER_MEDIA: ${{ matrix.enable_dispatcher_media || 'false' }}
-          UPGRADE_FROM_VERSION: ${{ matrix.upgrade_from || '' }}
+          UPGRADE_FROM_VERSION: ${{ matrix.upgrade == 'true' && env.PREVIOUS_RELEASE || '' }}
 
       - name: Run integration tests
-        run: make test-e2e ${{ matrix.upgrade_from && 'TEST_RUN=TestUpgrade' || '' }}
+        run: make test-e2e ${{ matrix.upgrade == 'true' && 'TEST_RUN=TestUpgrade' || '' }}
         env:
-          TEST_UPGRADE_FROM_VERSION: ${{ matrix.upgrade_from || '' }}
+          TEST_UPGRADE_FROM_VERSION: ${{ matrix.upgrade == 'true' && env.PREVIOUS_RELEASE || '' }}
 
       - name: Open issue on failure
         if: failure() && github.event_name != 'pull_request'
