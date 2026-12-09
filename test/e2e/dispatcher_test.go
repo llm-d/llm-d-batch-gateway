@@ -163,6 +163,25 @@ func processorDispatchMode(data []byte) (string, error) {
 	return cfg.DispatchMode, nil
 }
 
+// deployedAsyncTransport returns the deployed processor's async transport.
+// Call it after detectDispatcherDeployed has found async dispatch.
+func deployedAsyncTransport(t *testing.T) string {
+	t.Helper()
+	out, ok := processorConfigYAML(t)
+	if !ok {
+		t.Fatal("read processor config")
+	}
+	var cfg struct {
+		AsyncDispatch struct {
+			Transport string `yaml:"transport"`
+		} `yaml:"async_dispatch"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("parse processor config: %v", err)
+	}
+	return cfg.AsyncDispatch.Transport
+}
+
 func TestProcessorDispatchMode(t *testing.T) {
 	tests := []struct {
 		name string
@@ -189,6 +208,10 @@ func TestProcessorDispatchMode(t *testing.T) {
 func TestDispatcher(t *testing.T) {
 	if !detectDispatcherDeployed(t) {
 		t.Skip("skipping: dispatcher not deployed")
+	}
+	// These subtests drive Redis keys; TestDispatcherSQL covers the SQL transport.
+	if transport := deployedAsyncTransport(t); transport != "redis-sortedset" {
+		t.Skipf("skipping: processor async transport is %q, not redis-sortedset", transport)
 	}
 	rdb := newDispatcherRedisClient(t)
 	defer rdb.Close()
