@@ -134,10 +134,167 @@ func createTestFile(t *testing.T, handler *FileAPIHandler, ctx context.Context, 
 
 func doTestCreateFile(t *testing.T) {
 	t.Run("Success", doTestCreateFileSuccess)
+	t.Run("LargeUploadDoesNotUseSystemTempDir", doTestCreateFileLargeUploadDoesNotUseSystemTempDir)
+	t.Run("InvalidMultipart", doTestCreateFileInvalidMultipart)
+	t.Run("InvalidRequestDoesNotStoreFinalFile", doTestCreateFileInvalidRequestDoesNotStoreFinalFile)
 	t.Run("MissingFile", doTestCreateFileMissingFile)
 	t.Run("PurposeValidation", doTestCreateFilePurposeValidation)
 	t.Run("ExpiresAfterValidation", doTestCreateFileExpiresAfter)
-	t.Run("StoreValidationErrors", doTestCreateFileStoreValidationErrors)
+	t.Run("UploadValidationErrors", doTestCreateFileUploadValidationErrors)
+}
+
+func doTestCreateFileInvalidMultipart(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		contentType string
+	}{
+		{name: "missing content type"},
+		{name: "missing boundary", contentType: "multipart/form-data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/files", strings.NewReader("invalid"))
+			req.Header.Set("Content-Type", tc.contentType)
+			response := httptest.NewRecorder()
+			setupTestHandler(t).CreateFile(response, req)
+
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", response.Code, response.Body)
+			}
+			var errorResponse openai.ErrorResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &errorResponse); err != nil {
+				t.Fatal(err)
+			}
+			if errorResponse.Error.Message != "Invalid multipart/form-data request" {
+				t.Errorf("message = %q, want %q", errorResponse.Error.Message, "Invalid multipart/form-data request")
+			}
+		})
+	}
+}
+
+func doTestCreateFileLargeUploadDoesNotUseSystemTempDir(t *testing.T) {
+	const fileSize = 32<<20 + 1
+
+	handler := setupTestHandler(t)
+	handler.config.FileAPI.MaxSizeBytes = fileSize
+	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "audio.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte("x"), 32*1024)
+	for remaining := fileSize; remaining > 0; {
+		n := min(remaining, len(chunk))
+		if _, err := part.Write(chunk[:n]); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= n
+	}
+	if err := writer.WriteField("purpose", "user_data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/files", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	handler.CreateFile(response, req)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body)
+	}
+	var file openai.FileObject
+	if err := json.Unmarshal(response.Body.Bytes(), &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Bytes != fileSize {
+		t.Errorf("file bytes = %d, want %d", file.Bytes, fileSize)
+	}
+}
+
+type recordingStoreFileClient struct {
+	storeCalled bool
+	openErr     error
+}
+
+func (c *recordingStoreFileClient) Store(_ context.Context, _, _ string, _, _ int64, _ io.Reader) (*fsapi.BatchFileMetadata, error) {
+	c.storeCalled = true
+	return &fsapi.BatchFileMetadata{Size: 0}, nil
+}
+
+func (c *recordingStoreFileClient) Retrieve(_ context.Context, _, _ string) (io.ReadCloser, *fsapi.BatchFileMetadata, error) {
+	return nil, nil, errors.New("not implemented")
+}
+
+func (c *recordingStoreFileClient) Delete(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func (c *recordingStoreFileClient) DeletePrefix(_ context.Context, _, _ string) (int, error) {
+	return 0, nil
+}
+
+func (c *recordingStoreFileClient) OpenStream(_ context.Context, _, _ string) (fsapi.StreamWriter, error) {
+	if c.openErr != nil {
+		return nil, c.openErr
+	}
+	return recordingStreamWriter{}, nil
+}
+
+func (c *recordingStoreFileClient) Close() error {
+	return nil
+}
+
+type recordingStreamWriter struct{}
+
+func (recordingStreamWriter) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+
+func (recordingStreamWriter) Commit(_ context.Context) (*fsapi.BatchFileMetadata, error) {
+	return &fsapi.BatchFileMetadata{}, nil
+}
+
+func (recordingStreamWriter) Abort(_ context.Context) error {
+	return nil
+}
+
+func doTestCreateFileInvalidRequestDoesNotStoreFinalFile(t *testing.T) {
+	handler := setupTestHandler(t)
+	filesClient := &recordingStoreFileClient{}
+	handler.clients.File = filesClient
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	filePart, err := writer.CreateFormFile("file", "input.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(filePart, `{"custom_id":"req-1"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteField("purpose", "invalid-purpose"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/files", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	handler.CreateFile(response, req)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body)
+	}
+	if filesClient.storeCalled {
+		t.Fatal("invalid request stored the final file")
+	}
 }
 
 func doTestCreateFileMissingFile(t *testing.T) {
@@ -181,36 +338,6 @@ func doTestCreateFileMissingFile(t *testing.T) {
 	}
 }
 
-// errStoreFileClient implements fsapi.BatchFilesClient and returns a fixed error from Store.
-type errStoreFileClient struct {
-	storeErr error
-}
-
-func (c *errStoreFileClient) Store(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64, reader io.Reader) (*fsapi.BatchFileMetadata, error) {
-	_, _ = io.Copy(io.Discard, reader)
-	return nil, c.storeErr
-}
-
-func (c *errStoreFileClient) Retrieve(ctx context.Context, fileName, folderName string) (io.ReadCloser, *fsapi.BatchFileMetadata, error) {
-	return nil, nil, errors.New("not implemented")
-}
-
-func (c *errStoreFileClient) Delete(ctx context.Context, fileName, folderName string) error {
-	return nil
-}
-
-func (c *errStoreFileClient) DeletePrefix(ctx context.Context, folderName, prefix string) (int, error) {
-	return 0, nil
-}
-
-func (c *errStoreFileClient) OpenStream(ctx context.Context, fileName, folderName string) (fsapi.StreamWriter, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (c *errStoreFileClient) Close() error {
-	return nil
-}
-
 type errDeleteFileClient struct {
 	fsapi.BatchFilesClient
 	deleteErr error
@@ -235,22 +362,13 @@ func (c *failOnceDBClient) DBDelete(ctx context.Context, ids []string) ([]string
 	return c.FileDBClient.DBDelete(ctx, ids)
 }
 
-func doTestCreateFileStoreValidationErrors(t *testing.T) {
+func doTestCreateFileUploadValidationErrors(t *testing.T) {
 	ctx := context.Background()
 	dbClient := dbmock.NewMockDBClient[dbapi.FileItem, dbapi.FileQuery](
 		func(f *dbapi.FileItem) string { return f.ID },
 		func(q *dbapi.FileQuery) *dbapi.BaseQuery { return &q.BaseQuery },
 	)
-	// Keep the file below the size limit; Store() errors are injected by errStoreFileClient.
-	config := &common.ServerConfig{
-		FileAPI: common.FileAPIConfig{
-			MaxSizeBytes:             common.DefaultMaxFileSizeBytes,
-			MaxLineCount:             10,
-			DefaultExpirationSeconds: 30 * 24 * 60 * 60,
-		},
-	}
-
-	buildCreateRequest := func(t *testing.T) *http.Request {
+	buildCreateRequest := func(t *testing.T, content string) *http.Request {
 		t.Helper()
 		body := &bytes.Buffer{}
 		writer := multipart.NewWriter(body)
@@ -258,7 +376,7 @@ func doTestCreateFileStoreValidationErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to create form file: %v", err)
 		}
-		if _, err := io.WriteString(fileWriter, `{"custom_id":"req-1","method":"POST","url":"/v1/chat/completions","body":{}}`+"\n"); err != nil {
+		if _, err := io.WriteString(fileWriter, content); err != nil {
 			t.Fatalf("failed to write file content: %v", err)
 		}
 		if err := writer.WriteField("purpose", "batch"); err != nil {
@@ -274,25 +392,35 @@ func doTestCreateFileStoreValidationErrors(t *testing.T) {
 
 	cases := []struct {
 		name        string
-		storeErr    error
+		content     string
+		maxFileSize int64
+		maxLines    int64
+		openErr     error
 		wantStatus  int
 		wantMessage string
 	}{
 		{
 			name:        "file too large",
-			storeErr:    fsapi.ErrFileTooLarge,
+			content:     strings.Repeat("x", 11),
+			maxFileSize: 10,
+			maxLines:    10,
 			wantStatus:  http.StatusBadRequest,
-			wantMessage: fmt.Sprintf("File size exceeds the maximum allowed size of %d bytes", common.DefaultMaxFileSizeBytes),
+			wantMessage: "File size exceeds the maximum allowed size of 10 bytes",
 		},
 		{
 			name:        "too many lines",
-			storeErr:    fsapi.ErrTooManyLines,
+			content:     strings.Repeat("line\n", 11),
+			maxFileSize: common.DefaultMaxFileSizeBytes,
+			maxLines:    10,
 			wantStatus:  http.StatusBadRequest,
 			wantMessage: "File exceeds the maximum allowed line count of 10",
 		},
 		{
 			name:        "file already exists",
-			storeErr:    fsapi.ErrFileExists,
+			content:     `{"custom_id":"req-1"}` + "\n",
+			maxFileSize: common.DefaultMaxFileSizeBytes,
+			maxLines:    10,
+			openErr:     fsapi.ErrFileExists,
 			wantStatus:  http.StatusConflict,
 			wantMessage: "A file with this name already exists",
 		},
@@ -300,15 +428,22 @@ func doTestCreateFileStoreValidationErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			config := &common.ServerConfig{
+				FileAPI: common.FileAPIConfig{
+					MaxSizeBytes:             tc.maxFileSize,
+					MaxLineCount:             tc.maxLines,
+					DefaultExpirationSeconds: 30 * 24 * 60 * 60,
+				},
+			}
 			clients := &clientset.Clientset{
-				File:    &errStoreFileClient{storeErr: tc.storeErr},
+				File:    &recordingStoreFileClient{openErr: tc.openErr},
 				FileDB:  dbClient,
 				BatchDB: nil,
 				Queue:   nil,
 				Event:   nil,
 			}
 			handler := NewFileAPIHandler(config, clients)
-			req := buildCreateRequest(t)
+			req := buildCreateRequest(t, tc.content)
 			w := httptest.NewRecorder()
 			handler.CreateFile(w, req)
 
