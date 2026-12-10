@@ -19,6 +19,7 @@ limitations under the License.
 package file
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,9 @@ const (
 	maxListFilesLimit     = 10000
 	maxUploadFormOverhead = 1 << 20
 	maxUploadFileSize     = math.MaxInt64 - maxUploadFormOverhead
+	// uploadCleanupTimeout bounds the delete of uploaded content whose
+	// metadata was not stored.
+	uploadCleanupTimeout = 30 * time.Second
 )
 
 // Compile-time check: FileAPIHandler implements common.ApiHandler.
@@ -392,11 +396,17 @@ func (c *FileAPIHandler) CreateFile(w http.ResponseWriter, r *http.Request) {
 	}
 	logger.V(logging.DEBUG).Info("file content stored successfully", "file_id", fileID, "size", fileMeta.Size)
 
-	// Set up cleanup - will delete the file if we don't successfully complete
+	// Set up cleanup - will delete the file if we don't successfully complete.
+	// The request context is often already canceled here (the client went away
+	// while the metadata was written), and without a metadata row the garbage
+	// collector never finds the content, so the delete must not inherit that
+	// cancellation.
 	var success bool
 	defer func() {
 		if !success {
-			if err := c.clients.File.Delete(ctx, storageName, folderName); err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadCleanupTimeout)
+			defer cancel()
+			if err := c.clients.File.Delete(cleanupCtx, storageName, folderName); err != nil {
 				logger.Error(err, "failed to cleanup file", "storageName", storageName, "folderName", folderName)
 			}
 		}
