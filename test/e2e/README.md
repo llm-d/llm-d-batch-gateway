@@ -88,6 +88,8 @@ make test-e2e
 | `TEST_DISPATCHER_IMAGE`   | image from the selected dispatcher pod | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
 | `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` (Redis) or `lease_ttl_seconds` (SQL) |
 | `TEST_CHART_PATH`         | `../../charts/batch-gateway`     | Path to the Helm chart (used by HelmUpgrade tests)         |
+| `TEST_UPGRADE_FROM_VERSION` | unset                          | Released version the deployment was installed from; `TestUpgrade` is skipped when unset |
+| `TEST_UPGRADE_TO_IMAGE_TAG` | `0.0.1`                        | Tag of the locally built images `TestUpgrade` upgrades to (dev-deploy's `IMAGE_TAG`) |
 
 Example with overrides:
 
@@ -142,6 +144,19 @@ This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-
 The `v0` chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
 
 Since chart v0.8.0, the dispatcher Deployment and its immutable selector have been named `llm-d-async` instead of `async-processor`. A clean E2E deployment needs no migration, but an existing local cluster previously deployed with chart 0.7.4 must remove the three old test releases before redeploying: `helm uninstall dispatcher dispatcher-scrape dispatcher-prom --namespace default`.
+
+### Cross-version upgrade test
+
+`TestUpgrade` upgrades a release of a previous version to this checkout's chart and images while batches are running, then rolls it back. It checks that every batch accepted before or during each rollout completes with all of its requests.
+
+```bash
+UPGRADE_FROM_VERSION=1.1.0 make dev-deploy
+TEST_UPGRADE_FROM_VERSION=1.1.0 make test-e2e TEST_RUN=TestUpgrade
+```
+
+With `UPGRADE_FROM_VERSION` set, `dev-deploy` installs that released chart from `oci://ghcr.io/llm-d/charts/batch-gateway` with the release's images (`v<version>`, pulled from GHCR) instead of the local chart. It still builds and loads the local images, which the test upgrades to. The test fails when the installed release is not that chart version, and it is skipped when `TEST_UPGRADE_FROM_VERSION` is unset. The deployment runs the previous release before and after the test, so use it for this test only.
+
+CI runs the test in its own leg of `.github/workflows/ci-integration-tests.yml`, starting from the version in the job's `PREVIOUS_RELEASE`. Set `PREVIOUS_RELEASE` to the new version after each release.
 
 ### Tests that need an EPP
 

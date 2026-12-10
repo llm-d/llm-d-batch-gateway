@@ -78,6 +78,14 @@ ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
 # release that consumes it (test/e2e/dispatcher/helm-values-sql.yaml).
 DISPATCHER_TRANSPORT="${DISPATCHER_TRANSPORT:-redis-sortedset}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:main}"
+
+# ── Cross-version upgrade e2e ───────────────────────────────────────────────
+# Set UPGRADE_FROM_VERSION to a released chart version (e.g. 1.1.0) to install
+# that release (chart from oci://ghcr.io/llm-d/charts, images v<version> pulled
+# by the cluster from GHCR) instead of the local chart. The local images are
+# still built and loaded, so `make test-e2e TEST_RUN=TestUpgrade` can upgrade
+# the release to them and roll it back.
+UPGRADE_FROM_VERSION="${UPGRADE_FROM_VERSION:-}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
@@ -1237,7 +1245,14 @@ install_sql_dispatcher() {
 # ── Batch Gateway ─────────────────────────────────────────────────────────────
 
 install_batch_gateway() {
-    step "Installing batch-gateway via Helm (version=${IMAGE_TAG})..."
+    local chart_ref=./charts/batch-gateway release_tag="${IMAGE_TAG}"
+    local chart_args=()
+    if [ -n "${UPGRADE_FROM_VERSION}" ]; then
+        chart_ref=oci://ghcr.io/llm-d/charts/batch-gateway
+        chart_args=(--version "${UPGRADE_FROM_VERSION}")
+        release_tag="v${UPGRADE_FROM_VERSION}"
+    fi
+    step "Installing batch-gateway via Helm (chart=${chart_ref} ${UPGRADE_FROM_VERSION}, images=${release_tag})..."
     cd "${REPO_ROOT}"
 
     local vllm_sim_url vllm_sim_b_url
@@ -1253,10 +1268,10 @@ install_batch_gateway() {
     local helm_args=(
         --set "apiserver.image.repository=${APISERVER_IMG%:*}"
         --set apiserver.image.pullPolicy=IfNotPresent
-        --set "apiserver.image.tag=${IMAGE_TAG}"
+        --set "apiserver.image.tag=${release_tag}"
         --set "processor.image.repository=${PROCESSOR_IMG%:*}"
         --set processor.image.pullPolicy=IfNotPresent
-        --set "processor.image.tag=${IMAGE_TAG}"
+        --set "processor.image.tag=${release_tag}"
         --set "global.fileClient.type=${FILE_CLIENT_TYPE}"
         --set "global.secretName=${APP_SECRET_NAME}"
         --set "processor.logging.verbosity=${LOG_VERBOSITY}"
@@ -1277,7 +1292,7 @@ install_batch_gateway() {
         --set "gc.enabled=true"
         --set "gc.image.repository=${GC_IMG%:*}"
         --set "gc.image.pullPolicy=IfNotPresent"
-        --set "gc.image.tag=${IMAGE_TAG}"
+        --set "gc.image.tag=${release_tag}"
         --set "gc.config.collector.interval=5s"
         --set "gc.config.reconciler.interval=30s"
         --namespace "${NAMESPACE}"
@@ -1341,7 +1356,7 @@ install_batch_gateway() {
 
     if helm status "${HELM_RELEASE}" -n "${NAMESPACE}" &>/dev/null; then
         log "Release '${HELM_RELEASE}' already exists. Upgrading..."
-        helm upgrade "${HELM_RELEASE}" ./charts/batch-gateway --reset-values "${helm_args[@]}"
+        helm upgrade "${HELM_RELEASE}" "${chart_ref}" ${chart_args[@]+"${chart_args[@]}"} --reset-values "${helm_args[@]}"
         # Force pod restart so the newly-loaded container images are picked up.
         # helm upgrade alone won't recreate pods when only the image contents
         # changed but the tag (e.g. 0.0.1) stayed the same.
@@ -1358,7 +1373,7 @@ install_batch_gateway() {
         wait_for_rollout "${HELM_RELEASE}-processor" "${NAMESPACE}" 120s
         wait_for_rollout "${HELM_RELEASE}-gc" "${NAMESPACE}" 120s
     else
-        helm install "${HELM_RELEASE}" ./charts/batch-gateway "${helm_args[@]}"
+        helm install "${HELM_RELEASE}" "${chart_ref}" ${chart_args[@]+"${chart_args[@]}"} "${helm_args[@]}"
         wait_for_deployment "${HELM_RELEASE}-apiserver" "${NAMESPACE}" 120s
         wait_for_deployment "${HELM_RELEASE}-processor" "${NAMESPACE}" 120s
         wait_for_deployment "${HELM_RELEASE}-gc" "${NAMESPACE}" 120s
