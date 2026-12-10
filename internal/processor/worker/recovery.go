@@ -360,11 +360,40 @@ func (p *Processor) routeResumedPickup(ctx context.Context, params *jobExecution
 		return false
 	}
 
+	if status == openai.BatchStatusCancelled && p.asyncInference != nil {
+		// Cancel before publishing the terminal status so another pickup can
+		// retry the cleanup if this processor stops during finalization.
+		p.cancelResumedAsyncRequests(ctx, params.jobItem.ID)
+	}
 	logger.V(logging.INFO).Info("Resumable pickup routed to terminal finalization", "status", status)
 	if finErr := p.finalizeResumableTerminal(ctx, params, status, notExecutedCode, expected); finErr != nil {
 		logger.Error(finErr, "Failed to terminalize resumed pickup; leaving it for the reconciler")
 	}
 	return true
+}
+
+// cancelResumedAsyncRequests makes the same best-effort queue cancellation
+// as the live dispatcher, using the entries the previous incarnation may
+// have submitted.
+func (p *Processor) cancelResumedAsyncRequests(ctx context.Context, jobID string) {
+	logger := logr.FromContextOrDiscard(ctx)
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	entries, err := p.listResumableEntries(cancelCtx, jobID)
+	if err != nil {
+		logger.Error(err, "Failed to list resumable entries for queue cancellation")
+		return
+	}
+	var ids []string
+	for _, entry := range entries {
+		if entry.Status == db.ResumableEntryInFlight {
+			ids = append(ids, entry.RequestID)
+		}
+	}
+	if err := p.asyncInference.CancelQueuedRequests(cancelCtx, ids); err != nil {
+		logger.Error(err, "Failed to cancel pending async requests")
+	}
 }
 
 // recoverResumable rebuilds the durable execution state of a requeued batch:
