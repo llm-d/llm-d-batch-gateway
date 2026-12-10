@@ -140,6 +140,26 @@ func (r *AsyncGatewayResolver) SharedClientFor(modelID string) AsyncInferenceCli
 	return actual
 }
 
+// CancelQueuedRequests cancels the given request IDs across the model pools.
+// Each queue ignores unknown IDs, so the caller does not need to know which
+// model a given request was submitted to.
+func (r *AsyncGatewayResolver) CancelQueuedRequests(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, modelID := range r.Models() {
+		client := r.SharedClientFor(modelID)
+		if client == nil {
+			continue
+		}
+		if err := client.Cancel(ctx, ids); err != nil {
+			errs = append(errs, fmt.Errorf("model %q: %w", modelID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // NewTestAsyncResolver creates a resolver backed by factory functions instead of
 // real Redis connections. Each call to SharedClientFor invokes the corresponding factory.
 func NewTestAsyncResolver(factories map[string]func() AsyncInferenceClient) *AsyncGatewayResolver {
