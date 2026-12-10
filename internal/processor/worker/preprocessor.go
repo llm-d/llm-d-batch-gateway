@@ -222,8 +222,12 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 		}
 
 		if err := p.validateGCSFileForDispatch(requestMeta, dispatchDeadline); err != nil {
-			if !errors.Is(err, errGCSURLExpiry) {
+			if !requestMeta.gcsFile.rejectPerLine && !errors.Is(err, errGCSURLExpiry) {
 				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+			}
+			message := err.Error()
+			if errors.Is(err, errGCSURLExpiry) {
+				message = "signed GCS body.file expires before the batch deadline; sign it to cover created_at + completion_window"
 			}
 			requestID := stableBatchRequestID(jobID, requestMeta.CustomID)
 			errLine := &outputLine{
@@ -231,7 +235,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 				CustomID: requestMeta.CustomID,
 				Error: &outputError{
 					Code:    errCodeInvalidRequest,
-					Message: "signed GCS body.file expires before the batch deadline; sign it to cover created_at + completion_window",
+					Message: message,
 				},
 			}
 			lineBytes, marshalErr := json.Marshal(errLine)
@@ -243,7 +247,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 			manifest.add(rejectedEntry(jobID, lineCount-1, requestMeta.CustomID, requestID,
 				errCodeInvalidRequest, lineBytes))
 			metrics.RecordRequestError(requestMeta.ModelID)
-			logger.V(logging.DEBUG).Info("Rejected request for short-lived signed GCS URL",
+			logger.V(logging.DEBUG).Info("Rejected invalid audio request",
 				"customId", requestMeta.CustomID, "model", requestMeta.ModelID)
 			offset += int64(len(line))
 			continue

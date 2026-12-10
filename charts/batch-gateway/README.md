@@ -119,7 +119,7 @@ The endpoint remains batch-scoped: every request URL in the input JSONL must exa
 
 Input lines reference media as `s3://bucket/key` or as `data:` URLs:
 
-- Transcriptions and translations: `file` is the audio, an `s3://` reference or a base64 `data:` URL. `response_format` must be absent, `json`, or `verbose_json`.
+- Transcriptions and translations: `body.file` is the only accepted audio source. It is an `s3://` reference, a base64 `data:` URL, or a signed GCS URL. `body.gcs_uri`, a non-null `mask`, and caller-supplied `url`, `url[]`, `mask_image`, or `reference_image` fields are rejected. `response_format` must be absent, `json`, or `verbose_json`.
 - Image edits: `images` is a list of `{"image_url": ...}`, each an `s3://` reference or a base64 `data:image/` URL; `file_id`, a non-null `mask`, and caller-supplied `url`, `url[]`, `mask_image` or `reference_image` fields are rejected. `response_format` must be absent or `b64_json`.
 
 An `s3://` reference into the gateway's files bucket must sit under the batch tenant's folder (`[prefix/]t-<hash>/`), so a batch can only read its own tenant's uploads; any other reference fails the batch at ingestion. This check needs the files store to be S3 (`global.fileClient.type: s3`); with any other files store there is no files bucket to guard. For every bucket and files store, an `s3://` reference whose key has a `.` or `..` segment (split on `/` or `\`) fails the batch at ingestion, matching the transform. References to other buckets are governed only by the transform's `allowedBuckets`, which every tenant can read: never list a bucket there that holds data any tenant must not see.
@@ -293,6 +293,8 @@ vLLM as multipart `file` data. Existing `s3://` and inline `data:` `body.file` r
 to use llm-d-async’s `s3_multipart` transform.
 
 Use an llm-d-async image built with `gcs_file_multipart` ([Async PR #566](https://github.com/llm-d/llm-d-async/pull/566)).
+Lowercase or mixed-case `x-goog-*` query keys also require [Async PR #603](https://github.com/llm-d/llm-d-async/pull/603).
+Without it, use canonical `X-Goog-*` spelling.
 Adding the `gcs_file_multipart` entry to Async's `requestTransforms` makes startup fail if the image lacks that transform.
 If the transform is loaded but no transform matches the request's provider, Async can forward the untransformed `gcs_uri` body to the inference backend.
 
