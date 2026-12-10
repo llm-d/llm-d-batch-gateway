@@ -142,6 +142,7 @@ func TestE2E(t *testing.T) {
 	t.Run("Concurrent", testConcurrent)
 	t.Run("MultiTenant", testMultiTenant)
 	t.Run("GarbageCollection", testGarbageCollection)
+	t.Run("SchemaMigrations", testSchemaMigrations)
 	t.Run("Observability", testObservability)
 	t.Run("Resumable", testResumable)
 	skipIf(t, testDispatcherDeployed, "requires sync processor", "ProcessorGracefulShutdown", testProcessorGracefulShutdown)
