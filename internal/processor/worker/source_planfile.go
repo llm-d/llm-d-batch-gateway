@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -312,6 +314,20 @@ func (s *PlanFileSource) allResolved(held []pipeline.RequestItem) bool {
 	return true
 }
 
+// decodeRequestLine decodes one request line, keeping body numbers as json.Number.
+// Like json.Unmarshal, it rejects anything after the first JSON value.
+func decodeRequestLine(line []byte, req *batch_types.Request) error {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	if err := dec.Decode(req); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("unexpected data after the request object")
+	}
+	return nil
+}
+
 func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.RequestItem, error) {
 	buf := make([]byte, entry.Length)
 	if _, err := s.inputFile.ReadAt(buf, entry.Offset); err != nil {
@@ -320,7 +336,10 @@ func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.R
 
 	trimmed := bytes.TrimSuffix(buf, []byte{'\n'})
 	var req batch_types.Request
-	if err := json.Unmarshal(trimmed, &req); err != nil {
+	// Body numbers stay json.Number, so they are forwarded as written.
+	// Decoding them as float64 rejects a value such as 1e400 that ingestion accepted,
+	// and rounds integers above 2^53.
+	if err := decodeRequestLine(trimmed, &req); err != nil {
 		s.logger.Error(err, "Failed to parse request line, recording as error")
 		reqID := fmt.Sprintf("batch_req_%s", uuid.NewString())
 		return &pipeline.RequestItem{
