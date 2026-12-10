@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,85 @@ func retryCfg() retry.Config {
 type nonSeekableReader struct {
 	data []byte
 	pos  int
+}
+
+type stagedStoreMock struct {
+	files         map[string][]byte
+	deleted       map[string]bool
+	openNames     []string
+	storeReads    []string
+	storeCalls    int
+	failStoreFor  int
+	deleteCalls   int
+	failDeleteFor int
+}
+
+func (m *stagedStoreMock) Store(_ context.Context, fileName, _ string, _, _ int64, reader io.Reader) (*api.BatchFileMetadata, error) {
+	m.storeCalls++
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	m.storeReads = append(m.storeReads, string(data))
+	if m.storeCalls <= m.failStoreFor {
+		return nil, errors.New("transient store error")
+	}
+	m.files[fileName] = data
+	return &api.BatchFileMetadata{Location: fileName, Size: int64(len(data))}, nil
+}
+
+func (m *stagedStoreMock) Retrieve(_ context.Context, fileName, _ string) (io.ReadCloser, *api.BatchFileMetadata, error) {
+	data, ok := m.files[fileName]
+	if !ok {
+		return nil, nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(data)), &api.BatchFileMetadata{Location: fileName, Size: int64(len(data))}, nil
+}
+
+func (m *stagedStoreMock) Delete(ctx context.Context, fileName, _ string) error {
+	m.deleteCalls++
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.deleteCalls <= m.failDeleteFor {
+		return errors.New("transient delete error")
+	}
+	delete(m.files, fileName)
+	m.deleted[fileName] = true
+	return nil
+}
+
+func (m *stagedStoreMock) DeletePrefix(_ context.Context, _, _ string) (int, error) {
+	return 0, nil
+}
+
+func (m *stagedStoreMock) OpenStream(_ context.Context, fileName, _ string) (api.StreamWriter, error) {
+	m.openNames = append(m.openNames, fileName)
+	return &stagedStoreWriter{client: m, key: fileName}, nil
+}
+
+func (m *stagedStoreMock) Close() error {
+	return nil
+}
+
+type stagedStoreWriter struct {
+	client *stagedStoreMock
+	key    string
+	data   bytes.Buffer
+}
+
+func (w *stagedStoreWriter) Write(p []byte) (int, error) {
+	return w.data.Write(p)
+}
+
+func (w *stagedStoreWriter) Commit(_ context.Context) (*api.BatchFileMetadata, error) {
+	data := w.data.Bytes()
+	w.client.files[w.key] = data
+	return &api.BatchFileMetadata{Location: w.key, Size: int64(len(data))}, nil
+}
+
+func (w *stagedStoreWriter) Abort(_ context.Context) error {
+	return nil
 }
 
 func (r *nonSeekableReader) Read(p []byte) (int, error) {
@@ -160,17 +240,185 @@ func TestStore_NoRetryOnZeroConfig(t *testing.T) {
 	}
 }
 
-func TestStore_NonSeekableReaderDoesNotRetry(t *testing.T) {
-	mock := &mockFilesClient{failUntil: 10}
+func TestStore_NonSeekableReaderRetriesThroughStaging(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}, failStoreFor: 2}
 	c := New(mock, retryCfg(), "test")
 
 	reader := &nonSeekableReader{data: []byte("data")}
-	_, err := c.Store(context.Background(), "f.txt", "folder", 0, 0, reader)
-	if err == nil {
-		t.Fatal("expected error")
+	meta, err := c.Store(context.Background(), "f.txt", "folder", 0, 0, reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if mock.storeCalls != 1 {
-		t.Fatalf("expected 1 store call for non-seekable reader, got %d", mock.storeCalls)
+	if meta == nil || meta.Size != int64(len("data")) {
+		t.Fatalf("unexpected metadata: %+v", meta)
+	}
+	if mock.storeCalls != 3 {
+		t.Fatalf("expected 3 store calls for non-seekable reader, got %d", mock.storeCalls)
+	}
+}
+
+func TestStore_NonSeekableReaderRejectsBeforeFinalStore(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}}
+	c := New(mock, retryCfg(), "test")
+
+	reader := &nonSeekableReader{data: []byte("too large")}
+	_, err := c.Store(context.Background(), "f.txt", "folder", 4, 1, reader)
+	if !errors.Is(err, api.ErrFileTooLarge) {
+		t.Fatalf("error = %v, want %v", err, api.ErrFileTooLarge)
+	}
+	if mock.storeCalls != 0 {
+		t.Fatalf("oversized upload made %d final store calls, want 0", mock.storeCalls)
+	}
+	if len(mock.files) != 0 {
+		t.Fatalf("rejected upload left files: %v", mock.files)
+	}
+}
+
+func TestOpenStagedStream_RetriesFinalStore(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}, failStoreFor: 2}
+	client := New(mock, retryCfg(), "test")
+
+	writer, err := client.OpenStagedStream(context.Background(), "final.txt", "folder", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := writer.Commit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Size != int64(len("data")) {
+		t.Fatalf("size = %d, want %d", meta.Size, len("data"))
+	}
+	if mock.storeCalls != 3 {
+		t.Fatalf("expected 3 final store attempts, got %d", mock.storeCalls)
+	}
+	wantReads := []string{"data", "data", "data"}
+	if !reflect.DeepEqual(mock.storeReads, wantReads) {
+		t.Fatalf("store reads = %v, want %v", mock.storeReads, wantReads)
+	}
+	if string(mock.files["final.txt"]) != "data" {
+		t.Fatalf("final file = %q, want %q", mock.files["final.txt"], "data")
+	}
+	for _, stagingName := range mock.openNames {
+		if _, exists := mock.files[stagingName]; exists {
+			t.Fatalf("staging file %q was not removed", stagingName)
+		}
+		if !mock.deleted[stagingName] {
+			t.Fatalf("staging file %q was not deleted", stagingName)
+		}
+	}
+}
+
+func TestOpenStagedStream_UsesIndependentShortStagingName(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}}
+	client := New(mock, retryCfg(), "test")
+	longFileName := "file_" + strings.Repeat("x", 240) + ".wav"
+
+	writer, err := client.OpenStagedStream(context.Background(), longFileName, "folder", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.openNames) != 1 {
+		t.Fatalf("opened %d staging names, want 1", len(mock.openNames))
+	}
+	stagingName := mock.openNames[0]
+	if !strings.HasPrefix(stagingName, ".upload-") {
+		t.Fatalf("staging name = %q, want .upload- prefix", stagingName)
+	}
+	if len(stagingName) >= 255 {
+		t.Fatalf("staging name length = %d, want less than 255", len(stagingName))
+	}
+	if strings.Contains(stagingName, longFileName) {
+		t.Fatalf("staging name contains final file name: %q", stagingName)
+	}
+	if err := writer.Abort(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenStagedStream_RetriesStagingCleanup(t *testing.T) {
+	mock := &stagedStoreMock{
+		files:         map[string][]byte{},
+		deleted:       map[string]bool{},
+		failDeleteFor: 2,
+	}
+	client := New(mock, retryCfg(), "test")
+
+	writer, err := client.OpenStagedStream(context.Background(), "final.txt", "folder", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mock.deleteCalls != 3 {
+		t.Fatalf("expected 3 staging delete attempts, got %d", mock.deleteCalls)
+	}
+	for _, stagingName := range mock.openNames {
+		if _, exists := mock.files[stagingName]; exists {
+			t.Fatalf("staging file %q was not removed", stagingName)
+		}
+		if !mock.deleted[stagingName] {
+			t.Fatalf("staging file %q was not deleted", stagingName)
+		}
+	}
+}
+
+func TestOpenStagedStream_CleanupOutlivesCancel(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}}
+	client := New(mock, retryCfg(), "test")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	writer, err := client.OpenStagedStream(ctx, "final.txt", "folder", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, stagingName := range mock.openNames {
+		if _, exists := mock.files[stagingName]; exists {
+			t.Fatalf("cancelled request left staging file %q", stagingName)
+		}
+		if !mock.deleted[stagingName] {
+			t.Fatalf("cancelled request did not delete staging file %q", stagingName)
+		}
+	}
+}
+
+func TestOpenStagedStream_AbortDoesNotStoreFinalFile(t *testing.T) {
+	mock := &stagedStoreMock{files: map[string][]byte{}, deleted: map[string]bool{}}
+	client := New(mock, retryCfg(), "test")
+
+	writer, err := client.OpenStagedStream(context.Background(), "final.txt", "folder", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Abort(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if mock.storeCalls != 0 {
+		t.Fatalf("aborted upload made %d final store calls, want 0", mock.storeCalls)
+	}
+	if len(mock.files) != 0 {
+		t.Fatalf("aborted upload left files: %v", mock.files)
+	}
+	if _, err := writer.Commit(context.Background()); err == nil {
+		t.Fatal("expected an error when committing after abort")
 	}
 }
 

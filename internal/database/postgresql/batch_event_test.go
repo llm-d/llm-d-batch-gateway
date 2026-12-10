@@ -30,6 +30,7 @@ import (
 	"github.com/pashagolub/pgxmock/v6"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 )
 
 func TestBatchEventValidation(t *testing.T) {
@@ -334,6 +335,7 @@ func requirePostgresURL(t *testing.T) string {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	return url
 }
 

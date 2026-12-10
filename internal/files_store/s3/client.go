@@ -41,6 +41,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
 	fsio "github.com/llm-d/llm-d-batch-gateway/internal/files_store/io"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/logging"
+	"github.com/llm-d/llm-d-batch-gateway/internal/util/retry"
 )
 
 const (
@@ -57,6 +58,10 @@ const (
 	// grows for objects that would otherwise need more than maxCopyParts.
 	minCopyPartSize = 512 << 20
 	maxCopyParts    = 10000
+
+	stagingDeleteMaxRetries     = 3
+	stagingDeleteInitialBackoff = 100 * time.Millisecond
+	stagingDeleteMaxBackoff     = time.Second
 )
 
 type s3API interface {
@@ -299,7 +304,7 @@ func (c *Client) OpenStream(ctx context.Context, fileName, folderName string) (a
 		return nil, err
 	}
 
-	stagingKey := key + ".staging." + uuid.NewString()
+	stagingKey := c.buildKey(folderName, ".staging-"+uuid.NewString())
 
 	pr, pw := io.Pipe()
 	w := &s3StreamWriter{
@@ -362,11 +367,13 @@ func (w *s3StreamWriter) Commit(ctx context.Context) (*api.BatchFileMetadata, er
 		return nil, err
 	}
 	if err := w.result(); err != nil {
+		w.deleteStaged(ctx)
 		return nil, err
 	}
 
 	md, err := w.publish(ctx)
 	if err != nil {
+		w.deleteStaged(ctx)
 		return nil, err
 	}
 
@@ -418,7 +425,7 @@ func (w *s3StreamWriter) publish(ctx context.Context) (*api.BatchFileMetadata, e
 	})
 	if err != nil {
 		if isPreconditionFailed(err) {
-			return nil, w.lostPublish(ctx)
+			return nil, w.lostPublish()
 		}
 		return nil, err
 	}
@@ -512,7 +519,7 @@ func (w *s3StreamWriter) publishMultipart(ctx context.Context) (*api.BatchFileMe
 	})
 	if err != nil {
 		if isPreconditionFailed(err) {
-			return nil, w.lostPublish(ctx)
+			return nil, w.lostPublish()
 		}
 		return nil, fmt.Errorf("complete multipart upload %s: %w", w.key, err)
 	}
@@ -554,20 +561,36 @@ func isPreconditionFailed(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed"
 }
 
-// lostPublish handles a publish that lost the create-only race: another
-// writer published first, the winner's object stands, and this stream's
-// staged bytes are garbage.
-func (w *s3StreamWriter) lostPublish(ctx context.Context) error {
-	w.deleteStaged(ctx)
+// lostPublish reports a publish that lost the create-only race: another
+// writer published first. Commit removes this stream's staged bytes.
+func (w *s3StreamWriter) lostPublish() error {
 	return fmt.Errorf("%w: %s", api.ErrFileExists, w.key)
 }
 
-// deleteStaged removes the staging object best-effort.
+// deleteStaged removes the staging object best-effort, even when the request
+// context was cancelled.
 func (w *s3StreamWriter) deleteStaged(ctx context.Context) {
-	if _, err := w.s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(w.bucket),
-		Key:    aws.String(w.stagingKey),
-	}); err != nil {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+	defer cancel()
+
+	cfg := retry.Config{
+		MaxRetries:     stagingDeleteMaxRetries,
+		InitialBackoff: stagingDeleteInitialBackoff,
+		MaxBackoff:     stagingDeleteMaxBackoff,
+	}
+	logger := logr.FromContextOrDiscard(ctx)
+	_, err := retry.Do(cleanupCtx, &cfg, func(attempt int) error {
+		if attempt > 1 {
+			logger.V(logging.DEBUG).Info("Retrying staged object delete",
+				"key", w.stagingKey, "attempt", attempt, "maxRetries", cfg.MaxRetries)
+		}
+		_, err := w.s3Client.DeleteObject(cleanupCtx, &s3.DeleteObjectInput{
+			Bucket: aws.String(w.bucket),
+			Key:    aws.String(w.stagingKey),
+		})
+		return err
+	})
+	if err != nil {
 		logr.FromContextOrDiscard(ctx).Error(err, "Failed to delete staged object", "key", w.stagingKey)
 	}
 }
@@ -578,12 +601,7 @@ func (w *s3StreamWriter) Abort(ctx context.Context) error {
 	if err := w.result(); err == nil {
 		// The staged object was fully uploaded but never published; remove
 		// it so the abort leaves nothing behind.
-		if _, delErr := w.s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
-			Bucket: aws.String(w.bucket),
-			Key:    aws.String(w.stagingKey),
-		}); delErr != nil {
-			logr.FromContextOrDiscard(ctx).Error(delErr, "Failed to delete staged object after abort", "key", w.stagingKey)
-		}
+		w.deleteStaged(ctx)
 		return fmt.Errorf("stream aborted but staged object %s was already uploaded", w.stagingKey)
 	}
 	return nil
