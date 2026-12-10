@@ -1,6 +1,6 @@
 # Exercises: inferenceObjective conditional (processor-configmap.yaml:47-49),
 # sendFairnessHeader conditional (line 103-104),
-# and OTel env var block (apiserver/processor-deployment.yaml)
+# and OTel env var block (apiserver-deployment.yaml, processor-statefulset.yaml)
 global:
   fileClient:
     fs:

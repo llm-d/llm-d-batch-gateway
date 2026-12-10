@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   integration-tests:
-    name: Integration Tests (${{ matrix.file_client_type }}, ${{ matrix.db_client_type }}, ${{ matrix.exchange_client_type }}${{ matrix.enable_gie == 'true' && ', epp' || '' }}${{ matrix.enable_dispatcher == 'true' && ', dispatcher' || '' }})
+    name: Integration Tests (${{ matrix.file_client_type }}, ${{ matrix.db_client_type }}, ${{ matrix.exchange_client_type }}${{ matrix.enable_gie == 'true' && ', epp' || '' }}${{ matrix.enable_dispatcher == 'true' && ', dispatcher' || '' }}${{ matrix.dispatcher_transport == 'sql' && ', sql' || '' }})
     runs-on: ubuntu-latest
     # The e2e suite is bounded by the Makefile's 60m `go test -timeout`; the
     # resumable scenarios (pod loss, multi-replica takeover) alone add ~15m,
@@ -51,6 +51,14 @@ jobs:
             exchange_client_type: redis
             enable_dispatcher: "true"
             enable_dispatcher_media: "true"
+          # Runs only TestDispatcherSQL/BatchAPIHardKillRecovery: the other
+          # legs cover the rest of the suite, which is not checked against
+          # the SQL transport.
+          - file_client_type: s3
+            db_client_type: postgresql
+            exchange_client_type: redis
+            enable_dispatcher: "true"
+            dispatcher_transport: sql
     steps:
       - uses: actions/checkout@v7
 
@@ -73,9 +81,20 @@ jobs:
           ENABLE_GIE: ${{ matrix.enable_gie || 'false' }}
           ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
           ENABLE_DISPATCHER_MEDIA: ${{ matrix.enable_dispatcher_media || 'false' }}
+          DISPATCHER_TRANSPORT: ${{ matrix.dispatcher_transport || 'redis-sortedset' }}
 
       - name: Run integration tests
+        if: matrix.dispatcher_transport != 'sql'
         run: make test-e2e
+
+      # go test exits 0 when -run matches nothing or the test skips, so the
+      # SQL leg also requires the subtest's own PASS line.
+      - name: Run SQL dispatcher hard-kill test
+        if: matrix.dispatcher_transport == 'sql'
+        shell: bash
+        run: |
+          make test-e2e TEST_RUN=TestDispatcherSQL/BatchAPIHardKillRecovery | tee "${RUNNER_TEMP}/e2e-sql.log"
+          grep -E '^ +--- PASS: TestDispatcherSQL/BatchAPIHardKillRecovery \(' "${RUNNER_TEMP}/e2e-sql.log"
 
       - name: Open issue on failure
         if: failure() && github.event_name != 'pull_request'
