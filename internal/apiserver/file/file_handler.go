@@ -50,6 +50,9 @@ const (
 	maxListFilesLimit     = 10000
 	maxUploadFormOverhead = 1 << 20
 	maxUploadFileSize     = math.MaxInt64 - maxUploadFormOverhead
+	// maxMultipartParts is the most parts one upload request may have. It keeps
+	// the limit Go's multipart ReadForm applied before uploads were streamed.
+	maxMultipartParts = 1000
 )
 
 // Compile-time check: FileAPIHandler implements common.ApiHandler.
@@ -256,6 +259,7 @@ func (c *FileAPIHandler) CreateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	formValues := make(map[string]string, 3)
+	var partCount int
 	var fileID, origName, storageName string
 	var fileMeta *fsapi.BatchFileMetadata
 	var uploadReader *fsio.LimitedCountingReader
@@ -285,6 +289,17 @@ multipartParts:
 		if err != nil {
 			parseErr = err
 			break
+		}
+		partCount++
+		if partCount > maxMultipartParts {
+			logger.V(logging.DEBUG).Info("file upload request exceeds part limit", "limit", maxMultipartParts)
+			common.WriteAPIError(w, r, openai.NewAPIError(
+				http.StatusBadRequest,
+				"",
+				fmt.Sprintf("Too many multipart/form-data parts: maximum is %d", maxMultipartParts),
+				nil,
+			))
+			return
 		}
 
 		name := part.FormName()
