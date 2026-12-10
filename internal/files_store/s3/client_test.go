@@ -67,6 +67,8 @@ type mockS3Client struct {
 	partCopyErr   error
 	partCopyCalls int
 	aborts        int
+	deleteCalls   int
+	failDeleteFor int
 	// abortCtxErr and abortDeadline record the state of the context the
 	// last AbortMultipartUpload received.
 	abortCtxErr   error
@@ -185,7 +187,14 @@ func (m *mockS3Client) HeadObject(_ context.Context, params *s3.HeadObjectInput,
 	}, nil
 }
 
-func (m *mockS3Client) DeleteObject(_ context.Context, params *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+func (m *mockS3Client) DeleteObject(ctx context.Context, params *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+	m.deleteCalls++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.deleteCalls <= m.failDeleteFor {
+		return nil, errors.New("transient delete failure")
+	}
 	if m.delErr != nil {
 		return nil, m.delErr
 	}
@@ -819,6 +828,42 @@ func TestOpenStream(t *testing.T) {
 		}
 	})
 
+	t.Run("commit retries staging deletion failures", func(t *testing.T) {
+		ctx := context.Background()
+		mock := newMockS3Client()
+		mock.failDeleteFor = 2
+		client := newTestClient(mock)
+		key := testFolderName + "/out.jsonl"
+
+		stream, err := client.OpenStream(ctx, "out.jsonl", testFolderName)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		w, ok := stream.(*s3StreamWriter)
+		if !ok {
+			t.Fatalf("unexpected stream writer type %T", stream)
+		}
+		if _, err := w.Write([]byte("data")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if _, err := w.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+
+		if mock.deleteCalls != 3 {
+			t.Fatalf("expected 3 staging delete attempts, got %d", mock.deleteCalls)
+		}
+		if _, ok := mock.objects[key]; !ok {
+			t.Fatal("expected the published object to remain")
+		}
+		if _, ok := mock.objects[w.stagingKey]; ok {
+			t.Fatalf("staging object %q was not removed", w.stagingKey)
+		}
+		if len(mock.objects) != 1 {
+			t.Fatalf("expected only the published object, got %v", mock.objects)
+		}
+	})
+
 	t.Run("abort leaves no object behind", func(t *testing.T) {
 		ctx := context.Background()
 		mock := newMockS3Client()
@@ -859,6 +904,35 @@ func TestOpenStream(t *testing.T) {
 
 		if _, err := w.Commit(ctx); err == nil {
 			t.Fatal("expected commit to fail")
+		}
+	})
+
+	t.Run("commit failure removes staged object after cancelled context", func(t *testing.T) {
+		mock := newMockS3Client()
+		mock.getErr = errors.New("injected staged read failure")
+		client := newTestClient(mock)
+
+		stream, err := client.OpenStream(context.Background(), "out.jsonl", testFolderName)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		w, ok := stream.(*s3StreamWriter)
+		if !ok {
+			t.Fatalf("unexpected stream writer type %T", stream)
+		}
+		if _, err := w.Write([]byte("data")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := w.Commit(ctx); err == nil {
+			t.Fatal("expected commit to fail")
+		}
+		if _, ok := mock.objects[w.stagingKey]; ok {
+			t.Fatalf("failed commit left staged object %q", w.stagingKey)
+		}
+		if len(mock.objects) != 0 {
+			t.Fatalf("failed commit left objects: %v", mock.objects)
 		}
 	})
 
@@ -980,6 +1054,34 @@ func TestOpenStream(t *testing.T) {
 			t.Errorf("expected ErrFileExists, got %v", err)
 		}
 	})
+}
+
+func TestOpenStream_UsesIndependentShortStagingKey(t *testing.T) {
+	mock := newMockS3Client()
+	client := newTestClient(mock)
+	longFileName := "file_" + strings.Repeat("x", 1000) + ".wav"
+
+	stream, err := client.OpenStream(context.Background(), longFileName, testFolderName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, ok := stream.(*s3StreamWriter)
+	if !ok {
+		t.Fatalf("unexpected stream writer type %T", stream)
+	}
+	wantPrefix := testFolderName + "/.staging-"
+	if !strings.HasPrefix(w.stagingKey, wantPrefix) {
+		t.Fatalf("staging key = %q, want prefix %q", w.stagingKey, wantPrefix)
+	}
+	if len(w.stagingKey) >= 1024 {
+		t.Fatalf("staging key length = %d, want less than 1024", len(w.stagingKey))
+	}
+	if strings.Contains(w.stagingKey, longFileName) {
+		t.Fatalf("staging key contains final file name: %q", w.stagingKey)
+	}
+	if err := w.Abort(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // openSmallPartStream opens a stream whose commit takes the multipart copy
