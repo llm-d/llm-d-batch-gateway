@@ -13,3 +13,6 @@ benchmarks/results/*
 .dispatcher-sim-port-forward.pid
 *.DS_Store
 .idea/
+# One-off overlays benchmarks/setup.sh renders to pick the served model; a killed
+# run can leave one behind.
+benchmarks/manifests/.vllm-model.*
