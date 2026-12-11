@@ -4,6 +4,10 @@
 #
 # Required environment:
 #   VERSION       Git tag (e.g. v1.0.0)
+# Optional environment:
+#   DRY_RUN       Set to true to package and checksum without publishing
+#
+# Required for publishing (DRY_RUN=false, the default):
 #   GITHUB_TOKEN  Token for helm registry login to ghcr.io
 #   GITHUB_ACTOR  Username for registry login (e.g. github.actor in Actions)
 #
@@ -13,9 +17,15 @@
 set -euo pipefail
 
 VERSION="${VERSION:?VERSION is required (e.g. v1.0.0)}"
+DRY_RUN="${DRY_RUN:-false}"
 CHART_VERSION="${VERSION#v}"
 export VERSION
 export CHART_VERSION
+
+if [[ "${DRY_RUN}" != "true" && "${DRY_RUN}" != "false" ]]; then
+  echo "DRY_RUN must be either true or false" >&2
+  exit 1
+fi
 
 HELM_OCI_REGISTRY='oci://ghcr.io/llm-d/charts'
 
@@ -38,6 +48,14 @@ yq -i '.version = strenv(CHART_VERSION) | .appVersion = strenv(CHART_VERSION)' c
 helm package charts/batch-gateway -d release/
 
 (cd release && sha256sum "batch-gateway-${CHART_VERSION}.tgz" >> SHA256SUMS && cat SHA256SUMS)
+
+if [[ "${DRY_RUN}" == "true" ]]; then
+  echo "Dry run: Helm chart packaged and checksummed; registry publish skipped."
+  exit 0
+fi
+
+: "${GITHUB_TOKEN:?GITHUB_TOKEN is required when DRY_RUN=false}"
+: "${GITHUB_ACTOR:?GITHUB_ACTOR is required when DRY_RUN=false}"
 
 echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 helm push "release/batch-gateway-${CHART_VERSION}.tgz" "${HELM_OCI_REGISTRY}"

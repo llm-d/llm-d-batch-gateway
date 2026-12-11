@@ -1,4 +1,5 @@
-# Release workflow: triggered by a v*.*.* tag created via scripts/generate-release.sh.
+# Release workflow: publishes from a v*.*.* tag created via scripts/generate-release.sh,
+# or rehearses an immutable release plan through the manual dry-run entry point.
 # Builds multi-arch binaries (.tar.gz), builds and pushes Docker images, packages and
 # publishes the Helm chart to GHCR, then creates the GitHub Release with generated notes.
 # Docker images are built before the Helm chart so image references are always resolvable.
@@ -9,170 +10,68 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to rehearse (for example, v1.2.0-rc.1)'
+        required: true
+        type: string
+      source_sha:
+        description: 'Exact 40-character Batch Gateway source SHA from the release plan'
+        required: true
+        type: string
+      plan_sha256:
+        description: 'SHA-256 identity of the immutable llm-d release plan'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and verify without pushing or publishing'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: batch-gateway-release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  verify-tag-on-allowed-branch:
-    name: Verify tag is on main or a release-vX.Y.Z branch
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
+  publish-tag:
+    name: Publish tagged release
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      repository: ${{ github.repository }}
+      version: ${{ github.ref_name }}
+      source_sha: ${{ github.sha }}
+      dry_run: false
 
-      - name: Ensure tagged commit is reachable from main or release-vX.Y.Z
+  dry-run:
+    name: Rehearse planned release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      repository: ${{ github.repository }}
+      version: ${{ inputs.version }}
+      source_sha: ${{ inputs.source_sha }}
+      plan_sha256: ${{ inputs.plan_sha256 }}
+      dry_run: true
+
+  reject-manual-publish:
+    name: Reject manual publishing
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce tag-only publishing
         run: |
-          git fetch origin
-          TAG="${{ github.ref_name }}"
-          TAG_SHA="${GITHUB_SHA}"
-          if git merge-base --is-ancestor "$TAG_SHA" "origin/main" 2>/dev/null; then
-            echo "Tag is reachable from origin/main."
-            exit 0
-          fi
-          matched_branch=""
-          while IFS= read -r ref; do
-            [ -z "$ref" ] && continue
-            if git merge-base --is-ancestor "$TAG_SHA" "$ref" 2>/dev/null; then
-              echo "Tag is reachable from ${ref}."
-              matched_branch="$ref"
-              break
-            fi
-          done < <(git branch -r | sed 's/^[ *]*//' | grep -E '^origin/release-v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$' || true)
-          if [ -z "$matched_branch" ]; then
-            echo "::error::Release tags must point to a commit on main or on an origin/release-vX.Y.Z branch (same naming as a version tag)."
-            exit 1
-          fi
-
-          # Validate that the tag version matches the release branch's major.minor.
-          branch_name="${matched_branch#origin/}"
-          branch_ver="${branch_name#release-}"
-          branch_major=$(echo "$branch_ver" | cut -d. -f1 | sed 's/^v//')
-          branch_minor=$(echo "$branch_ver" | cut -d. -f2)
-          tag_major=$(echo "$TAG" | cut -d. -f1 | sed 's/^v//')
-          tag_minor=$(echo "$TAG" | cut -d. -f2)
-          if [ "$tag_major" != "$branch_major" ] || [ "$tag_minor" != "$branch_minor" ]; then
-            echo "::error::Tag ${TAG} has major.minor v${tag_major}.${tag_minor} but branch ${branch_name} expects v${branch_major}.${branch_minor}.*"
-            exit 1
-          fi
-          echo "Tag ${TAG} matches release line v${branch_major}.${branch_minor}.*"
-
-  build-binaries:
-    name: Build binaries
-    needs: verify-tag-on-allowed-branch
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      - name: Build release binaries (linux/amd64)
-        run: GOOS=linux GOARCH=amd64 make build-release
-      - name: Build release binaries (linux/arm64)
-        run: GOOS=linux GOARCH=arm64 make build-release
-
-      - name: Upload release binaries
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-binaries
-          path: bin/batch-gateway-*
-
-  build-images:
-    name: Build and push Docker images
-    needs: verify-tag-on-allowed-branch
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        run: |
-          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          echo "build_date=${BUILD_DATE}" >> $GITHUB_OUTPUT
-
-      - name: Build and push Docker images
-        uses: docker/bake-action@v7
-        with:
-          files: docker-bake.hcl
-          targets: default
-          push: true
-        env:
-          REGISTRY: ghcr.io/llm-d
-          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
-          VERSION: ${{ github.ref_name }}
-          TAG: ${{ github.ref_name }}
-
-      - name: Output image tags
-        run: |
-          echo "Images pushed:"
-          echo "  - ghcr.io/llm-d/batch-gateway-apiserver:${{ github.ref_name }}"
-          echo "  - ghcr.io/llm-d/batch-gateway-processor:${{ github.ref_name }}"
-          echo "  - ghcr.io/llm-d/batch-gateway-gc:${{ github.ref_name }}"
-
-  release:
-    name: Create release
-    needs: [build-binaries, build-images]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Download release binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: release-binaries
-          path: dist/binaries
-
-      - name: Package binaries as tar.gz (preserves execute bit on extract)
-        run: make package-release
-
-      - name: Install Helm
-        uses: azure/setup-helm@v5
-        with:
-          version: '4.3.2'
-
-      - name: Install yq
-        uses: frenck/action-setup-yq@v1.0.2
-        with:
-          version: v4.52.4
-
-      - name: Package and publish Helm chart
-        env:
-          VERSION: ${{ github.ref_name }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
-        run: make publish-helm-chart
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: release/*
-          draft: false
-          make_latest: legacy
-          prerelease: ${{ contains(github.ref_name, '-') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          echo '::error::Manual publishing is disabled. Push an approved release tag.'
+          exit 1

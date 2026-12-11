@@ -18,6 +18,14 @@ variable "VERSION" {
   default = "dev"
 }
 
+variable "EXPORT_CACHE" {
+  default = "true"
+}
+
+variable "DRY_RUN" {
+  default = "false"
+}
+
 # Docker metadata for labels
 variable "SOURCE_REPO" {
   default = "https://github.com/llm-d/llm-d-batch-gateway"
@@ -42,6 +50,10 @@ target "apiserver" {
     "${REGISTRY}/batch-gateway-apiserver:${TAG}",
   ]
 
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-apiserver.oci.tar"
+  ] : []
+
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"
     "org.opencontainers.image.source"        = "${SOURCE_REPO}"
@@ -56,9 +68,9 @@ target "apiserver" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-apiserver:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-apiserver:buildcache,mode=max"
-  ]
+  ] : []
 }
 
 # Batch Processor target
@@ -75,6 +87,10 @@ target "processor" {
     "${REGISTRY}/batch-gateway-processor:${TAG}",
   ]
 
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-processor.oci.tar"
+  ] : []
+
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"
     "org.opencontainers.image.source"        = "${SOURCE_REPO}"
@@ -89,9 +105,9 @@ target "processor" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-processor:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-processor:buildcache,mode=max"
-  ]
+  ] : []
 }
 
 # Garbage Collector target
@@ -108,6 +124,10 @@ target "gc" {
     "${REGISTRY}/batch-gateway-gc:${TAG}",
   ]
 
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-gc.oci.tar"
+  ] : []
+
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"
     "org.opencontainers.image.source"        = "${SOURCE_REPO}"
@@ -122,7 +142,7 @@ target "gc" {
   cache-from = [
     "type=registry,ref=${REGISTRY}/batch-gateway-gc:buildcache"
   ]
-  cache-to = [
+  cache-to = EXPORT_CACHE == "true" ? [
     "type=registry,ref=${REGISTRY}/batch-gateway-gc:buildcache,mode=max"
-  ]
+  ] : []
 }

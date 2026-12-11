@@ -1,0 +1,350 @@
+# Shared Batch Gateway release implementation. Tag publishing and manual
+# rehearsal call the same build graph; dry_run only disables side effects.
+
+name: Reusable release
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: 'Repository containing the source commit'
+        required: false
+        default: 'llm-d/llm-d-batch-gateway'
+        type: string
+      version:
+        description: 'Release version'
+        required: true
+        type: string
+      source_sha:
+        description: 'Exact source SHA to build'
+        required: true
+        type: string
+      plan_sha256:
+        description: 'SHA-256 identity of the immutable release plan'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Build and verify without publishing'
+        required: true
+        type: boolean
+
+# The caller sets the permission ceiling: read-only for rehearsal and
+# contents/packages write for a tag-triggered release.
+
+jobs:
+  validate:
+    name: Validate release source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate contract inputs
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$REPOSITORY" != 'llm-d/llm-d-batch-gateway' && "$REPOSITORY" != "$CALLER_REPOSITORY" ]]; then
+            echo '::error::repository must be llm-d/llm-d-batch-gateway or the caller repository'
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != 'true' && "$REPOSITORY" != "$CALLER_REPOSITORY" ]]; then
+            echo '::error::publishing is only allowed from the repository being released'
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo '::error::version must match vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N'
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::source_sha must be a lowercase, full 40-character Git SHA'
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == 'true' && ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::a dry run requires a lowercase, 64-character plan SHA-256'
+            exit 1
+          fi
+          if [[ -n "$PLAN_SHA256" && ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::plan_sha256 must be a lowercase, 64-character SHA-256 value'
+            exit 1
+          fi
+
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify source identity and release lineage
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          actual_sha=$(git rev-parse HEAD)
+          if [[ "$actual_sha" != "$SOURCE_SHA" ]]; then
+            echo "::error::Checked out ${actual_sha}, expected ${SOURCE_SHA}"
+            exit 1
+          fi
+
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          if git merge-base --is-ancestor "$SOURCE_SHA" origin/main 2>/dev/null; then
+            echo "${SOURCE_SHA} is reachable from origin/main."
+            exit 0
+          fi
+
+          matched_branch=''
+          while IFS= read -r ref; do
+            [[ -z "$ref" ]] && continue
+            if git merge-base --is-ancestor "$SOURCE_SHA" "$ref" 2>/dev/null; then
+              matched_branch="$ref"
+              break
+            fi
+          done < <(git for-each-ref --format='%(refname:short)' \
+            'refs/remotes/origin/release-v*')
+
+          if [[ -z "$matched_branch" ]]; then
+            if [[ "$DRY_RUN" == 'true' ]]; then
+              echo '::warning::Source is not yet on main or a release branch; allowed for a non-publishing rehearsal only.'
+              exit 0
+            fi
+            echo '::error::A published release must be reachable from main or a release-vX.Y.Z branch.'
+            exit 1
+          fi
+
+          branch_version=${matched_branch#origin/release-v}
+          branch_major=${branch_version%%.*}
+          branch_rest=${branch_version#*.}
+          branch_minor=${branch_rest%%.*}
+          requested_version=${VERSION#v}
+          requested_major=${requested_version%%.*}
+          requested_rest=${requested_version#*.}
+          requested_minor=${requested_rest%%.*}
+          if [[ "$branch_major" != "$requested_major" || "$branch_minor" != "$requested_minor" ]]; then
+            echo "::error::${VERSION} does not match release line ${matched_branch}."
+            exit 1
+          fi
+          echo "${SOURCE_SHA} is reachable from ${matched_branch}."
+
+  build-binaries:
+    name: Build release binaries
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build linux/amd64 binaries
+        run: GOOS=linux GOARCH=amd64 make build-release
+
+      - name: Build linux/arm64 binaries
+        run: GOOS=linux GOARCH=arm64 make build-release
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries
+          path: bin/batch-gateway-*
+          if-no-files-found: error
+
+  build-images:
+    name: Build release images
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Capture build date
+        id: metadata
+        run: echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      - name: Build multi-platform images
+        id: images
+        uses: docker/bake-action@v7
+        with:
+          files: docker-bake.hcl
+          targets: default
+          push: ${{ !inputs.dry_run }}
+        env:
+          REGISTRY: ghcr.io/llm-d
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.version }}
+          COMMIT_SHA: ${{ inputs.source_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          EXPORT_CACHE: ${{ !inputs.dry_run }}
+
+      - name: Save image build metadata
+        if: ${{ inputs.dry_run }}
+        env:
+          IMAGE_METADATA: ${{ steps.images.outputs.metadata }}
+        run: printf '%s\n' "$IMAGE_METADATA" > image-metadata.json
+
+      - name: Upload image build metadata
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-build-metadata
+          path: image-metadata.json
+          if-no-files-found: error
+
+      - name: Report published image tags
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo 'Images pushed:'
+          echo "  - ghcr.io/llm-d/batch-gateway-apiserver:${VERSION}"
+          echo "  - ghcr.io/llm-d/batch-gateway-processor:${VERSION}"
+          echo "  - ghcr.io/llm-d/batch-gateway-gc:${VERSION}"
+
+  package-release:
+    name: Package release artifacts
+    needs: [validate, build-binaries, build-images]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up Go for dependency evidence
+        if: ${{ inputs.dry_run }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download release binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: release-binaries
+          path: dist/binaries
+
+      - name: Download image build metadata
+        if: ${{ inputs.dry_run }}
+        uses: actions/download-artifact@v8
+        with:
+          name: image-build-metadata
+          path: dist/image-metadata
+
+      - name: Package binaries
+        run: make package-release
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: '4.3.2'
+
+      - name: Install yq
+        uses: frenck/action-setup-yq@v1.0.2
+        with:
+          version: v4.52.4
+
+      - name: Package Helm chart without publishing
+        if: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: 'true'
+        run: make publish-helm-chart
+
+      - name: Package and publish Helm chart
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: 'false'
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: make publish-helm-chart
+
+      - name: Record Go dependency graph
+        if: ${{ inputs.dry_run }}
+        run: go list -m -json all | jq -s '.' > release/go-modules.json
+
+      - name: Generate machine-readable release evidence
+        if: ${{ inputs.dry_run }}
+        env:
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/generate_release_evidence.py \
+            --repository '${{ inputs.repository }}' \
+            --version '${{ inputs.version }}' \
+            --source-sha '${{ inputs.source_sha }}' \
+            --plan-sha256 '${{ inputs.plan_sha256 }}' \
+            --mode dry-run \
+            --release-dir release \
+            --image-metadata dist/image-metadata/image-metadata.json \
+            --dependencies release/go-modules.json \
+            --workflow-run-url "$WORKFLOW_RUN_URL" \
+            --output release/release-evidence.json
+
+      - name: Upload rehearsal bundle
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-rehearsal-${{ inputs.version }}
+          path: release/*
+          if-no-files-found: error
+
+      - name: Summarize rehearsal
+        if: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+        run: |
+          {
+            echo '## Batch Gateway release rehearsal'
+            echo
+            echo "- Version: \`${VERSION}\`"
+            echo "- Source SHA: \`${SOURCE_SHA}\`"
+            echo "- Plan SHA-256: \`${PLAN_SHA256}\`"
+            echo '- Result: binaries, images, and Helm chart built successfully'
+            echo '- Publishing: disabled (no registry login, push, or GitHub Release)'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.version }}
+          generate_release_notes: true
+          files: release/*
+          draft: false
+          make_latest: legacy
+          prerelease: ${{ contains(inputs.version, '-') }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
