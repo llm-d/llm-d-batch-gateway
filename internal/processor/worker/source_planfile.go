@@ -406,7 +406,11 @@ func (s *PlanFileSource) mergeHeaders(headers map[string]string, modelID string)
 	}
 
 	if s.cfg.SendFairnessHeader && s.tenantID != "" {
-		if _, exists := headers[fairnessIDHeader]; !exists {
+		// A fairness ID the caller forwarded under either name is kept as is.
+		_, current := headers[fairnessIDCurrentHeader]
+		_, alias := headers[fairnessIDHeader]
+		if !current && !alias {
+			headers[fairnessIDCurrentHeader] = s.tenantID
 			headers[fairnessIDHeader] = s.tenantID
 		}
 	}
