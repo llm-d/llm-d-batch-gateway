@@ -22,6 +22,10 @@ variable "EXPORT_CACHE" {
   default = "true"
 }
 
+variable "DRY_RUN" {
+  default = "false"
+}
+
 # Docker metadata for labels
 variable "SOURCE_REPO" {
   default = "https://github.com/llm-d/llm-d-batch-gateway"
@@ -45,6 +49,10 @@ target "apiserver" {
     # Tag with version (could be 'latest', a release tag like 'v1.0.0', or 'dev')
     "${REGISTRY}/batch-gateway-apiserver:${TAG}",
   ]
+
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-apiserver.oci.tar"
+  ] : []
 
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"
@@ -79,6 +87,10 @@ target "processor" {
     "${REGISTRY}/batch-gateway-processor:${TAG}",
   ]
 
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-processor.oci.tar"
+  ] : []
+
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"
     "org.opencontainers.image.source"        = "${SOURCE_REPO}"
@@ -111,6 +123,10 @@ target "gc" {
     # Tag with version (could be 'latest', a release tag like 'v1.0.0', or 'dev')
     "${REGISTRY}/batch-gateway-gc:${TAG}",
   ]
+
+  output = DRY_RUN == "true" ? [
+    "type=oci,dest=/tmp/batch-gateway-gc.oci.tar"
+  ] : []
 
   labels = {
     "org.opencontainers.image.created"       = "${BUILD_DATE}"

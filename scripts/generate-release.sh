@@ -9,23 +9,23 @@
 #                 gh api repos/{owner}/{repo}/commits/main --jq '.sha'
 #                 gh api repos/{owner}/{repo}/commits/<branch> --jq '.sha'
 #                 gh pr view <number> --json mergeCommit --jq '.mergeCommit.oid'
-#   version     Semver version: vX.Y.Z for a final release, or vX.Y.Z-<pre-release>
-#               for a pre-release (e.g. v0.4.0-rc1, v1.0.0-alpha.1).
+#   version     Contract version: vX.Y.Z for a final release, or vX.Y.Z-rc.N
+#               for a release candidate (e.g. v0.4.0-rc.1).
 #               The 'v' prefix is added automatically if omitted.
 #
 # Behavior:
 #   Final release (e.g. v0.1.9):
 #     - Creates branch release-v0.1.9 from <commit-sha>
 #     - Creates tag v0.1.9 on <commit-sha>
-#   Pre-release (e.g. v0.1.9-rc1):
-#     - Creates tag v0.1.9-rc1 on <commit-sha> (expected to be on main)
+#   Pre-release (e.g. v0.1.9-rc.1):
+#     - Creates tag v0.1.9-rc.1 on <commit-sha> (expected to be on main)
 #     - No branch is created
 #
 # Pushing the tag triggers the Release workflow (create-release.yml).
 #
 # Examples:
 #   ./scripts/generate-release.sh abc1234 0.4.0       # final release
-#   ./scripts/generate-release.sh abc1234 v0.4.0-rc1  # pre-release
+#   ./scripts/generate-release.sh abc1234 v0.4.0-rc.1  # pre-release
 
 set -euo pipefail
 
@@ -33,19 +33,19 @@ usage() {
     echo "Usage: $0 <commit-sha> <version>"
     echo ""
     echo "Creates a version tag on GitHub. For final releases (vX.Y.Z), also creates"
-    echo "a release-vX.Y.Z branch. Pre-releases (vX.Y.Z-<suffix>) only create a tag."
+    echo "a release-vX.Y.Z branch. Release candidates (vX.Y.Z-rc.N) only create a tag."
     echo ""
     echo "Arguments:"
     echo "  commit-sha  Commit SHA (full or abbreviated) to release from."
     echo "              Get it from GitHub without a local clone:"
     echo "                gh api repos/{owner}/{repo}/commits/main --jq '.sha'"
     echo "                gh pr view <number> --json mergeCommit --jq '.mergeCommit.oid'"
-    echo "  version     vX.Y.Z (final) or vX.Y.Z-<pre-release> (e.g. v0.4.0-rc1, v1.0.0-alpha.1)."
+    echo "  version     vX.Y.Z (final) or vX.Y.Z-rc.N (e.g. v0.4.0-rc.1)."
     echo "              The 'v' prefix is added automatically if omitted."
     echo ""
     echo "Examples:"
     echo "  $0 abc1234 0.4.0        # final: creates release-v0.4.0 branch + tag"
-    echo "  $0 abc1234 v0.4.0-rc1   # pre-release: tag only, no branch"
+    echo "  $0 abc1234 v0.4.0-rc.1  # pre-release: tag only, no branch"
     exit 1
 }
 
@@ -67,9 +67,9 @@ if [[ ! "$VERSION" =~ ^v ]]; then
     VERSION="v${VERSION}"
 fi
 
-# Validate semver-like format (vX.Y.Z or vX.Y.Z-<pre-release> e.g. v0.4.0-rc1, v1.0.0-alpha.1)
-if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
-    echo "Error: version must be vX.Y.Z or vX.Y.Z-<pre-release> (e.g. v0.4.0, v0.4.0-rc1, v1.0.0-alpha.1) (got: ${VERSION})" >&2
+# Validate the llm-d release contract: vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N.
+if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+    echo "Error: version must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N (e.g. v0.4.0, v0.4.0-rc.1) (got: ${VERSION})" >&2
     exit 1
 fi
 

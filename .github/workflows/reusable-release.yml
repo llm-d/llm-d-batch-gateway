@@ -1,37 +1,40 @@
-# Rehearse the Batch Gateway release contract at an exact source commit without
-# creating tags, logging in to a registry, pushing artifacts, or publishing a
-# GitHub Release. The caller is expected to supply values from an immutable
-# llm-d release plan.
+# Shared Batch Gateway release implementation. Tag publishing and manual
+# rehearsal call the same build graph; dry_run only disables side effects.
 
-name: Reusable release dry run
+name: Reusable release
 
 on:
   workflow_call:
     inputs:
       repository:
-        description: 'Repository containing the planned source commit'
+        description: 'Repository containing the source commit'
         required: false
         default: 'llm-d/llm-d-batch-gateway'
         type: string
       version:
-        description: 'Planned llm-d release version'
+        description: 'Release version'
         required: true
         type: string
       source_sha:
-        description: 'Exact source SHA recorded in the release plan'
+        description: 'Exact source SHA to build'
         required: true
         type: string
       plan_sha256:
         description: 'SHA-256 identity of the immutable release plan'
-        required: true
+        required: false
+        default: ''
         type: string
+      dry_run:
+        description: 'Build and verify without publishing'
+        required: true
+        type: boolean
 
-permissions:
-  contents: read
+# The caller sets the permission ceiling: read-only for rehearsal and
+# contents/packages write for a tag-triggered release.
 
 jobs:
   validate:
-    name: Validate planned source
+    name: Validate release source
     runs-on: ubuntu-latest
     steps:
       - name: Validate contract inputs
@@ -41,9 +44,14 @@ jobs:
           VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [[ "$REPOSITORY" != 'llm-d/llm-d-batch-gateway' && "$REPOSITORY" != "$CALLER_REPOSITORY" ]]; then
             echo '::error::repository must be llm-d/llm-d-batch-gateway or the caller repository'
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != 'true' && "$REPOSITORY" != "$CALLER_REPOSITORY" ]]; then
+            echo '::error::publishing is only allowed from the repository being released'
             exit 1
           fi
           if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
@@ -54,12 +62,16 @@ jobs:
             echo '::error::source_sha must be a lowercase, full 40-character Git SHA'
             exit 1
           fi
-          if [[ ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+          if [[ "$DRY_RUN" == 'true' && ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::a dry run requires a lowercase, 64-character plan SHA-256'
+            exit 1
+          fi
+          if [[ -n "$PLAN_SHA256" && ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo '::error::plan_sha256 must be a lowercase, 64-character SHA-256 value'
             exit 1
           fi
 
-      - name: Checkout exact planned source
+      - name: Checkout exact source
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
@@ -71,6 +83,7 @@ jobs:
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
           VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           actual_sha=$(git rev-parse HEAD)
           if [[ "$actual_sha" != "$SOURCE_SHA" ]]; then
@@ -95,8 +108,12 @@ jobs:
             'refs/remotes/origin/release-v*')
 
           if [[ -z "$matched_branch" ]]; then
-            echo '::warning::Source is not yet reachable from main or a release branch. This is permitted for a non-publishing rehearsal only.'
-            exit 0
+            if [[ "$DRY_RUN" == 'true' ]]; then
+              echo '::warning::Source is not yet on main or a release branch; allowed for a non-publishing rehearsal only.'
+              exit 0
+            fi
+            echo '::error::A published release must be reachable from main or a release-vX.Y.Z branch.'
+            exit 1
           fi
 
           branch_version=${matched_branch#origin/release-v}
@@ -118,7 +135,7 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact planned source
+      - name: Checkout exact source
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
@@ -144,11 +161,11 @@ jobs:
           if-no-files-found: error
 
   build-images:
-    name: Build release images without publishing
+    name: Build release images
     needs: validate
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact planned source
+      - name: Checkout exact source
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
@@ -161,54 +178,72 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Log in to GitHub Container Registry
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
       - name: Capture build date
         id: metadata
         run: echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
 
-      - name: Build multi-platform OCI images
+      - name: Build multi-platform images
         id: images
         uses: docker/bake-action@v7
         with:
           files: docker-bake.hcl
           targets: default
-          push: false
-          set: |
-            apiserver.output=type=oci,dest=/tmp/batch-gateway-apiserver.oci.tar
-            processor.output=type=oci,dest=/tmp/batch-gateway-processor.oci.tar
-            gc.output=type=oci,dest=/tmp/batch-gateway-gc.oci.tar
+          push: ${{ !inputs.dry_run }}
         env:
           REGISTRY: ghcr.io/llm-d
           BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
           VERSION: ${{ inputs.version }}
           TAG: ${{ inputs.version }}
           COMMIT_SHA: ${{ inputs.source_sha }}
-          EXPORT_CACHE: 'false'
+          DRY_RUN: ${{ inputs.dry_run }}
+          EXPORT_CACHE: ${{ !inputs.dry_run }}
 
       - name: Save image build metadata
+        if: ${{ inputs.dry_run }}
         env:
           IMAGE_METADATA: ${{ steps.images.outputs.metadata }}
         run: printf '%s\n' "$IMAGE_METADATA" > image-metadata.json
 
       - name: Upload image build metadata
+        if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v7
         with:
           name: image-build-metadata
           path: image-metadata.json
           if-no-files-found: error
 
+      - name: Report published image tags
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo 'Images pushed:'
+          echo "  - ghcr.io/llm-d/batch-gateway-apiserver:${VERSION}"
+          echo "  - ghcr.io/llm-d/batch-gateway-processor:${VERSION}"
+          echo "  - ghcr.io/llm-d/batch-gateway-gc:${VERSION}"
+
   package-release:
-    name: Package artifacts and evidence
+    name: Package release artifacts
     needs: [validate, build-binaries, build-images]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact planned source
+      - name: Checkout exact source
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
-      - name: Set up Go
+      - name: Set up Go for dependency evidence
+        if: ${{ inputs.dry_run }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -220,6 +255,7 @@ jobs:
           path: dist/binaries
 
       - name: Download image build metadata
+        if: ${{ inputs.dry_run }}
         uses: actions/download-artifact@v8
         with:
           name: image-build-metadata
@@ -239,15 +275,27 @@ jobs:
           version: v4.52.4
 
       - name: Package Helm chart without publishing
+        if: ${{ inputs.dry_run }}
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: 'true'
         run: make publish-helm-chart
 
+      - name: Package and publish Helm chart
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: 'false'
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: make publish-helm-chart
+
       - name: Record Go dependency graph
+        if: ${{ inputs.dry_run }}
         run: go list -m -json all | jq -s '.' > release/go-modules.json
 
       - name: Generate machine-readable release evidence
+        if: ${{ inputs.dry_run }}
         env:
           WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -264,6 +312,7 @@ jobs:
             --output release/release-evidence.json
 
       - name: Upload rehearsal bundle
+        if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v7
         with:
           name: release-rehearsal-${{ inputs.version }}
@@ -271,6 +320,7 @@ jobs:
           if-no-files-found: error
 
       - name: Summarize rehearsal
+        if: ${{ inputs.dry_run }}
         env:
           VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
@@ -283,5 +333,18 @@ jobs:
             echo "- Source SHA: \`${SOURCE_SHA}\`"
             echo "- Plan SHA-256: \`${PLAN_SHA256}\`"
             echo '- Result: binaries, images, and Helm chart built successfully'
-            echo '- Publishing: disabled (no tag, registry login, push, or GitHub Release)'
+            echo '- Publishing: disabled (no registry login, push, or GitHub Release)'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.version }}
+          generate_release_notes: true
+          files: release/*
+          draft: false
+          make_latest: legacy
+          prerelease: ${{ contains(inputs.version, '-') }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

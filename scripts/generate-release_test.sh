@@ -5,7 +5,7 @@
 #
 # Covers the release-driving logic that performs irreversible remote writes:
 #   - final release (vX.Y.Z)        -> branch + tag
-#   - pre-release   (vX.Y.Z-<pre>)  -> tag only, no branch
+#   - pre-release   (vX.Y.Z-rc.N)   -> tag only, no branch
 #   - abbreviated SHA is resolved to the full 40-char SHA before create-ref
 #   - malformed SHA/version bail before any gh api call
 
@@ -87,13 +87,13 @@ fi
 teardown_stub
 
 # --- pre-release: tag only, no branch ---
-run_script "$RESOLVED_SHA" "v1.2.3-rc1"
+run_script "$RESOLVED_SHA" "v1.2.3-rc.1"
 if [ "$STATUS" -eq 0 ] \
-    && grep -q "git/refs --method POST -f ref=refs/tags/v1.2.3-rc1 -f sha=${RESOLVED_SHA}" "$GH_LOG" \
+    && grep -q "git/refs --method POST -f ref=refs/tags/v1.2.3-rc.1 -f sha=${RESOLVED_SHA}" "$GH_LOG" \
     && ! grep -q "ref=refs/heads/" "$GH_LOG"; then
-    pass "pre-release v1.2.3-rc1 creates tag only, no branch"
+    pass "pre-release v1.2.3-rc.1 creates tag only, no branch"
 else
-    fail "pre-release v1.2.3-rc1 creates tag only, no branch"
+    fail "pre-release v1.2.3-rc.1 creates tag only, no branch"
 fi
 teardown_stub
 
@@ -123,6 +123,15 @@ if [ "$STATUS" -ne 0 ] && ! grep -q '^api' "$GH_LOG"; then
     pass "malformed version bails before any gh api call"
 else
     fail "malformed version bails before any gh api call"
+fi
+teardown_stub
+
+# --- legacy pre-release spelling is outside the shared release contract ---
+run_script "$RESOLVED_SHA" "v1.2.3-rc1"
+if [ "$STATUS" -ne 0 ] && ! grep -q '^api' "$GH_LOG"; then
+    pass "legacy rc1 spelling is rejected before any gh api call"
+else
+    fail "legacy rc1 spelling is rejected before any gh api call"
 fi
 teardown_stub
 
