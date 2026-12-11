@@ -203,6 +203,13 @@ func doTestBatchCancelBeforeProcessing(t *testing.T) {
 // trimmed output (no headers).
 func psqlExec(t *testing.T, sql string) string {
 	t.Helper()
+	return psqlExecIn(t, testDBName, sql)
+}
+
+// psqlExecIn runs sql against database db through psql in the PostgreSQL pod
+// and returns the trimmed output.
+func psqlExecIn(t *testing.T, db, sql string) string {
+	t.Helper()
 
 	podName := testDBPod
 	if podName == "" {
@@ -214,7 +221,7 @@ func psqlExec(t *testing.T, sql string) string {
 	}
 	cmd := fmt.Sprintf(
 		`PGPASSWORD="${POSTGRESQL_PASSWORD:-$(cat "$POSTGRES_PASSWORD_FILE" 2>/dev/null)}" psql -U '%s' -d '%s' -t -A -c %q`,
-		testDBUser, testDBName, sql,
+		testDBUser, db, sql,
 	)
 	out, err := exec.Command("kubectl", "exec",
 		podName,

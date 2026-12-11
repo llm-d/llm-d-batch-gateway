@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/logging"
 )
 
@@ -123,9 +124,9 @@ func newEventPool(ctx context.Context, config *PostgreSQLConfig) (*pgxpool.Pool,
 		return nil, err
 	}
 
-	if _, err := pool.Exec(ctx, batchSchemaSql); err != nil {
+	if err := migrate.Check(ctx, pool); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("failed to apply batch events schema: %w", err)
+		return nil, err
 	}
 
 	return pool, nil

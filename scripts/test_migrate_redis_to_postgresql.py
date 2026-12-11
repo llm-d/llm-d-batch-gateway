@@ -416,9 +416,11 @@ POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL")
 @unittest.skipUnless(psycopg and POSTGRES_URL, "needs psycopg and TEST_POSTGRES_URL")
 class RealPostgresTest(unittest.TestCase):
     """The schema check, INSERT, conflict handling and rollback against a real
-    PostgreSQL, with the tables created from the gateway's own schema files."""
+    PostgreSQL, with the tables created from the gateway's own migrations."""
 
-    SCHEMA_DIR = Path(__file__).resolve().parent.parent / "internal" / "database" / "postgresql"
+    MIGRATIONS_DIR = (
+        Path(__file__).resolve().parent.parent / "internal" / "database" / "postgresql" / "migrate" / "migrations"
+    )
 
     def setUp(self):
         self.schema = f"migrate_test_{uuid.uuid4().hex[:12]}"
@@ -426,8 +428,8 @@ class RealPostgresTest(unittest.TestCase):
             admin.execute(f"CREATE SCHEMA {self.schema}")
         self.addCleanup(self.drop_schema)
         with self.sql() as gateway:
-            for name in ("batch_schema.sql", "file_schema.sql"):
-                gateway.execute((self.SCHEMA_DIR / name).read_text())
+            for migration in sorted(self.MIGRATIONS_DIR.glob("*.sql")):
+                gateway.execute(migration.read_text())
         self.connection = self.sql()
         self.addCleanup(self.connection.close)
 

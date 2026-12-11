@@ -15,6 +15,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/apiserver/common"
 	dbapi "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/converter"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
@@ -41,6 +42,7 @@ func TestCancelBatchConcurrentWritesPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := context.Background()
 	cfg := &postgresql.PostgreSQLConfig{Url: url}
 

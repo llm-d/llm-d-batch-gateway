@@ -27,6 +27,7 @@ import (
 
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 )
 
@@ -35,6 +36,7 @@ func TestResumableMarkerFencesStaleGCReadPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := context.Background()
 	const processorID = "dead-processor"
 

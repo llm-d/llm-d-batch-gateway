@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 )
 
 // resumablePgEnv bundles the real clients and pool the pg-backed tests use.
@@ -50,6 +51,7 @@ func newResumablePgEnv(t *testing.T) *resumablePgEnv {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := context.Background()
 
 	cfg := &PostgreSQLConfig{Url: url}
@@ -904,8 +906,8 @@ func TestResumableEntryQueriesPG(t *testing.T) {
 }
 
 // TestSchemaBackfillSkipsRequeuedRows verifies that the migration backfill —
-// which hands ownerless in-flight rows to the 'pre-migration' sentinel and
-// runs on every client initialization — leaves requeued resumable rows alone:
+// which hands ownerless in-flight rows to the 'pre-migration' sentinel when
+// an existing database is adopted — leaves requeued resumable rows alone:
 // such a row legitimately has no owner while it waits for the next dequeue,
 // and stamping it would make it unclaimable until the reconciler's next
 // cycle.
@@ -920,12 +922,9 @@ func TestSchemaBackfillSkipsRequeuedRows(t *testing.T) {
 		t.Fatalf("RequeueResumableOrphan: %v", err)
 	}
 
-	// Any pod (re)starting runs the embedded schema, backfill included.
-	batchDB, err := NewPostgresBatchDBClient(env.ctx, &PostgreSQLConfig{Url: env.url})
-	if err != nil {
-		t.Fatalf("NewPostgresBatchDBClient (schema re-run): %v", err)
-	}
-	t.Cleanup(func() { _ = batchDB.Close() })
+	// Adopting a database created before migrations were versioned runs
+	// the whole schema over the live tables, backfill included.
+	migratetest.Adopt(t, env.url)
 
 	// The waiting row was not stamped and remains claimable by the queue.
 	var processor *string
@@ -949,7 +948,7 @@ func TestSchemaBackfillSkipsRequeuedRows(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("requeued row %s was not claimable after a schema re-run: %+v", id, tasks)
+		t.Fatalf("requeued row %s was not claimable after the migration: %+v", id, tasks)
 	}
 }
 
@@ -1038,7 +1037,7 @@ func TestResumableSubmitterTrackingPG(t *testing.T) {
 func TestOpenEntriesIndexPG(t *testing.T) {
 	tests := []struct {
 		name string
-		// setup runs before the schema is re-applied.
+		// setup runs before the database is adopted.
 		setup string
 	}{
 		{name: "fresh schema"},
@@ -1057,12 +1056,9 @@ func TestOpenEntriesIndexPG(t *testing.T) {
 				}
 			}
 
-			// Any pod (re)starting runs the embedded schema.
-			batchDB, err := NewPostgresBatchDBClient(env.ctx, &PostgreSQLConfig{Url: env.url})
-			if err != nil {
-				t.Fatalf("NewPostgresBatchDBClient (schema re-run): %v", err)
-			}
-			t.Cleanup(func() { _ = batchDB.Close() })
+			// Adopting a database created before migrations were versioned
+			// runs the whole schema over the existing tables.
+			migratetest.Adopt(t, env.url)
 
 			rows, err := env.pool.Query(env.ctx,
 				`SELECT indexname, indexdef FROM pg_indexes

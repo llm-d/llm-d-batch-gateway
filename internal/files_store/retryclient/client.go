@@ -23,9 +23,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	"github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
+	fsio "github.com/llm-d/llm-d-batch-gateway/internal/files_store/io"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/retry"
 )
@@ -52,6 +55,8 @@ type Client struct {
 
 var _ api.BatchFilesClient = (*Client)(nil)
 
+const stagingCleanupTimeout = 30 * time.Second
+
 // New creates a retry-wrapping Client.
 // component identifies the caller (e.g. "processor", "apiserver", "garbage-collector") for metrics.
 // Callers should only wrap when cfg.MaxRetries > 0; with MaxRetries == 0
@@ -65,13 +70,11 @@ func New(inner api.BatchFilesClient, cfg retry.Config, component ucom.Component)
 func (c *Client) Store(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64, reader io.Reader) (
 	*api.BatchFileMetadata, error,
 ) {
-	// All current callers pass seekable readers (os.File, multipart.File),
-	// but we guard against non-seekable ones for forward compatibility.
-	// Without Seek, the reader cannot be rewound after a failed attempt,
-	// so retrying would upload partial/empty data.
+	// Seekable readers can be rewound directly. Other readers are staged first
+	// so the final Store has replayable bytes for every retry.
 	rs, seekable := reader.(io.ReadSeeker)
 	if !seekable {
-		return c.inner.Store(ctx, fileName, folderName, fileSizeLimit, lineNumLimit, reader)
+		return c.storeNonSeekable(ctx, fileName, folderName, fileSizeLimit, lineNumLimit, reader)
 	}
 
 	var meta *api.BatchFileMetadata
@@ -106,6 +109,27 @@ func (c *Client) Store(ctx context.Context, fileName, folderName string, fileSiz
 		recordSuccess("store", c.component)
 	}
 	return meta, err
+}
+
+func (c *Client) storeNonSeekable(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64, reader io.Reader) (
+	*api.BatchFileMetadata, error,
+) {
+	writer, err := c.OpenStagedStream(ctx, fileName, folderName, fileSizeLimit, lineNumLimit)
+	if err != nil {
+		return nil, err
+	}
+	countingReader := &fsio.LimitedCountingReader{
+		Reader:    reader,
+		SizeLimit: fileSizeLimit,
+		LineLimit: lineNumLimit,
+	}
+	if _, err := io.Copy(writer, countingReader); err != nil {
+		if abortErr := writer.Abort(ctx); abortErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("abort stream: %w", abortErr))
+		}
+		return nil, err
+	}
+	return writer.Commit(ctx)
 }
 
 func (c *Client) Retrieve(ctx context.Context, fileName, folderName string) (io.ReadCloser, *api.BatchFileMetadata, error) {
@@ -146,6 +170,128 @@ func (c *Client) Retrieve(ctx context.Context, fileName, folderName string) (io.
 // so a failed attempt cannot be replayed with the same data.
 func (c *Client) OpenStream(ctx context.Context, fileName, folderName string) (api.StreamWriter, error) {
 	return c.inner.OpenStream(ctx, fileName, folderName)
+}
+
+// OpenStagedStream writes non-seekable input through a private staging object,
+// then retries the final Store by reopening the staged bytes on every attempt.
+func (c *Client) OpenStagedStream(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64) (api.StreamWriter, error) {
+	stagingName := ".upload-" + uuid.NewString()
+
+	var writer api.StreamWriter
+	attempts, err := retry.Do(ctx, &c.cfg, func(attempt int) error {
+		if attempt > 1 {
+			recordRetry("open_stream", c.component)
+			logr.FromContextOrDiscard(ctx).Info("Retrying file stream open",
+				"file", stagingName, "attempt", attempt, "maxRetries", c.cfg.MaxRetries)
+		}
+
+		var openErr error
+		writer, openErr = c.inner.OpenStream(ctx, stagingName, folderName)
+		if isPermanent(openErr) {
+			return retry.Permanent(openErr)
+		}
+		return openErr
+	})
+	if err != nil {
+		if attempts > c.cfg.MaxRetries {
+			recordExhausted("open_stream", c.component)
+		}
+		return nil, err
+	}
+
+	return &stagedStreamWriter{
+		client:        c,
+		inner:         writer,
+		fileName:      fileName,
+		folderName:    folderName,
+		stagingName:   stagingName,
+		fileSizeLimit: fileSizeLimit,
+		lineNumLimit:  lineNumLimit,
+	}, nil
+}
+
+type stagedStreamWriter struct {
+	client        *Client
+	inner         api.StreamWriter
+	fileName      string
+	folderName    string
+	stagingName   string
+	fileSizeLimit int64
+	lineNumLimit  int64
+	finished      bool
+}
+
+var _ api.StreamWriter = (*stagedStreamWriter)(nil)
+
+func (w *stagedStreamWriter) Write(p []byte) (int, error) {
+	if w.finished {
+		return 0, errors.New("stream already finished")
+	}
+	return w.inner.Write(p)
+}
+
+func (w *stagedStreamWriter) Commit(ctx context.Context) (*api.BatchFileMetadata, error) {
+	if w.finished {
+		return nil, errors.New("stream already finished")
+	}
+	w.finished = true
+
+	if _, err := w.inner.Commit(ctx); err != nil {
+		w.deleteStaging(ctx)
+		return nil, err
+	}
+
+	var meta *api.BatchFileMetadata
+	attempts, err := retry.Do(ctx, &w.client.cfg, func(attempt int) error {
+		if attempt > 1 {
+			recordRetry("store", w.client.component)
+			logr.FromContextOrDiscard(ctx).Info("Retrying file store",
+				"file", w.fileName, "attempt", attempt, "maxRetries", w.client.cfg.MaxRetries)
+		}
+
+		reader, _, retrieveErr := w.client.inner.Retrieve(ctx, w.stagingName, w.folderName)
+		if retrieveErr != nil {
+			if isPermanent(retrieveErr) {
+				return retry.Permanent(retrieveErr)
+			}
+			return retrieveErr
+		}
+
+		var storeErr error
+		meta, storeErr = w.client.inner.Store(ctx, w.fileName, w.folderName, w.fileSizeLimit, w.lineNumLimit, reader)
+		_ = reader.Close()
+		if isPermanent(storeErr) {
+			return retry.Permanent(storeErr)
+		}
+		return storeErr
+	})
+	w.deleteStaging(ctx)
+	if err != nil {
+		if attempts > w.client.cfg.MaxRetries {
+			recordExhausted("store", w.client.component)
+		}
+		return nil, err
+	}
+	recordSuccess("store", w.client.component)
+	return meta, nil
+}
+
+func (w *stagedStreamWriter) Abort(ctx context.Context) error {
+	if w.finished {
+		return nil
+	}
+	w.finished = true
+	return w.inner.Abort(ctx)
+}
+
+func (w *stagedStreamWriter) deleteStaging(ctx context.Context) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stagingCleanupTimeout)
+	defer cancel()
+
+	if err := w.client.Delete(cleanupCtx, w.stagingName, w.folderName); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logr.FromContextOrDiscard(ctx).Error(err, "Failed to delete upload staging file",
+			"file", w.stagingName, "folder", w.folderName)
+	}
 }
 
 func (c *Client) Delete(ctx context.Context, fileName, folderName string) error {

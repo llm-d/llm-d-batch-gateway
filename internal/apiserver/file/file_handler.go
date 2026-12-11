@@ -19,6 +19,7 @@ limitations under the License.
 package file
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/apiserver/common"
 	dbapi "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	fsapi "github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
+	fsio "github.com/llm-d/llm-d-batch-gateway/internal/files_store/io"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/converter"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
@@ -48,6 +50,9 @@ const (
 	maxListFilesLimit     = 10000
 	maxUploadFormOverhead = 1 << 20
 	maxUploadFileSize     = math.MaxInt64 - maxUploadFormOverhead
+	// maxMultipartParts is the most parts one upload request may have. It keeps
+	// the limit Go's multipart ReadForm applied before uploads were streamed.
+	maxMultipartParts = 1000
 )
 
 // Compile-time check: FileAPIHandler implements common.ApiHandler.
@@ -56,6 +61,10 @@ var _ common.ApiHandler = (*FileAPIHandler)(nil)
 type FileAPIHandler struct {
 	config  *common.ServerConfig
 	clients *clientset.Clientset
+}
+
+type stagedStreamOpener interface {
+	OpenStagedStream(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64) (fsapi.StreamWriter, error)
 }
 
 func NewFileAPIHandler(config *common.ServerConfig, clients *clientset.Clientset) *FileAPIHandler {
@@ -185,58 +194,202 @@ func (c *FileAPIHandler) CreateFile(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("File size exceeds the maximum allowed size of %d bytes or multipart overhead exceeds %d bytes", maxFileSize, maxUploadFormOverhead), nil,
 		))
 	}
+	writeStoreError := func(storeErr error) {
+		var sizeErr *http.MaxBytesError
+		switch {
+		case errors.As(storeErr, &sizeErr):
+			writeSizeError()
+		case errors.Is(storeErr, fsapi.ErrFileTooLarge):
+			logger.V(logging.DEBUG).Info("file size exceeds limit during upload", "limit", maxFileSize)
+			apiErr := openai.NewAPIError(
+				http.StatusBadRequest,
+				"",
+				fmt.Sprintf("File size exceeds the maximum allowed size of %d bytes", maxFileSize),
+				nil,
+			)
+			common.WriteAPIError(w, r, apiErr)
+		case errors.Is(storeErr, fsapi.ErrTooManyLines):
+			maxLines := c.config.FileAPI.GetMaxLineCount()
+			logger.V(logging.DEBUG).Info("file line count exceeds limit during upload", "limit", maxLines)
+			apiErr := openai.NewAPIError(
+				http.StatusBadRequest,
+				"",
+				fmt.Sprintf("File exceeds the maximum allowed line count of %d", maxLines),
+				nil,
+			)
+			common.WriteAPIError(w, r, apiErr)
+		case errors.Is(storeErr, fsapi.ErrFileExists):
+			logger.V(logging.DEBUG).Info("file already exists in storage")
+			apiErr := openai.NewAPIError(
+				http.StatusConflict,
+				"",
+				"A file with this name already exists",
+				nil,
+			)
+			common.WriteAPIError(w, r, apiErr)
+		default:
+			logger.Error(storeErr, "failed to store file content")
+			common.WriteInternalServerError(w, r)
+		}
+	}
 	if r.ContentLength > maxRequestSize {
 		writeSizeError()
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestSize)
+	multipartReader, err := r.MultipartReader()
+	if err != nil {
+		logger.Error(err, "failed to read multipart upload")
+		common.WriteAPIError(w, r, openai.NewAPIError(
+			http.StatusBadRequest,
+			"",
+			"Invalid multipart/form-data request",
+			nil,
+		))
+		return
+	}
+
+	// Get tenant ID from context to use as folder name.
+	tenantID := common.GetTenantIDFromContext(ctx)
+	folderName, err := ucom.GetFolderNameByTenantID(tenantID)
+	if err != nil {
+		logger.Error(err, "failed to get folder name from tenant ID", "tenantID", tenantID)
+		common.WriteInternalServerError(w, r)
+		return
+	}
+
+	formValues := make(map[string]string, 3)
+	var partCount int
+	var fileID, origName, storageName string
+	var fileMeta *fsapi.BatchFileMetadata
+	var uploadReader *fsio.LimitedCountingReader
+	var fileWriter fsapi.StreamWriter
+	var parseErr, storeErr error
+	var fileWriterOpen, fileWriterDone, stored, success bool
 	defer func() {
-		if r.MultipartForm != nil {
-			if err := r.MultipartForm.RemoveAll(); err != nil {
-				logger.Error(err, "failed to remove temporary multipart files")
+		if fileWriterOpen && !fileWriterDone {
+			fileWriterDone = true
+			if err := fileWriter.Abort(ctx); err != nil {
+				logger.Error(err, "failed to abort file upload", "storageName", storageName, "folderName", folderName)
+			}
+		}
+		if stored && !success {
+			if err := c.clients.File.Delete(ctx, storageName, folderName); err != nil {
+				logger.Error(err, "failed to cleanup file", "storageName", storageName, "folderName", folderName)
 			}
 		}
 	}()
 
-	// Read form file from request
-	fileReader, fileHeader, err := r.FormFile("file")
-	if err != nil {
-		var sizeErr *http.MaxBytesError
-		if errors.As(err, &sizeErr) {
-			writeSizeError()
-			return
+multipartParts:
+	for {
+		part, err := multipartReader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if errors.Is(err, http.ErrMissingFile) {
+		if err != nil {
+			parseErr = err
+			break
+		}
+		partCount++
+		if partCount > maxMultipartParts {
+			logger.V(logging.DEBUG).Info("file upload request exceeds part limit", "limit", maxMultipartParts)
 			common.WriteAPIError(w, r, openai.NewAPIError(
 				http.StatusBadRequest,
 				"",
-				"Missing required parameter: 'file'",
+				fmt.Sprintf("Too many multipart/form-data parts: maximum is %d", maxMultipartParts),
 				nil,
 			))
 			return
 		}
-		logger.Error(err, "failed to read form file from request")
+
+		name := part.FormName()
+		if name == "file" && part.FileName() != "" && fileMeta == nil {
+			fileID = ucom.NewFileID()
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String(uotel.AttrInputFileID, fileID))
+			origName = filepath.Base(part.FileName())
+			if origName == "" || origName == "." || origName == ".." || origName == "/" {
+				origName = fileID + ".jsonl"
+			}
+			storageName = ucom.FileStorageName(fileID, origName)
+			stagedOpener, hasStagedOpener := c.clients.File.(stagedStreamOpener)
+			if hasStagedOpener {
+				fileWriter, storeErr = stagedOpener.OpenStagedStream(ctx, storageName, folderName, maxFileSize, c.config.FileAPI.GetMaxLineCount())
+			} else {
+				fileWriter, storeErr = c.clients.File.OpenStream(ctx, storageName, folderName)
+			}
+			if storeErr != nil {
+				break
+			}
+			fileWriterOpen = true
+			uploadReader = &fsio.LimitedCountingReader{
+				Reader:    part,
+				SizeLimit: maxFileSize,
+				LineLimit: c.config.FileAPI.GetMaxLineCount(),
+			}
+			_, storeErr = io.Copy(fileWriter, uploadReader)
+			if storeErr != nil {
+				break
+			}
+			fileMeta = &fsapi.BatchFileMetadata{Size: uploadReader.BytesRead, LinesNumber: uploadReader.LineCount}
+			if err := part.Close(); err != nil {
+				parseErr = err
+				break
+			}
+			continue
+		}
+
+		switch name {
+		case "purpose", "expires_after[anchor]", "expires_after[seconds]":
+			if _, exists := formValues[name]; exists {
+				continue
+			}
+			value, err := io.ReadAll(io.LimitReader(part, maxUploadFormOverhead+1))
+			if err != nil {
+				parseErr = err
+				break multipartParts
+			}
+			if len(value) > maxUploadFormOverhead {
+				writeSizeError()
+				return
+			}
+			formValues[name] = string(value)
+		}
+	}
+
+	if storeErr != nil {
+		writeStoreError(storeErr)
+		return
+	}
+
+	if parseErr != nil {
+		var sizeErr *http.MaxBytesError
+		if errors.As(parseErr, &sizeErr) {
+			writeSizeError()
+			return
+		}
+		logger.Error(parseErr, "failed to read multipart upload")
 		common.WriteInternalServerError(w, r)
 		return
 	}
-	defer fileReader.Close()
-
-	// Limit file content, excluding multipart fields and framing.
-	if fileHeader.Size > maxFileSize {
-		logger.V(logging.DEBUG).Info("file size exceeds limit",
-			"fileSize", fileHeader.Size, "limit", maxFileSize)
-		apiErr := openai.NewAPIError(
+	if fileMeta == nil {
+		common.WriteAPIError(w, r, openai.NewAPIError(
 			http.StatusBadRequest,
 			"",
-			fmt.Sprintf("File size exceeds the maximum allowed size of %d bytes", maxFileSize),
+			"Missing required parameter: 'file'",
 			nil,
-		)
-		common.WriteAPIError(w, r, apiErr)
+		))
 		return
 	}
 
+	formValue := func(name string) string {
+		if values, ok := r.URL.Query()[name]; ok && len(values) > 0 {
+			return values[0]
+		}
+		return formValues[name]
+	}
+
 	// Parse purpose parameter
-	purposeStr := r.FormValue("purpose")
+	purposeStr := formValue("purpose")
 	if purposeStr == "" {
 		logger.V(logging.DEBUG).Info("missing required parameter: purpose")
 		apiErr := openai.NewAPIError(
@@ -265,8 +418,8 @@ func (c *FileAPIHandler) CreateFile(w http.ResponseWriter, r *http.Request) {
 	// By default, files with purpose=batch expire after 30 days.
 	createdAt := time.Now().UTC().Unix()
 	var expiresAt int64
-	expiresAfterAnchor := r.FormValue("expires_after[anchor]")
-	expiresAfterSecondsStr := r.FormValue("expires_after[seconds]")
+	expiresAfterAnchor := formValue("expires_after[anchor]")
+	expiresAfterSecondsStr := formValue("expires_after[seconds]")
 	if expiresAfterAnchor != "" || expiresAfterSecondsStr != "" {
 		// validate that both anchor and seconds are provided
 		if expiresAfterAnchor == "" || expiresAfterSecondsStr == "" {
@@ -329,78 +482,21 @@ func (c *FileAPIHandler) CreateFile(w http.ResponseWriter, r *http.Request) {
 		logger.V(logging.DEBUG).Info("file expiration set from config default", "seconds", expiresAfterSeconds, "expiresAt", expiresAt)
 	}
 
-	fileID := ucom.NewFileID()
-
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String(uotel.AttrInputFileID, fileID))
-
-	// Sanitize filename
-	origName := filepath.Base(fileHeader.Filename)
-	if origName == "" || origName == "." || origName == ".." || origName == "/" {
-		origName = fileID + ".jsonl"
-	}
-
-	// Use fileID-based name for storage to guarantee uniqueness
-	storageName := ucom.FileStorageName(fileID, origName)
-
-	// Get tenant ID from context to use as folder name
-	tenantID := common.GetTenantIDFromContext(ctx)
-	folderName, err := ucom.GetFolderNameByTenantID(tenantID)
-	if err != nil {
-		logger.Error(err, "failed to get folder name from tenant ID", "tenantID", tenantID)
-		common.WriteInternalServerError(w, r)
+	fileWriterDone = true
+	committedMeta, commitErr := fileWriter.Commit(ctx)
+	if commitErr != nil {
+		writeStoreError(commitErr)
 		return
 	}
-	fileMeta, err := c.clients.File.Store(ctx, storageName, folderName, c.config.FileAPI.GetMaxSizeBytes(), c.config.FileAPI.GetMaxLineCount(), fileReader)
-	if err != nil {
-		switch {
-		case errors.Is(err, fsapi.ErrFileTooLarge):
-			logger.V(logging.DEBUG).Info("file size exceeds limit during upload", "limit", maxFileSize)
-			apiErr := openai.NewAPIError(
-				http.StatusBadRequest,
-				"",
-				fmt.Sprintf("File size exceeds the maximum allowed size of %d bytes", maxFileSize),
-				nil,
-			)
-			common.WriteAPIError(w, r, apiErr)
-			return
-		case errors.Is(err, fsapi.ErrTooManyLines):
-			maxLines := c.config.FileAPI.GetMaxLineCount()
-			logger.V(logging.DEBUG).Info("file line count exceeds limit during upload", "limit", maxLines)
-			apiErr := openai.NewAPIError(
-				http.StatusBadRequest,
-				"",
-				fmt.Sprintf("File exceeds the maximum allowed line count of %d", maxLines),
-				nil,
-			)
-			common.WriteAPIError(w, r, apiErr)
-			return
-		case errors.Is(err, fsapi.ErrFileExists):
-			logger.V(logging.DEBUG).Info("file already exists in storage", "storageName", storageName)
-			apiErr := openai.NewAPIError(
-				http.StatusConflict,
-				"",
-				"A file with this name already exists",
-				nil,
-			)
-			common.WriteAPIError(w, r, apiErr)
-			return
-		default:
-			logger.Error(err, "failed to store file content")
-			common.WriteInternalServerError(w, r)
-			return
-		}
+	if committedMeta != nil {
+		fileMeta = committedMeta
 	}
-	logger.V(logging.DEBUG).Info("file content stored successfully", "file_id", fileID, "size", fileMeta.Size)
+	if uploadReader != nil && fileMeta != nil {
+		fileMeta.LinesNumber = uploadReader.LineCount
+	}
+	stored = true
 
-	// Set up cleanup - will delete the file if we don't successfully complete
-	var success bool
-	defer func() {
-		if !success {
-			if err := c.clients.File.Delete(ctx, storageName, folderName); err != nil {
-				logger.Error(err, "failed to cleanup file", "storageName", storageName, "folderName", folderName)
-			}
-		}
-	}()
+	logger.V(logging.DEBUG).Info("file content stored successfully", "file_id", fileID, "size", fileMeta.Size)
 
 	// Construct the FileObject domain object
 	var expiresAtPtr *int64

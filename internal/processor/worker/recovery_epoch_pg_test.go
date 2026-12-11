@@ -14,6 +14,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
@@ -41,6 +42,7 @@ func TestRecoverOwnedJobsFencesPreviousEpoch(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
 	const processorID = "processor-0"
 
@@ -158,6 +160,7 @@ func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
 	const processorID = "processor-cancellation-race"
 	const jobID = "job-cancellation-race"

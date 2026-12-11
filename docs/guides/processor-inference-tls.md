@@ -283,7 +283,7 @@ Demos in [deploy-k8s.md](deploy-k8s.md) often set `tlsInsecureSkipVerify=true` f
 ## Further reading
 
 - Processor gateway configuration and client pooling: [batch_processor_architecture.md](../design/batch_processor_architecture.md#gateway-routing)
-- Helm processor deployment (volumes / volumeMounts): [`processor-deployment.yaml`](../../charts/batch-gateway/templates/processor-deployment.yaml)
+- Helm processor StatefulSet (volumes / volumeMounts): [`processor-statefulset.yaml`](../../charts/batch-gateway/templates/processor-statefulset.yaml)
 - cert-manager concepts and `Certificate` API: [cert-manager documentation](https://cert-manager.io/docs/)
 
 ## Future improvement

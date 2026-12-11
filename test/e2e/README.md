@@ -83,11 +83,13 @@ make test-e2e
 | `TEST_SIM_SERVICE`        | `vllm-sim`                       | K8s service name of the primary model's simulator          |
 | `TEST_SIM_SERVICE_B`      | `vllm-sim-b`                     | K8s service name of the secondary model's simulator        |
 | `TEST_SIM_CONTROL_PORT`   | `8001`                           | vllm-vcr control API port on the simulator services        |
-| `TEST_DISPATCHER_RELEASE` | `dispatcher`                     | Helm release of the Async dispatcher (builds the default pod selector) |
-| `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=$TEST_DISPATCHER_RELEASE,app.kubernetes.io/name=llm-d-async` | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes |
+| `TEST_DISPATCHER_RELEASE` | `dispatcher`                     | Helm release of the Async dispatcher that `TestDispatcher` uses (builds its default pod selector). `TestDispatcherSQL` always uses the `dispatcher-sql` release |
+| `TEST_DISPATCHER_POD_SELECTOR` | `app.kubernetes.io/instance=<release>,app.kubernetes.io/name=llm-d-async`, where `<release>` is `$TEST_DISPATCHER_RELEASE` for `TestDispatcher` and `dispatcher-sql` for `TestDispatcherSQL` | Label selector for the Async pods `BatchAPIHardKillRecovery` force-deletes. When set, it replaces the selector of both variants, so set it only for a run that selects one of them |
 | `TEST_DISPATCHER_IMAGE`   | image from the selected dispatcher pod | Optional exact image override for `BatchAPIHardKillRecovery`; must be `image@sha256:<64 hex>` |
-| `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` |
+| `TEST_DISPATCHER_RECLAIM_TIMEOUT` | `30s`                  | Positive Go duration `BatchAPIHardKillRecovery` waits for the replacement Async pod to reclaim the killed pod's claims; must exceed Async's `claim_lease_ttl_seconds` plus `claim_reclaim_interval_ms` (Redis) or `lease_ttl_seconds` (SQL) |
 | `TEST_CHART_PATH`         | `../../charts/batch-gateway`     | Path to the Helm chart (used by HelmUpgrade tests)         |
+| `TEST_UPGRADE_FROM_VERSION` | unset                          | Released version the deployment was installed from; `TestUpgrade` is skipped when unset |
+| `TEST_UPGRADE_TO_IMAGE_TAG` | `0.0.1`                        | Tag of the locally built images `TestUpgrade` upgrades to (dev-deploy's `IMAGE_TAG`) |
 
 Example with overrides:
 
@@ -117,6 +119,17 @@ The harness uses the llm-d Async `main` image and the chart published from `main
 
 `TestDispatcher/QuotaPerTenant` covers per-tenant quotas end to end. The processor runs with `tenantMetadataKey: userid`, so each async request carries the job tenant, and the `sim-model-quota` queue (`sim-pool-quota`) has a `redis-quota` gate that admits one request per tenant every 10 seconds. Two tenants each submit three requests; the test checks that each tenant gets its own `quota:userid:<tenant>` key while the batches run and that neither batch finishes in under two windows.
 
+`TestDispatcherSQL/BatchAPIHardKillRecovery` runs the same scenario on llm-d Async's SQL transport. `DISPATCHER_TRANSPORT=sql` moves the processor to the SQL transport on the gateway's PostgreSQL and adds the `dispatcher-sql` release (`test/e2e/dispatcher/helm-values-sql.yaml`). Only the composed `make dev-deploy` supports it: `scripts/dev-deploy-dispatcher.sh` rejects `DISPATCHER_TRANSPORT=sql`, and `make dev-clean` removes the `dispatcher-sql` release.
+
+```bash
+ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy
+make test-e2e TEST_RUN=TestDispatcherSQL/BatchAPIHardKillRecovery
+```
+
+Only the Async pod is force-deleted; the Processor stays up, so this does not depend on Processor-crash result recovery (#755). The test reads `async_requests` and `async_partitions` to show that the deleted pod's dispatcher held both requests at its partitions' current epoch under a live lease. After `lease_ttl_seconds`, the replacement pod leases those partitions at a higher epoch and dispatches each request again with a new attempt and the same `request_token`, so this is redelivery, not re-submission by the Processor. The schema keys a submission by `(id, request_token)`, so the test fails on a changed token or on a second row for one ID; it does not log tokens. The batch must then complete with no failures, one output record per `custom_id`, no error file, and empty request and result tables. A unique record shows that no duplicate reached the user, not that the model server ran each request once. `TestDispatcher` skips on this deployment because its subtests drive Redis keys.
+
+Run only this subtest on a SQL deployment: the rest of the suite is not checked against the SQL transport. CI runs it in its own leg, deployed with `DISPATCHER_TRANSPORT=sql`, and requires the subtest's `--- PASS:` line, because `go test` also exits 0 when the test skips or `-run` matches nothing.
+
 `TestDispatcherMedia` covers the multipart media endpoints. It needs an llm-d Async with the `s3_multipart` transform (llm-d/llm-d-async#548). Its fixtures remain opt-in for local dev; CI turns them on in the dispatcher leg:
 
 ```bash
@@ -131,6 +144,19 @@ This adds the `media-echo` test backend (`test/e2e/mediaecho`), the `dispatcher-
 The `v0` chart exposes Async's canonical `ap.transport` and `ap.transportConfig` values, including the claim lease and reclaim intervals used by the test. Production durability additionally requires persistent Redis through AOF and/or replication. Roll out claim-aware Async replicas before relying on hard-kill recovery; an older replica can still destructively dequeue work during a mixed-version rollout.
 
 Since chart v0.8.0, the dispatcher Deployment and its immutable selector have been named `llm-d-async` instead of `async-processor`. A clean E2E deployment needs no migration, but an existing local cluster previously deployed with chart 0.7.4 must remove the three old test releases before redeploying: `helm uninstall dispatcher dispatcher-scrape dispatcher-prom --namespace default`.
+
+### Cross-version upgrade test
+
+`TestUpgrade` upgrades a release of a previous version to this checkout's chart and images while batches are running, then rolls it back. It checks that every batch accepted before or during each rollout completes with all of its requests.
+
+```bash
+UPGRADE_FROM_VERSION=1.1.0 make dev-deploy
+TEST_UPGRADE_FROM_VERSION=1.1.0 make test-e2e TEST_RUN=TestUpgrade
+```
+
+With `UPGRADE_FROM_VERSION` set, `dev-deploy` installs that released chart from `oci://ghcr.io/llm-d/charts/batch-gateway` with the release's images (`v<version>`, pulled from GHCR) instead of the local chart. It still builds and loads the local images, which the test upgrades to. The test fails when the installed release is not that chart version, and it is skipped when `TEST_UPGRADE_FROM_VERSION` is unset. The deployment runs the previous release before and after the test, so use it for this test only.
+
+CI runs the test in its own leg of `.github/workflows/ci-integration-tests.yml`, starting from the version in the job's `PREVIOUS_RELEASE`. Set `PREVIOUS_RELEASE` to the new version after each release.
 
 ### Tests that need an EPP
 
