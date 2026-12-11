@@ -221,29 +221,46 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 		return
 	}
 
-	// Take ownership of the batch with the fenced activation (entries +
-	// lease) instead of a plain status write; losing that race means another
-	// incarnation owns the batch. A requeued task skips the activation — its
-	// entry set already exists — and rebuilds the sink and resume seed from
-	// the checkpointed entries instead.
+	// Activate the batch with a fenced write that creates the entries and
+	// lease together. A requeued task already has entries, so it rebuilds
+	// the sink and resume seed from its checkpoints.
 	var (
 		sink *batchResultStore
 		seed *db.ResumableResumeState
 	)
-	if params.task != nil && params.task.Resumable {
+	resumed := params.task != nil && params.task.Resumable
+	if resumed {
 		sink, seed, err = p.recoverResumable(abortCtx, params, manifest)
 	} else {
 		sink, err = p.activateResumable(abortCtx, params, manifest)
 	}
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
+			// A cancel can move a fresh row out of validating before the
+			// watcher receives the event. Only finalize if we still own it.
+			if !resumed {
+				current, readErr := p.poller.fetchJobItemByID(ctx, params.jobItem.ID)
+				if readErr == nil && current != nil && current.ProcessorID == params.jobItem.ProcessorID &&
+					current.Epoch == params.jobItem.Epoch && p.getJobStatus(current) == openai.BatchStatusCancelling {
+					params.jobItem.Status = current.Status
+					p.handleJobError(ctx, params, batchctx.ErrCancelled)
+					return
+				}
+			}
 			p.handleOwnershipLost(ctx, params)
+			return
+		}
+		// The API persists cancelling before watchCancel aborts the job.
+		// Use the same cancellation path as preprocessing so a fresh batch
+		// does not try to write failed using its stale validating status.
+		if errors.Is(batchctx.Cause(abortCtx), batchctx.ErrCancelled) {
+			p.handleJobError(ctx, params, batchctx.ErrCancelled)
 			return
 		}
 		logger.Error(err, "Failed to activate or resume resumable batch")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "activation failed")
-		if params.task != nil && params.task.Resumable {
+		if resumed {
 			// A requeued batch already carries its checkpointed entry set:
 			// finalize through it (partial artifacts, entry counts) instead
 			// of the plain failed write, which would drop the artifacts and
