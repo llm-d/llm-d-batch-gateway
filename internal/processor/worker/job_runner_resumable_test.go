@@ -525,6 +525,192 @@ func TestRunJob_Resumable_CompletesDurablePipeline(t *testing.T) {
 	}
 }
 
+type activationResultGate struct {
+	filesapi.BatchFilesClient
+	key     string
+	reached chan struct{}
+	err     error
+}
+
+func (g *activationResultGate) Store(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64, reader io.Reader) (*filesapi.BatchFileMetadata, error) {
+	if fileName != g.key {
+		return g.BatchFilesClient.Store(ctx, fileName, folderName, fileSizeLimit, lineNumLimit, reader)
+	}
+	close(g.reached)
+	<-ctx.Done()
+	if g.err != nil {
+		return nil, g.err
+	}
+	return nil, ctx.Err()
+}
+
+func TestRunJob_Resumable_CancelDuringActivation(t *testing.T) {
+	t.Run("context error", func(t *testing.T) {
+		testCancelDuringActivation(t, nil)
+	})
+	t.Run("storage error", func(t *testing.T) {
+		testCancelDuringActivation(t, errors.New("rejected result write interrupted"))
+	})
+}
+
+func testCancelDuringActivation(t *testing.T, storageErr error) {
+	t.Helper()
+	const jobID = "job-fresh-cancel-activation"
+	env := setupDurableJob(t, jobID, []string{"unregistered-model", "test-model"})
+	ctx := testLoggerCtx(t)
+	env.jobItem.Resumable = false
+	env.jobItem.Spec = mustJSON(t, env.jobInfo.BatchJob.BatchSpec)
+	batchDB, ok := env.dbClient.(*spyBatchDB)
+	if !ok {
+		t.Fatal("expected the durable job's spy batch DB")
+	}
+	// The mock replaces the row on a status write. PostgreSQL keeps its
+	// static fields, which startup recovery uses to identify the job.
+	batchDB.onUpdate = func(item *db.BatchItem) {
+		item.TenantID = env.jobInfo.TenantID
+		item.Spec = env.jobItem.Spec
+	}
+	if err := env.dbClient.DBStore(ctx, env.jobItem); err != nil {
+		t.Fatalf("store fresh batch: %v", err)
+	}
+	gate := &activationResultGate{
+		BatchFilesClient: env.p.files.storage,
+		key:              resumableResultKey(jobID, stableBatchRequestID(jobID, "req-1")),
+		reached:          make(chan struct{}),
+		err:              storageErr,
+	}
+	env.p.files.storage = gate
+	done := env.runResumedJobAsync(t, &db.BatchJobPriority{
+		ID: jobID, Epoch: env.jobItem.Epoch, SLO: time.Now().Add(30 * time.Second),
+	})
+	select {
+	case <-gate.reached:
+	case <-done:
+		t.Fatal("runJob returned before writing the rejected result")
+	case <-time.After(10 * time.Second):
+		t.Fatal("activation did not reach the rejected result write")
+	}
+
+	// Match the API ordering: persist cancelling before publishing the event.
+	row := *env.jobItem
+	row.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling})
+	if err := env.dbClient.DBUpdate(ctx, &row, env.jobItem.Status); err != nil {
+		t.Fatalf("store cancelling batch: %v", err)
+	}
+	if _, err := env.events.ECProducerSendEvents(ctx, []db.BatchEvent{{ID: jobID, Type: db.BatchEventCancel, TTL: 60}}); err != nil {
+		t.Fatalf("send cancel event: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("runJob did not return after the cancel event")
+	}
+
+	status := durableJobStatus(t, env)
+	if status.Status != openai.BatchStatusCancelled || status.CancelledAt == nil {
+		t.Errorf("after activation: status = %q, cancelled_at = %v, want cancelled with a timestamp", status.Status, status.CancelledAt)
+	}
+	if err := env.p.recoverJob(ctx, jobID); err != nil {
+		t.Fatalf("recover job: %v", err)
+	}
+	recovered := durableJobStatus(t, env)
+	if recovered.Status != openai.BatchStatusCancelled || recovered.CancelledAt == nil {
+		t.Errorf("after startup recovery: status = %q, cancelled_at = %v, want cancelled with a timestamp", recovered.Status, recovered.CancelledAt)
+	} else if status.CancelledAt != nil && *recovered.CancelledAt != *status.CancelledAt {
+		t.Errorf("startup recovery changed cancelled_at from %d to %d", *status.CancelledAt, *recovered.CancelledAt)
+	}
+	if got := batchDB.StatusCalls(openai.BatchStatusFailed); got != 0 {
+		t.Errorf("attempted failed status writes = %d, want 0", got)
+	}
+	if got := env.asyncClient.submitCount(); got != 0 {
+		t.Errorf("submitted requests = %d, want 0", got)
+	}
+}
+
+type activationConflictGate struct {
+	db.ResumableStore
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (g *activationConflictGate) ActivateResumableBatch(ctx context.Context, _ *db.ResumableActivation) error {
+	close(g.reached)
+	select {
+	case <-g.release:
+		// PostgreSQL's activation fence requires validating.
+		return db.ErrConflict
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestRunJob_Resumable_ActivationConflict_Cancelling(t *testing.T) {
+	tests := []struct {
+		name        string
+		processorID string
+		epoch       int64
+		want        openai.BatchStatus
+	}{
+		{name: "same claim", processorID: "test-processor", epoch: 1, want: openai.BatchStatusCancelled},
+		{name: "different processor", processorID: "other-processor", epoch: 1, want: openai.BatchStatusCancelling},
+		{name: "different epoch", processorID: "test-processor", epoch: 2, want: openai.BatchStatusCancelling},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const jobID = "job-fresh-cancel-before-activation"
+			env := setupDurableJob(t, jobID, []string{"test-model"})
+			ctx := testLoggerCtx(t)
+			env.jobItem.Resumable = false
+			gate := &activationConflictGate{
+				ResumableStore: env.p.resumable,
+				reached:        make(chan struct{}),
+				release:        make(chan struct{}),
+			}
+			env.p.resumable = gate
+			done := env.runResumedJobAsync(t, &db.BatchJobPriority{
+				ID: jobID, Epoch: env.jobItem.Epoch, SLO: time.Now().Add(30 * time.Second),
+			})
+			select {
+			case <-gate.reached:
+			case <-done:
+				t.Fatal("runJob returned before reaching the activation fence")
+			case <-time.After(10 * time.Second):
+				t.Fatal("activation did not reach the fence")
+			}
+
+			// Persist cancelling before the activation query runs. Withhold the
+			// cancel event until the worker has handled the conflict.
+			row := *env.jobItem
+			row.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling})
+			row.ProcessorID = tt.processorID
+			row.Epoch = tt.epoch
+			if err := env.dbClient.DBStore(ctx, &row); err != nil {
+				t.Fatalf("store cancelling batch: %v", err)
+			}
+			close(gate.release)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("runJob did not return after the activation conflict")
+			}
+
+			assertJobStatus(t, env.dbClient, jobID, tt.want)
+			batchDB, ok := env.dbClient.(*spyBatchDB)
+			if !ok {
+				t.Fatal("expected the durable job's spy batch DB")
+			}
+			if got := batchDB.StatusCalls(openai.BatchStatusFailed); got != 0 {
+				t.Errorf("attempted failed status writes = %d, want 0", got)
+			}
+			if tt.want == openai.BatchStatusCancelling {
+				if got := batchDB.StatusCalls(openai.BatchStatusCancelled); got != 0 {
+					t.Errorf("attempted cancelled status writes without ownership = %d, want 0", got)
+				}
+			}
+		})
+	}
+}
+
 // TestRunJob_Resumable_ActivationConflict_LeavesJobValidating verifies that a
 // fenced-out activation (another incarnation owns the batch) aborts without a
 // terminal write and without inserting entries — the new owner owns the
@@ -1792,15 +1978,46 @@ func (c *inputGateFilesClient) Retrieve(ctx context.Context, fileName, folderNam
 	}
 }
 
-// TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence
-// covers the ingestion window of a resumed pickup: the row already carries
+type resumeEntryReadGate struct {
+	db.ResumableStore
+	reached chan struct{}
+	started atomic.Bool
+}
+
+func (g *resumeEntryReadGate) ListBatchEntries(ctx context.Context, batchID string, afterOrdinal int64, limit int) ([]*db.ResumableEntry, error) {
+	if g.started.Swap(true) {
+		return g.ResumableStore.ListBatchEntries(ctx, batchID, afterOrdinal, limit)
+	}
+	close(g.reached)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestRunJob_Resumable_CancelDuringPickupFinalizesThroughTheFence covers
+// preprocessing and recovery of a resumed pickup: the row already carries
 // its checkpointed entry set, but recoverResumable has not constructed the
 // result sink yet. A user cancel landing in that window must finalize
 // through the entry set — the fenced cancelling → cancelled transition with
-// partial artifacts — not through the legacy write, which would drop the
-// artifact IDs and strand the checkpointed output.
-func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *testing.T) {
-	const jobID = "job-resumable-cancel-ingest"
+// partial artifacts — because the legacy write would drop the artifact IDs
+// and strand the checkpointed output.
+func TestRunJob_Resumable_CancelDuringPickupFinalizesThroughTheFence(t *testing.T) {
+	tests := []struct {
+		name       string
+		duringRead bool
+	}{
+		{name: "preprocessing"},
+		{name: "recovery", duringRead: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testCancelResumedPickup(t, tt.duringRead)
+		})
+	}
+}
+
+func testCancelResumedPickup(t *testing.T, duringRead bool) {
+	t.Helper()
+	const jobID = "job-resumable-cancel-pickup"
 
 	env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
 
@@ -1818,14 +2035,18 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 		pendingLineEntry(jobID, "req-2", 1),
 	)
 
-	// Hold the run in preprocessing at the input-file download.
-	gated := &inputGateFilesClient{
-		BatchFilesClient: env.p.files.storage.(*mockfiles.MockBatchFilesClient),
-		gateKey:          ucom.FileStorageName("file-input-"+jobID, "input.jsonl"),
-		reached:          make(chan struct{}),
-		release:          make(chan struct{}),
+	reached := make(chan struct{})
+	if duringRead {
+		env.p.resumable = &resumeEntryReadGate{ResumableStore: env.p.resumable, reached: reached}
+	} else {
+		// Hold the run in preprocessing at the input-file download.
+		env.p.files.storage = &inputGateFilesClient{
+			BatchFilesClient: env.p.files.storage,
+			gateKey:          ucom.FileStorageName("file-input-"+jobID, "input.jsonl"),
+			reached:          reached,
+			release:          make(chan struct{}),
+		}
 	}
-	env.p.files.storage = gated
 
 	done := env.runResumedJobAsync(t, &db.BatchJobPriority{
 		ID:        jobID,
@@ -1834,11 +2055,13 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 		Resumable: true,
 	})
 
-	// Preprocessing reached the input download: the sink does not exist yet.
+	// Pickup has reached the gated operation before constructing the sink.
 	select {
-	case <-gated.reached:
+	case <-reached:
+	case <-done:
+		t.Fatal("runJob returned before reaching the pickup gate")
 	case <-time.After(30 * time.Second):
-		t.Fatal("preprocessing never reached the input download")
+		t.Fatal("runJob never reached the pickup gate")
 	}
 
 	// The user cancels: the API flips the row to cancelling before the
@@ -1858,12 +2081,12 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 		t.Fatalf("send cancel event: %v", err)
 	}
 
-	// The abort cancels the gated download; the run finalizes through the
-	// entry set. The gate is never released — only the abort may unblock it.
+	// Only the abort unblocks the gate. The run then finalizes through the
+	// checkpointed entry set.
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("runJob did not return after the cancel during preprocessing")
+		t.Fatal("runJob did not return after the cancel during pickup")
 	}
 
 	status := durableJobStatus(t, env)
@@ -1892,7 +2115,7 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 	}
 
 	if got := env.asyncClient.submitCount(); got != 0 {
-		t.Fatalf("submitted requests = %d, want 0 (nothing dispatched past preprocessing)", got)
+		t.Fatalf("submitted requests = %d, want 0 before pickup completed", got)
 	}
 }
 
