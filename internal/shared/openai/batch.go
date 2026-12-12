@@ -24,6 +24,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // https://platform.openai.com/docs/api-reference/batch
@@ -419,10 +420,11 @@ func (r *CreateBatchRequest) ValidateWithEndpointAllowlist(allowlist EndpointAll
 		return fmt.Errorf("metadata: too many keys (max 16, got %d)", len(r.Metadata))
 	}
 	for k, v := range r.Metadata {
-		if len(k) > 64 {
+		// The limits are in characters, as the OpenAI API documents them, not UTF-8 bytes.
+		if utf8.RuneCountInString(k) > 64 {
 			return fmt.Errorf("metadata: key exceeds 64 characters")
 		}
-		if len(v) > 512 {
+		if utf8.RuneCountInString(v) > 512 {
 			return fmt.Errorf("metadata: value for key %q exceeds 512 characters", k)
 		}
 	}
