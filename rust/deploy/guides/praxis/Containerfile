@@ -1,0 +1,21 @@
+# Build from the repository root. Uses the praxis-ai revision and Praxis
+# dependency revision already pinned by the repository's integration helper.
+FROM rust:bookworm AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git perl rsync pkg-config libssl-dev cmake \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY rust/ /src/
+RUN CARGO_PROFILE_DEV_OPT_LEVEL=3 crates/praxis-batch-filters/tests/praxis-ai.sh build
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/praxis-ai/target/debug/praxis-ai /usr/local/bin/praxis-ai
+COPY LICENSE /usr/share/licenses/batch-gateway/LICENSE
+COPY --from=builder /src/target/praxis-ai/src/LICENSE /usr/share/licenses/praxis-ai/LICENSE
+COPY --from=builder /src/target/praxis-ai/src/NOTICE /usr/share/licenses/praxis-ai/NOTICE
+COPY --from=builder /src/target/praxis-ai/src/integrations/llmd/ext-proc/NOTICE /usr/share/licenses/praxis-ai/integrations/llmd/ext-proc/NOTICE
+USER 65532:65532
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/praxis-ai"]

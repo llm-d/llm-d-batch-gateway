@@ -1,0 +1,10 @@
+**
+!LICENSE
+!rust/
+!rust/**
+rust/**/target
+rust/**/build
+rust/**/.venv
+rust/**/__pycache__
+rust/**/.git
+rust/**/*.key

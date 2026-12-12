@@ -1,0 +1,39 @@
+# Copy and edit this file; do not put credentials in it.
+image:
+  repository: registry.example.com/your-team/batch-gateway
+  tag: replace-with-your-commit
+
+secretFiles:
+  BATCH_GATEWAY_POSTGRES_URL: {secretName: batch-postgres, key: url}
+  BATCH_GATEWAY_S3_SECRET_ACCESS_KEY: {secretName: batch-s3, key: secret-access-key}
+  BATCH_GATEWAY_WORKER_REDIS_URL: {secretName: batch-redis, key: url}
+proxyToken:
+  secretName: batch-proxy-token
+sealing:
+  secretName: batch-sealing
+
+config:
+  tenancy:
+    header: x-tenant-id
+  postgres:
+    ssl_mode: verify-full
+    max_connections: 10
+  store:
+    s3:
+      bucket: replace-with-your-bucket
+      region: us-east-1
+      prefix: batch-guide
+      access_key_id: replace-with-your-access-key-id
+      # For S3-compatible storage, add endpoint and, only for plaintext,
+      # allow_http: true. All API and worker replicas must use the same store.
+  files:
+    max_file_bytes: 16777216
+    max_form_overhead_bytes: 65536
+  worker:
+    max_concurrent_batches: 4
+    transport:
+      kind: redis
+      result_queue: batch-guide.results
+    routing:
+      default_route:
+        queue: batch-guide.requests

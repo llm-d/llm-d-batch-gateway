@@ -175,7 +175,7 @@ flowchart BT
 |---|---|
 | Understand the design | [Architecture](docs/architecture.md) |
 | Run it | [Operations](docs/operations.md), [config reference](crates/batch-gateway/config.example.yaml) |
-| Deploy on Kubernetes | [Deployment](deploy/README.md) |
+| Deploy on Kubernetes | [Standalone, Praxis and Envoy guides](deploy/guides/README.md), [chart reference](deploy/README.md) |
 | Know what differs from Go | [Known gaps](docs/known-gaps.md) |
 | See the evidence | [Conclusions](docs/conclusions.md), [difftest](difftest/README.md), [bench](difftest/bench/README.md) |
 | Map metrics from Go | [Metrics](docs/metrics.md) |
