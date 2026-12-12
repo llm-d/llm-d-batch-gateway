@@ -61,14 +61,14 @@ func (p *Processor) activateResumable(ctx context.Context, params *jobExecutionP
 	return sink, nil
 }
 
-// renewBatchLease extends the batch's ownership lease at half the lease
-// interval until done closes or ctx ends. A fenced-out renewal means
+// renewBatchLease extends the batch's ownership lease every third of the lease
+// duration until done closes or ctx ends. A fenced-out renewal means
 // ownership moved: it trips the neutral ownership-lost abort so runJob stops
 // without a terminal write. Transient errors are logged and retried on the
-// next tick — the lease outlives any single failed renewal.
+// next tick, which still falls inside the lease after a single failed renewal.
 func (p *Processor) renewBatchLease(ctx context.Context, jobItem *db.BatchItem, onLost func(), done <-chan struct{}) {
 	logger := logr.FromContextOrDiscard(ctx)
-	ticker := time.NewTicker(p.cfg.Resumable.LeaseDuration / 2)
+	ticker := time.NewTicker(p.cfg.Resumable.LeaseDuration / 3)
 	defer ticker.Stop()
 	for {
 		select {

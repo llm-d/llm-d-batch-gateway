@@ -188,7 +188,7 @@ type AsyncDispatchConfig struct {
 // implementation of async dispatch.
 type ResumableConfig struct {
 	// LeaseDuration is the ownership lease an activated batch holds in
-	// Postgres; the owner renews it at half this interval.
+	// Postgres; the owner renews it every third of this interval.
 	LeaseDuration time.Duration `yaml:"lease_duration"`
 
 	// CheckpointConcurrency bounds the parallel result checkpoints (one
