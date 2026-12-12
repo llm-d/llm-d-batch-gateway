@@ -176,6 +176,38 @@ func (c *PostgresResumableStore) RenewResumableBatchLease(ctx context.Context, b
 	return nil
 }
 
+// TransitionResumableBatchStatus performs a fenced non-terminal status
+// transition while retaining the current ownership lease.
+func (c *PostgresResumableStore) TransitionResumableBatchStatus(ctx context.Context, transition *api.ResumableStatusTransition) error {
+	if transition == nil {
+		return fmt.Errorf("TransitionResumableBatchStatus: nil transition")
+	}
+	if transition.BatchID == "" || transition.ProcessorID == "" {
+		return fmt.Errorf("TransitionResumableBatchStatus: batch ID and processor ID are required")
+	}
+	if transition.ExpectedStatus == "" || len(transition.Status) == 0 {
+		return fmt.Errorf("TransitionResumableBatchStatus: expected and target status are required")
+	}
+
+	result, err := c.pool.Exec(ctx,
+		`UPDATE batch_items
+		SET status = $5
+		WHERE id = $1 AND processor_id = $2 AND epoch = $3
+		  AND resumable = TRUE AND owner_lease_expires_at > NOW()
+		  AND status::jsonb->>'status' = $4`,
+		transition.BatchID, transition.ProcessorID, transition.Epoch,
+		transition.ExpectedStatus, transition.Status,
+	)
+	if err != nil {
+		return fmt.Errorf("TransitionResumableBatchStatus: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return fmt.Errorf("TransitionResumableBatchStatus: %s is not owned by %s at epoch %d in status %q: %w",
+			transition.BatchID, transition.ProcessorID, transition.Epoch, transition.ExpectedStatus, api.ErrConflict)
+	}
+	return nil
+}
+
 // RequeueResumableOrphan clears ownership of an orphaned resumable batch so it
 // becomes dequeuable again, keeping status and entries. The fenced CAS on
 // (processor_id, epoch) makes a race with a renewal or finalization a no-op.
