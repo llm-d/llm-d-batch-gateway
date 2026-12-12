@@ -7,6 +7,12 @@ would close some of them.
 
 ## Not supported
 
+- **Upstream wire-type adoption.** The producer still maintains local wire types and transport
+  code. [Async RFC #635](https://github.com/llm-d/llm-d-async/issues/635) and
+  [draft PR #636](https://github.com/llm-d/llm-d-async/pull/636) establish the proposed shared
+  contract; integrating it remains follow-up work. See the
+  [adoption notes](upstream-proposals.md#shared-wire-schema-and-upstream-rust-client).
+
 - **Redis Sentinel and Redis Cluster.** The Redis producer talks to one standalone server.
   Use a standalone Redis or Valkey, or the `sql` transport.
 - **Synchronous dispatch.** Every line goes through llm-d-async; there is no path that calls the

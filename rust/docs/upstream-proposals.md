@@ -2,7 +2,8 @@
 
 Changes in llm-d-async and praxis that would remove workarounds in the Rust batch gateway or
 close items in [known-gaps.md](known-gaps.md). Each section is self-contained so it can be
-pasted into an issue. Nothing here has been filed.
+pasted into an issue. The shared wire-contract work is tracked upstream below; the other
+sections remain local follow-up proposals.
 
 llm-d-async paths are relative to the llm-d-async repository and were checked at tag `v1.1.0`
 and on `main`; the two trees have the same code under `cmd/`, `pkg/server/`, `pkg/redis/`,
@@ -11,6 +12,25 @@ paths are relative to praxis (rev `89d8002`) or praxis-ai (rev `2fe772e`). Paths
 are in this repository.
 
 ## llm-d-async
+
+### Shared wire schema and upstream Rust client
+
+The companion [RFC #635: shared v1 wire schema and multi-language clients](https://github.com/llm-d/llm-d-async/issues/635)
+and [draft PR #636: schemas, fixtures and Rust wire types](https://github.com/llm-d/llm-d-async/pull/636)
+propose an upstream home for the contract mirrored by this gateway's
+[`llm-d-async-producer`](../crates/llm-d-async-producer/src/lib.rs).
+
+The first phase keeps the v1 JSON encoding and adds versioned JSON Schema, golden fixtures,
+and a small runtime-independent Rust wire crate. The second phase proposes an upstream Rust
+producer with Redis and SQL processor interoperability tests. Binary Protobuf and ProtoJSON
+are outside the v1 plan.
+
+The gateway has not adopted that crate yet: its wire types, Redis scripts and SQL operations
+remain local. Adoption should preserve raw payload handling, null/omitted-field and legacy
+result decoding, open enums, trace and tenant metadata, and secret-redacting diagnostics.
+Wire conformance complements real processor tests for submit, cancel, receive, acknowledge,
+lease renewal and recovery on both transports. It does not resolve the transport changes
+listed below, such as token-scoped cancellation or the Redis enqueue-guard ordering.
 
 ### SQL transport: a function to renew a result lease
 
