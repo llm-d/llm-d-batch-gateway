@@ -60,7 +60,7 @@ disruption: pod death or lease expiry → batch-gc reconciler requeues the row
   lease set at activation distinguishes a resumable owner from a mere queue
   claim.
 - The owner holds a **lease** (`resumable.lease_duration`, default 5m, renewed
-  at half the interval until `runJob` returns — starting at the pickup, before
+  every third of it until `runJob` returns — starting at the pickup, before
   the terminal-bound routing, so an artifact assembly bounded by
   `finalizeTimeout` cannot outlive the lease). A batch becomes reclaimable
   when the owner is absent from the reconciler's live-pod set or the lease

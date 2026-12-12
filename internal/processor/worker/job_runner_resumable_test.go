@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"crypto/sha256"
@@ -2112,6 +2113,19 @@ func TestRunJob_Resumable_PanicAfterCheckpointLeavesRowRetryable(t *testing.T) {
 	}
 }
 
+// failingRenewStore fails the first renewals with a transient error.
+type failingRenewStore struct {
+	db.ResumableStore
+	failures atomic.Int32
+}
+
+func (s *failingRenewStore) RenewResumableBatchLease(ctx context.Context, batchID, processorID string, epoch int64, ttl time.Duration) error {
+	if s.failures.Add(-1) >= 0 {
+		return errors.New("connection reset by peer")
+	}
+	return s.ResumableStore.RenewResumableBatchLease(ctx, batchID, processorID, epoch, ttl)
+}
+
 func TestRenewBatchLease(t *testing.T) {
 	const jobID = "job-lease"
 
@@ -2193,6 +2207,33 @@ func TestRenewBatchLease(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("renewBatchLease did not stop after done closed")
 		}
+	})
+
+	t.Run("one transient failure keeps the lease", func(t *testing.T) {
+		// Fake time: the retry has to reach the store before the lease the
+		// activation took expires.
+		synctest.Test(t, func(t *testing.T) {
+			store := seedActivated(t)
+			p := newLeaseProcessor(t, store)
+			p.cfg.Resumable.LeaseDuration = time.Minute // the TTL seedActivated takes
+			flaky := &failingRenewStore{ResumableStore: store}
+			flaky.failures.Store(1)
+			p.resumable = flaky
+
+			var lost atomic.Bool
+			done := make(chan struct{})
+			go p.renewBatchLease(t.Context(), jobItem, func() { lost.Store(true) }, done)
+			time.Sleep(3 * time.Minute)
+			close(done)
+			synctest.Wait()
+
+			if lost.Load() {
+				t.Fatal("ownership reported lost, but no other processor claimed the batch")
+			}
+			if store.LeaseRenewals(jobID) == 0 {
+				t.Fatal("lease was never renewed")
+			}
+		})
 	})
 }
 
