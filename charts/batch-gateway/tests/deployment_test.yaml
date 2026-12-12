@@ -103,12 +103,25 @@ tests:
             type: Recreate
         template: templates/apiserver-deployment.yaml
 
-  - it: should recreate the gc pod by default
+  - it: should drop rollingUpdate when the gc strategy is Recreate
+    set:
+      gc.strategy.type: Recreate
     asserts:
       - equal:
           path: spec.strategy
           value:
             type: Recreate
+        template: templates/gc-deployment.yaml
+
+  - it: should roll out gc without surge by default
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
         template: templates/gc-deployment.yaml
 
   - it: should set an explicit processor update strategy
@@ -117,6 +130,8 @@ tests:
           path: spec.updateStrategy
           value:
             type: RollingUpdate
+            rollingUpdate:
+              partition: 0
         template: templates/processor-statefulset.yaml
 
   - it: should set processor replicaCount
@@ -543,12 +558,17 @@ tests:
       - equal:
           path: spec.strategy
           value:
-            type: Recreate
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
         template: templates/gc-deployment.yaml
       - equal:
           path: spec.updateStrategy
           value:
             type: RollingUpdate
+            rollingUpdate:
+              partition: 0
         template: templates/processor-statefulset.yaml
 
   - it: should complete a strategy that sets only part of the key

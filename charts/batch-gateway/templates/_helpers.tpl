@@ -291,8 +291,8 @@ initContainers:
 Update strategy of a Deployment or StatefulSet: .strategy from the values
 merged over .default, so a release whose values predate the key or set only
 part of it (helm upgrade --reuse-values) still gets a complete strategy.
-rollingUpdate is rendered only for RollingUpdate, because the API rejects it
-with any other type.
+Set rollingUpdate explicitly so server-side apply owns the fields and can
+remove them on a later switch to Recreate or OnDelete.
 */}}
 {{- define "batch-gateway.updateStrategy" -}}
 {{- $strategy := mergeOverwrite (deepCopy .default) (.strategy | default dict) -}}

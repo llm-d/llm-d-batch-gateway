@@ -8,7 +8,7 @@ metadata:
 spec:
   replicas: {{ .Values.gc.replicaCount }}
   strategy:
-    {{- include "batch-gateway.updateStrategy" (dict "strategy" .Values.gc.strategy "default" (dict "type" "Recreate")) | nindent 4 }}
+    {{- include "batch-gateway.updateStrategy" (dict "strategy" .Values.gc.strategy "default" (dict "type" "RollingUpdate" "rollingUpdate" (dict "maxSurge" 0 "maxUnavailable" 1))) | nindent 4 }}
   selector:
     matchLabels:
       {{- include "batch-gateway.gc.selectorLabels" . | nindent 6 }}

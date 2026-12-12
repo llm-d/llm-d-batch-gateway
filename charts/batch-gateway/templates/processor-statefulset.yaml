@@ -17,7 +17,7 @@ spec:
   serviceName: {{ include "batch-gateway.processor.fullname" . }}
   podManagementPolicy: Parallel
   updateStrategy:
-    {{- include "batch-gateway.updateStrategy" (dict "strategy" .Values.processor.updateStrategy "default" (dict "type" "RollingUpdate")) | nindent 4 }}
+    {{- include "batch-gateway.updateStrategy" (dict "strategy" .Values.processor.updateStrategy "default" (dict "type" "RollingUpdate" "rollingUpdate" (dict "partition" 0))) | nindent 4 }}
   selector:
     matchLabels:
       {{- include "batch-gateway.processor.selectorLabels" . | nindent 6 }}

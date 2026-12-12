@@ -337,6 +337,8 @@ processor:
   # StatefulSet update strategy. RollingUpdate replaces one pod at a time.
   updateStrategy:
     type: RollingUpdate
+    rollingUpdate:
+      partition: 0
 
   # Rendered only when replicaCount is greater than 1.
   podDisruptionBudget:
@@ -644,10 +646,13 @@ gc:
   # Only one replica should run to avoid concurrent deletes of the same items.
   replicaCount: 1
 
-  # Deployment update strategy. Recreate stops the old pod before the new one
-  # starts, so an upgrade never runs two collectors at once.
+  # Scale down the old ReplicaSet before scaling up the new one. A terminating
+  # pod can still overlap its replacement. See the README before using Recreate.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
 
   image:
     repository: ghcr.io/llm-d/batch-gateway-gc
