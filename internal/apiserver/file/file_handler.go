@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -727,7 +728,7 @@ func (c *FileAPIHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	// Set response headers for file download
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileObj.Filename))
+	w.Header().Set("Content-Disposition", contentDisposition(fileObj.Filename))
 	if fileMeta.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(fileMeta.Size, 10))
 	}
@@ -794,4 +795,15 @@ func (c *FileAPIHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	common.WriteJSONResponse(w, r, http.StatusOK, deleteResp)
+}
+
+// contentDisposition builds an attachment Content-Disposition header for filename.
+// mime.FormatMediaType quotes it per RFC 2045 and switches to the RFC 2231
+// filename* form for non-ASCII names; Go's %q escaping (\u00a0, \t, ...) is
+// not a valid HTTP quoted-string, so clients would read those names wrongly.
+func contentDisposition(filename string) string {
+	if v := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); v != "" {
+		return v
+	}
+	return "attachment"
 }
