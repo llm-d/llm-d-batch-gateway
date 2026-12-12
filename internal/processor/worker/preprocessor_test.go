@@ -2447,6 +2447,7 @@ func TestExtractAndValidateLine_ErrorParam(t *testing.T) {
 	tests := []struct {
 		name      string
 		line      string
+		endpoint  string // batch endpoint; /v1/chat/completions when empty
 		wantParam string
 	}{
 		{name: "invalid JSON", line: `{"custom_id":`, wantParam: ""},
@@ -2460,10 +2461,19 @@ func TestExtractAndValidateLine_ErrorParam(t *testing.T) {
 		{name: "empty model", line: `{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":""}}`, wantParam: "body.model"},
 		{name: "stream true", line: `{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":"m1","stream":true}}`, wantParam: "body.stream"},
 		{name: "invalid system message content", line: `{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":"m1","messages":[{"role":"system","content":42}]}}`, wantParam: "body.messages"},
+		{name: "audio file that is not a string", line: `{"custom_id":"r1","method":"POST","url":"/v1/audio/transcriptions","body":{"model":"m1","file":42}}`, endpoint: "/v1/audio/transcriptions", wantParam: ""},
+	}
+	allowlist, err := openai.NewEndpointAllowlist([]string{"/v1/audio/transcriptions"})
+	if err != nil {
+		t.Fatalf("NewEndpointAllowlist() error = %v", err)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := extractAndValidateLine([]byte(tt.line+"\n"), openai.EndpointAllowlist{}, "/v1/chat/completions")
+			endpoint := tt.endpoint
+			if endpoint == "" {
+				endpoint = "/v1/chat/completions"
+			}
+			_, err := extractAndValidateLine([]byte(tt.line+"\n"), allowlist, endpoint, mediaRules{})
 			if err == nil {
 				t.Fatal("expected an error, got nil")
 			}

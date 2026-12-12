@@ -326,7 +326,7 @@ func readNormalizedLine(r *bufio.Reader) ([]byte, bool, error) {
 // its errors list.
 type inputLineError struct {
 	line  int64  // 1-based line number in the input file
-	param string // field at fault; empty when the line is not valid JSON
+	param string // field at fault; empty when the line is not valid JSON or the media checks fail
 	err   error
 }
 
@@ -384,7 +384,7 @@ func extractAndValidateLine(line []byte, endpointAllowlist openai.EndpointAllowl
 	}
 	gcsFile, err := media.check(trimmedLine, req.URL)
 	if err != nil {
-		return requestMeta{}, err
+		return requestMeta{}, invalidLine("", err)
 	}
 
 	prefixHash := NoPrefixHash
