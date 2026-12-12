@@ -1,5 +1,5 @@
 //! Spike: Envoy Dynamic Module (`cdylib`) embedding the batch-gateway Files
-//! and Batches API directly inside Envoy Proxy (v1.36+).
+//! and Batches API directly inside Envoy Proxy (v1.38.9).
 //!
 //! Non-matching routes (e.g. `/v1/chat/completions`) return `Continue` with
 //! zero async overhead so Envoy routes them upstream normally. Matching
@@ -13,8 +13,8 @@ mod services;
 mod upload;
 
 use envoy_proxy_dynamic_modules_rust_sdk::{
-    declare_init_functions, envoy_log_error, EnvoyHttpFilter, EnvoyHttpFilterConfig,
-    HttpFilterConfig,
+    EnvoyHttpFilter, EnvoyHttpFilterConfig, HttpFilterConfig, declare_init_functions,
+    envoy_log_error,
 };
 
 use crate::{config::FilterConfig, filter::BatchGatewayFilterConfig, metrics::EnvoyMetrics};

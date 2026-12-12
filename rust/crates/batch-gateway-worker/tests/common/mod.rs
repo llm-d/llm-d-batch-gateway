@@ -454,7 +454,11 @@ pub struct Gateway {
 
 impl Gateway {
     pub async fn new(postgres_port: u16) -> Self {
-        let url = postgres_url(postgres_port);
+        Self::with_url(postgres_url(postgres_port)).await
+    }
+
+    /// Build the gateway against an isolated test database.
+    pub async fn with_url(url: String) -> Self {
         let settings = PostgresSettings {
             ssl_mode: SslMode::Disable,
             max_connections: 48,

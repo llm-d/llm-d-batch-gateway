@@ -233,21 +233,21 @@ impl BatchLedger for PostgresWorkerCatalog {
 
     async fn fail_lines(
         &self,
-        batch: &BatchId,
+        lease: &BatchLease,
         ordinals: &[u64],
         code: &str,
         message: &str,
     ) -> Result<u64, LedgerError> {
-        ledgered(ledger::fail_lines(self, batch, Some(ordinals), code, message).await)
+        ledgered(ledger::fail_lines(self, lease, Some(ordinals), code, message).await)
     }
 
     async fn fail_unfinished(
         &self,
-        batch: &BatchId,
+        lease: &BatchLease,
         code: &str,
         message: &str,
     ) -> Result<u64, LedgerError> {
-        ledgered(ledger::fail_lines(self, batch, None, code, message).await)
+        ledgered(ledger::fail_lines(self, lease, None, code, message).await)
     }
 
     async fn stopped(

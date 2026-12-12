@@ -997,12 +997,12 @@ async fn ingest_is_idempotent_and_dispatch_assigns_tokens_once() {
             .is_empty()
     );
     h.worker
-        .fail_lines(&bid(1), &[1], "dispatch_failed", "x")
+        .fail_lines(&lease, &[1], "dispatch_failed", "x")
         .await
         .unwrap();
     assert_eq!(
         h.worker
-            .fail_unfinished(&bid(1), BATCH_CANCELLED, "c")
+            .fail_unfinished(&lease, BATCH_CANCELLED, "c")
             .await
             .unwrap(),
         4
@@ -1073,7 +1073,7 @@ async fn text_with_nul_never_fails_a_ledger_write() {
     let keys = enqueue_all(&h, &bid(1)).await;
     assert_eq!(
         h.worker
-            .fail_lines(&bid(1), &[0], "model_not_found\0", "model `m\0`")
+            .fail_lines(&lease, &[0], "model_not_found\0", "model `m\0`")
             .await
             .unwrap(),
         1
@@ -1465,6 +1465,56 @@ async fn overlapping_multi_batch_checkpoints_do_not_deadlock() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_failure_writes_cannot_cross_a_takeover() {
+    for bulk in [false, true] {
+        let h = Harness::new().await;
+        let old = h.started(1, 2).await;
+        let keys = enqueue_all(&h, &bid(1)).await;
+        // Stall the old owner's query at a line lock, then change ownership.
+        // This also catches implementations that only check a stale SQL snapshot.
+        let mut blocker = h.pg.pool.begin().await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT ordinal FROM {}_req WHERE batch_id = $1 ORDER BY ordinal FOR UPDATE",
+            h.table()
+        )))
+        .bind(bid(1).as_str())
+        .fetch_all(&mut *blocker)
+        .await
+        .unwrap();
+        let catalog = Arc::clone(&h.worker);
+        let stale = old.clone();
+        let pending = tokio::spawn(async move {
+            if bulk {
+                catalog.fail_unfinished(&stale, "stale", "old owner").await
+            } else {
+                catalog.fail_lines(&stale, &[0], "stale", "old owner").await
+            }
+        });
+        wait_for_lock_waiters(&h, 1).await;
+        h.exec("UPDATE {b} SET lease_expires_at = 0").await;
+        let new = h.claim(&worker(), 1).await.remove(0).lease;
+        assert_ne!(old.epoch, new.epoch);
+        blocker.commit().await.unwrap();
+        assert_eq!(pending.await.unwrap().unwrap(), 0);
+        assert_eq!(h.row(&bid(1)).await.4, 0);
+        let result = LineResult {
+            request_id: keys[0].0.clone(),
+            token: keys[0].1.clone(),
+            outcome: ok("{}"),
+        };
+        assert!(h.worker.checkpoint(&[result]).await.unwrap()[0].is_some());
+        assert_eq!(
+            h.worker
+                .fail_unfinished(&new, "current", "new owner")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!((h.row(&bid(1)).await.3, h.row(&bid(1)).await.4), (1, 1));
+    }
+}
+
 #[tokio::test]
 async fn unfinished_lines_are_failed_in_bulk() {
     let h = Harness::new().await;
@@ -1480,7 +1530,7 @@ async fn unfinished_lines_are_failed_in_bulk() {
         .unwrap();
     assert_eq!(
         h.worker
-            .fail_lines(&bid(1), &[0, 1, 7], "model_not_found", "no route")
+            .fail_lines(&lease, &[0, 1, 7], "model_not_found", "no route")
             .await
             .unwrap(),
         1
@@ -1488,14 +1538,14 @@ async fn unfinished_lines_are_failed_in_bulk() {
     h.batches.request_cancel(&h.alice, &bid(1)).await.unwrap();
     assert_eq!(
         h.worker
-            .fail_unfinished(&bid(1), BATCH_CANCELLED, "cancelled")
+            .fail_unfinished(&lease, BATCH_CANCELLED, "cancelled")
             .await
             .unwrap(),
         3
     );
     assert_eq!(
         h.worker
-            .fail_unfinished(&bid(1), BATCH_CANCELLED, "cancelled")
+            .fail_unfinished(&lease, BATCH_CANCELLED, "cancelled")
             .await
             .unwrap(),
         0
@@ -1573,7 +1623,7 @@ async fn unfinished_lines_are_failed_in_bulk() {
         .unwrap();
     assert_eq!(
         h.worker
-            .fail_unfinished(&bid(1), BATCH_EXPIRED, "late")
+            .fail_unfinished(&lease, BATCH_EXPIRED, "late")
             .await
             .unwrap(),
         0
@@ -1581,7 +1631,7 @@ async fn unfinished_lines_are_failed_in_bulk() {
 
     let other = h.started(2, 2).await;
     h.worker
-        .fail_unfinished(&bid(2), BATCH_EXPIRED, "late")
+        .fail_unfinished(&other, BATCH_EXPIRED, "late")
         .await
         .unwrap();
     assert_eq!(h.worker.summary(&bid(2)).await.unwrap().expired, 2);
@@ -1615,7 +1665,7 @@ async fn ledger_writes_stop_once_the_batch_is_terminal() {
             "{status}"
         );
         assert_eq!(
-            h.worker.fail_lines(&bid(1), &[0], "x", "y").await.unwrap(),
+            h.worker.fail_lines(&lease, &[0], "x", "y").await.unwrap(),
             0,
             "{status}"
         );

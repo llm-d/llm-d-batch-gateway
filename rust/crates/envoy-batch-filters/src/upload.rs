@@ -9,8 +9,11 @@ use std::{
 
 use batch_gateway_core::api::upload::{FormError, FormPart, FormSource};
 use bytes::Bytes;
+use envoy_proxy_dynamic_modules_rust_sdk::EnvoyHttpFilterScheduler;
 use futures::Stream;
 use tokio::sync::mpsc;
+
+use crate::filter::EVENT_UPLOAD_READY;
 
 const INVALID_BOUNDARY: &str = "Invalid `boundary` for `multipart/form-data` request";
 
@@ -21,16 +24,21 @@ pub(crate) fn parse_boundary(content_type: Option<&str>) -> Result<String, FormE
         .ok_or_else(|| FormError::Malformed(INVALID_BOUNDARY.to_owned()))
 }
 
-/// Stream adapter over an `mpsc::UnboundedReceiver` of body chunks.
+/// Stream adapter over an `mpsc::Receiver` of body chunks.
 struct ChannelStream {
-    rx: mpsc::UnboundedReceiver<Result<Bytes, FormError>>,
+    rx: mpsc::Receiver<Result<Bytes, FormError>>,
+    scheduler: Box<dyn EnvoyHttpFilterScheduler>,
 }
 
 impl Stream for ChannelStream {
     type Item = Result<Bytes, FormError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
+        let item = self.rx.poll_recv(cx);
+        if matches!(item, Poll::Ready(Some(_))) {
+            self.scheduler.commit(EVENT_UPLOAD_READY);
+        }
+        item
     }
 }
 
@@ -45,10 +53,11 @@ impl StreamingForm {
     /// chunk receiver `rx`.
     pub(crate) fn new(
         boundary: String,
-        rx: mpsc::UnboundedReceiver<Result<Bytes, FormError>>,
+        rx: mpsc::Receiver<Result<Bytes, FormError>>,
+        scheduler: Box<dyn EnvoyHttpFilterScheduler>,
     ) -> Self {
         Self {
-            multipart: multer::Multipart::new(ChannelStream { rx }, boundary),
+            multipart: multer::Multipart::new(ChannelStream { rx, scheduler }, boundary),
         }
     }
 }
@@ -80,10 +89,7 @@ impl FormPart for StreamingPart {
     }
 
     async fn chunk(&mut self) -> Result<Option<Bytes>, FormError> {
-        self.field
-            .chunk()
-            .await
-            .map_err(|error| form_error(&error))
+        self.field.chunk().await.map_err(|error| form_error(&error))
     }
 }
 
@@ -96,5 +102,36 @@ fn form_error(error: &multer::Error) -> FormError {
             FormError::Interrupted(source.to_string())
         }
         other => FormError::Malformed(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilterScheduler;
+    use futures::{FutureExt as _, StreamExt as _};
+
+    #[test]
+    fn consuming_a_chunk_schedules_the_next_upload_pump() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut scheduler = MockEnvoyHttpFilterScheduler::new();
+        scheduler
+            .expect_commit()
+            .times(1)
+            .withf(|event| *event == EVENT_UPLOAD_READY)
+            .return_const(());
+        let mut stream = ChannelStream {
+            rx,
+            scheduler: Box::new(scheduler),
+        };
+        assert!(stream.next().now_or_never().is_none());
+        tx.try_send(Ok(Bytes::from_static(b"chunk"))).unwrap();
+        assert_eq!(
+            stream.next().now_or_never().unwrap().unwrap().unwrap(),
+            b"chunk"[..]
+        );
+        assert_eq!(tx.capacity(), 1);
+        drop(tx);
+        assert!(stream.next().now_or_never().unwrap().is_none());
     }
 }

@@ -35,7 +35,11 @@ use async_trait::async_trait;
 use batch_gateway_core::{
     batches::{
         headers::PassThroughHeaders,
-        ledger::BatchRequestId,
+        ledger::{
+            BatchLedger, BatchRequestId, DispatchCursor, DispatchLine, DispatchToken, Enqueued,
+            FinishedKind, FinishedLine, LedgerError, LedgerProgress, LedgerSummary, LineResult,
+            NewLine, RecordedLine, TokenAssignment,
+        },
         model::{BatchId, BatchInfo, BatchStatus, RequestCounts},
         ownership::{
             BatchLease, BatchOwnership, FinalizeAttempt, LeaseStatus, OwnedBatch, OwnershipError,
@@ -44,10 +48,12 @@ use batch_gateway_core::{
         service::BatchService as _,
     },
     files::{
+        catalog::{BackendFailure, CatalogBackendError},
         contracts::FilePurpose,
         model::{FileId, FileInfo, FileListQuery, FilePage},
         service::{FileDownload, FileService, FileServiceError, FileUploadSession, NewFileContent},
     },
+    ids::{OpensslRandom, random_token},
     owner::StateOwner,
     pagination::SortOrder,
 };
@@ -65,7 +71,7 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// Postgres, Redis and the gateway services over them.
 struct Stack {
-    _containers: [ContainerAsync<GenericImage>; 2],
+    _containers: Vec<ContainerAsync<GenericImage>>,
     redis_port: u16,
     gateway: Gateway,
 }
@@ -75,7 +81,7 @@ async fn stack() -> Stack {
         tokio::join!(common::start_postgres(), common::start_redis());
     let gateway = Gateway::new(pg_port).await;
     Stack {
-        _containers: [postgres, redis],
+        _containers: vec![postgres, redis],
         redis_port,
         gateway,
     }
@@ -1199,4 +1205,211 @@ async fn a_cancellation_stops_dispatch_at_the_next_poll() {
         0
     );
     worker.stop().await;
+}
+
+/// Commit to the real database, then lose the response once. In split mode,
+/// refuse the initial multi-result write first, exercising the fallback path.
+struct LostCheckpointReply {
+    inner: PostgresWorkerCatalog,
+    calls: Arc<AtomicUsize>,
+    split: bool,
+}
+
+#[async_trait]
+impl BatchLedger for LostCheckpointReply {
+    async fn insert_lines(&self, batch: &BatchId, lines: &[NewLine]) -> Result<(), LedgerError> {
+        self.inner.insert_lines(batch, lines).await
+    }
+    async fn dispatchable(
+        &self,
+        batch: &BatchId,
+        after: Option<&DispatchCursor>,
+        limit: u32,
+    ) -> Result<Vec<DispatchLine>, LedgerError> {
+        self.inner.dispatchable(batch, after, limit).await
+    }
+    async fn assign(
+        &self,
+        batch: &BatchId,
+        assignments: &[TokenAssignment],
+    ) -> Result<Vec<u64>, LedgerError> {
+        self.inner.assign(batch, assignments).await
+    }
+    async fn mark_enqueued(&self, batch: &BatchId, lines: &[Enqueued]) -> Result<u64, LedgerError> {
+        self.inner.mark_enqueued(batch, lines).await
+    }
+    async fn fail_lines(
+        &self,
+        lease: &BatchLease,
+        ordinals: &[u64],
+        code: &str,
+        message: &str,
+    ) -> Result<u64, LedgerError> {
+        self.inner.fail_lines(lease, ordinals, code, message).await
+    }
+    async fn fail_unfinished(
+        &self,
+        lease: &BatchLease,
+        code: &str,
+        message: &str,
+    ) -> Result<u64, LedgerError> {
+        self.inner.fail_unfinished(lease, code, message).await
+    }
+    async fn stopped(
+        &self,
+        batch: &BatchId,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<(u64, BatchRequestId)>, LedgerError> {
+        self.inner.stopped(batch, after, limit).await
+    }
+    async fn progress(&self, batch: &BatchId) -> Result<LedgerProgress, LedgerError> {
+        self.inner.progress(batch).await
+    }
+    async fn summary(&self, batch: &BatchId) -> Result<LedgerSummary, LedgerError> {
+        self.inner.summary(batch).await
+    }
+    async fn finished(
+        &self,
+        batch: &BatchId,
+        kind: FinishedKind,
+        after: Option<u64>,
+        limit: u32,
+        max_bytes: u64,
+    ) -> Result<Vec<FinishedLine>, LedgerError> {
+        self.inner
+            .finished(batch, kind, after, limit, max_bytes)
+            .await
+    }
+    async fn locate(
+        &self,
+        keys: &[(BatchRequestId, DispatchToken)],
+    ) -> Result<Vec<Option<BatchId>>, LedgerError> {
+        self.inner.locate(keys).await
+    }
+    async fn delete_lines(&self, batch: &BatchId) -> Result<u64, LedgerError> {
+        self.inner.delete_lines(batch).await
+    }
+    async fn stranded(&self, limit: u32) -> Result<Vec<BatchId>, LedgerError> {
+        self.inner.stranded(limit).await
+    }
+    async fn checkpoint(
+        &self,
+        results: &[LineResult],
+    ) -> Result<Vec<Option<RecordedLine>>, LedgerError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.split && call == 0 {
+            assert!(results.len() > 1, "exercise the per-result fallback");
+            return Err(LedgerError::Backend(CatalogBackendError::new(
+                BackendFailure::NonRetryable,
+                "injected refusal before commit",
+            )));
+        }
+        let recorded = self.inner.checkpoint(results).await?;
+        if call == usize::from(self.split) {
+            assert!(recorded.iter().any(Option::is_some));
+            return Err(LedgerError::Backend(CatalogBackendError::new(
+                BackendFailure::Retryable,
+                "injected lost COMMIT reply",
+            )));
+        }
+        Ok(recorded)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn committed_spills_survive_a_lost_checkpoint_reply() {
+    // Dedicated disposable servers can replace Docker for this regression.
+    let stack = match (
+        std::env::var("BATCH_GATEWAY_TEST_POSTGRES_PORT"),
+        std::env::var("BATCH_GATEWAY_TEST_REDIS_PORT"),
+    ) {
+        (Ok(pg), Ok(redis)) => {
+            let port: u16 = pg.parse().unwrap();
+            let root = format!("postgres://postgres:postgres@127.0.0.1:{port}");
+            let admin = sqlx::PgPool::connect(&format!("{root}/postgres"))
+                .await
+                .unwrap();
+            let name = format!("test_{}", random_token(&OpensslRandom).unwrap());
+            sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            admin.close().await;
+            Stack {
+                _containers: Vec::new(),
+                redis_port: redis.parse().unwrap(),
+                gateway: Gateway::with_url(format!("{root}/{name}")).await,
+            }
+        }
+        _ => stack().await,
+    };
+    for split in [false, true] {
+        let name = format!("lost_{}", random_token(&OpensslRandom).unwrap());
+        let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+        let queue = scenario.park();
+        scenario.config["results"]["spill_threshold_bytes"] = 16.into();
+        scenario.config["results"]["collectors"] = 1.into();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker = scenario
+            .worker_with(|deps| {
+                deps.ledger = Box::new(LostCheckpointReply {
+                    inner: scenario.catalog.clone(),
+                    calls: Arc::clone(&calls),
+                    split,
+                });
+            })
+            .await;
+        let batch = create(&scenario, &input(&name, 3)).await;
+        let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+        wait_for("three queued requests", async || {
+            upstream.queued().await.len() == 3
+        })
+        .await;
+        let tokens: BTreeMap<String, String> = upstream.take().await.into_iter().collect();
+        let ids: Vec<_> = (0..3)
+            .map(|n| {
+                BatchRequestId::derive(&batch.id, &format!("{name}-{n}"))
+                    .as_str()
+                    .to_owned()
+            })
+            .collect();
+        let body = serde_json::json!({"text": "x".repeat(64)}).to_string();
+        upstream
+            .push(
+                ids[..2]
+                    .iter()
+                    .map(|id| {
+                        serde_json::json!({
+                            "id": id, "status_code": 200,
+                            "request_token": tokens[id], "payload": body,
+                        })
+                        .to_string()
+                    })
+                    .collect(),
+            )
+            .await;
+        wait_for("two committed results after the lost reply", async || {
+            calls.load(Ordering::SeqCst) >= if split { 3 } else { 1 }
+                && scenario.lines_in(&batch.id, "done").await == 2
+        })
+        .await;
+        // The single collector must finish its error handling before taking
+        // this last result, so finalization cannot race ahead of the bug.
+        upstream.push(vec![ok(&ids[2], &tokens[&ids[2]])]).await;
+        let batch = scenario.terminal(&batch.id, WAIT).await;
+        assert_eq!(batch.status, BatchStatus::Completed, "{batch:?}");
+        assert_eq!(batch.request_counts.completed, 3, "{batch:?}");
+        assert_eq!(batch.request_counts.failed, 0);
+        let output = stack
+            .gateway
+            .read_lines(batch.output_file_id.as_ref().unwrap())
+            .await;
+        assert_eq!(output.len(), 3);
+        for line in &output[..2] {
+            assert!(line.error.is_none(), "{line:?}");
+            assert_eq!(line.response.as_ref().unwrap().body.get(), body);
+        }
+        worker.stop().await;
+    }
 }

@@ -20,7 +20,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use crate::{
-    batches::model::{BatchId, BatchStatus},
+    batches::{
+        model::{BatchId, BatchStatus},
+        ownership::BatchLease,
+    },
     files::catalog::CatalogBackendError,
     ids::{RandomError, RandomSource, is_token, random_token},
 };
@@ -471,28 +474,28 @@ pub trait BatchLedger: Send + Sync {
     async fn mark_enqueued(&self, batch: &BatchId, lines: &[Enqueued]) -> Result<u64, LedgerError>;
 
     /// Finish the given lines that are not `done` with an error. Returns the
-    /// number finished.
+    /// number finished. A stale lease changes no lines.
     ///
     /// # Errors
     ///
     /// Returns [`LedgerError::Backend`] on persistence failure.
     async fn fail_lines(
         &self,
-        batch: &BatchId,
+        lease: &BatchLease,
         ordinals: &[u64],
         code: &str,
         message: &str,
     ) -> Result<u64, LedgerError>;
 
-    /// Finish every line that is not `done` with an error, in one statement.
-    /// Returns the number finished.
+    /// Finish every line that is not `done` with an error, in one transaction.
+    /// Returns the number finished. A stale lease changes no lines.
     ///
     /// # Errors
     ///
     /// Returns [`LedgerError::Backend`] on persistence failure.
     async fn fail_unfinished(
         &self,
-        batch: &BatchId,
+        lease: &BatchLease,
         code: &str,
         message: &str,
     ) -> Result<u64, LedgerError>;
@@ -565,8 +568,9 @@ pub trait BatchLedger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`LedgerError::Backend`] on persistence failure; nothing was
-    /// recorded.
+    /// Returns [`LedgerError::Backend`] on persistence failure. A lost commit
+    /// reply can leave the outcome unknown: the results may already be durable.
+    /// Callers must retain referenced bodies until reconciliation or batch GC.
     async fn checkpoint(
         &self,
         results: &[LineResult],

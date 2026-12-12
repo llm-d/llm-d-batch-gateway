@@ -1,4 +1,4 @@
-# Build the Envoy Dynamic Module `.so` for Linux and load it into Envoy v1.36.
+# Build the Envoy Dynamic Module `.so` for Linux and load it into Envoy v1.38.9.
 # Build from the `rust/` directory:
 #   docker build -f crates/envoy-batch-filters/Dockerfile -t envoy-batch-filters .
 FROM rust:bookworm AS builder
@@ -12,7 +12,7 @@ COPY . .
 
 RUN cargo build --release --manifest-path crates/envoy-batch-filters/Cargo.toml
 
-FROM envoyproxy/envoy:v1.36.0
+FROM envoyproxy/envoy:v1.38.9
 
 COPY --from=builder \
     /src/crates/envoy-batch-filters/target/release/libenvoy_batch_filters.so \

@@ -171,8 +171,8 @@ fn deterministic(error: &LedgerError) -> bool {
 ///
 /// # Errors
 ///
-/// A retryable failure; nothing was recorded and nothing is to be
-/// acknowledged.
+/// A retryable failure; the commit outcome may be unknown. Nothing is
+/// acknowledged and spilled bodies remain available until batch cleanup.
 async fn record(
     context: &Context,
     deliveries: &[Delivery],
@@ -258,10 +258,10 @@ async fn record(
             }
             Ok(acks)
         }
-        Err(error) => {
-            discard_spills(context, meta.iter().filter_map(|m| m.spilled.as_deref())).await;
-            Err(error.into())
-        }
+        // A failed COMMIT reply does not imply rollback. Deleting these
+        // objects could destroy bodies already referenced by durable rows.
+        // Batch cleanup also collects unreferenced objects under its prefix.
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -333,7 +333,8 @@ async fn record_one(
         }
         Err(error) => {
             tracing::warn!(request_id = %result.request_id, error = %chain(&error), "recording a result failed, leaving it for redelivery");
-            discard_spills(context, meta.spilled.as_deref().into_iter()).await;
+            // The result may have committed despite the error. Leave its
+            // body for finalization or batch cleanup.
             false
         }
     }

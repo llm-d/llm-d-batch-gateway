@@ -160,7 +160,7 @@ impl Failures {
             let ordinals: Vec<u64> = lines.iter().map(|line| line.ordinal).collect();
             run.context
                 .ledger
-                .fail_lines(run.id(), &ordinals, code, &message)
+                .fail_lines(&run.lease, &ordinals, code, &message)
                 .await?;
             for FailedLine { ordinal, model } in lines {
                 run.context.metrics.request_errors(model.as_deref(), 1);

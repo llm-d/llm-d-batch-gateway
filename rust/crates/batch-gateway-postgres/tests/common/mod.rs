@@ -47,7 +47,7 @@ const IMAGE: (&str, &str) = ("postgres", "17-alpine");
 /// A running Postgres container and a pool connected to it.
 pub struct Postgres {
     /// Keeps the container alive; dropping it removes the container.
-    _container: ContainerAsync<GenericImage>,
+    _container: Option<ContainerAsync<GenericImage>>,
     /// Connection URL with credentials.
     pub url: String,
     /// Pool shared by the catalogs of one test.
@@ -61,18 +61,35 @@ pub struct Postgres {
 impl Postgres {
     /// Start a container and wait until it accepts TCP connections.
     pub async fn start() -> Self {
-        let container = GenericImage::new(IMAGE.0, IMAGE.1)
-            .with_exposed_port(5432.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(
-                "database system is ready to accept connections",
-            ))
-            .with_env_var("POSTGRES_PASSWORD", "postgres")
-            .start()
-            .await
-            .unwrap();
-        let host = container.get_host().await.unwrap();
-        let port = container.get_host_port_ipv4(5432).await.unwrap();
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+        // An explicitly supplied disposable local server lets the same tests
+        // run without Docker. Isolate each test in its own database; the
+        // caller is responsible for removing the disposable server afterwards.
+        let (container, url) = if let Ok(port) = std::env::var("BATCH_GATEWAY_TEST_POSTGRES_PORT") {
+            let port: u16 = port.parse().unwrap();
+            let root = format!("postgres://postgres:postgres@127.0.0.1:{port}");
+            let admin = PgPool::connect(&format!("{root}/postgres")).await.unwrap();
+            let name = format!("test_{}", random_token(&OpensslRandom).unwrap());
+            sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            admin.close().await;
+            (None, format!("{root}/{name}"))
+        } else {
+            let container = GenericImage::new(IMAGE.0, IMAGE.1)
+                .with_exposed_port(5432.tcp())
+                .with_wait_for(WaitFor::message_on_stderr(
+                    "database system is ready to accept connections",
+                ))
+                .with_env_var("POSTGRES_PASSWORD", "postgres")
+                .start()
+                .await
+                .unwrap();
+            let host = container.get_host().await.unwrap();
+            let port = container.get_host_port_ipv4(5432).await.unwrap();
+            let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+            (Some(container), url)
+        };
         let settings = PostgresSettings {
             ssl_mode: SslMode::Disable,
             max_connections: 16,

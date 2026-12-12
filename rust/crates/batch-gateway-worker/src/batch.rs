@@ -686,7 +686,7 @@ impl BatchRun<'_> {
     /// between the two repeats them.
     async fn stop_unfinished(&mut self, code: &str, message: &str) -> Result<(), StepError> {
         let ledger = &self.context.ledger;
-        let failed = ledger.fail_unfinished(self.id(), code, message).await?;
+        let failed = ledger.fail_unfinished(&self.lease, code, message).await?;
         self.dispatch = DispatchState::default();
         let mut cancelled = 0_usize;
         let mut after = None;

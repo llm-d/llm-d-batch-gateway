@@ -10,8 +10,7 @@ use batch_gateway_config::{
     services::{PostgresApi, ServiceSet, ServiceSetError},
 };
 use batch_gateway_core::{
-    files::store::object_store_adapter::ObjectStoreFileStore,
-    sealing::sealer::EnvelopeSealer,
+    files::store::object_store_adapter::ObjectStoreFileStore, sealing::sealer::EnvelopeSealer,
 };
 use tokio::{runtime::Runtime, sync::OnceCell};
 
@@ -60,11 +59,11 @@ impl Services {
     }
 
     /// Spawn an async task on the background Tokio runtime.
-    pub(crate) fn spawn<F>(&self, future: F)
+    pub(crate) fn spawn<F>(&self, future: F) -> tokio::task::JoinHandle<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.runtime.spawn(future);
+        self.runtime.spawn(future)
     }
 
     /// Return the initialized [`EnvoyApi`], starting it lazily on first use.

@@ -14,6 +14,7 @@ use batch_gateway_core::{
             ResponseBody, TokenAssignment,
         },
         model::{BatchId, BatchStatus},
+        ownership::BatchLease,
     },
     files::catalog::CatalogBackendError,
 };
@@ -301,14 +302,45 @@ pub(crate) fn fail_unfinished_sql(batches: &str, ledger: &str) -> String {
 /// finished.
 pub(crate) async fn fail_lines(
     c: &PostgresWorkerCatalog,
-    batch: &BatchId,
+    lease: &BatchLease,
     only: Option<&[u64]>,
     code: &str,
     message: &str,
 ) -> Result<u64, CatalogBackendError> {
+    let batch = &lease.batch;
     let (code, message) = (storable(code), storable(message));
     let (code, message) = (code.as_ref(), message.as_ref());
     let mut tx = c.begin().await?;
+    // Lock lines before the batch, matching checkpoint's lock order. The
+    // batch lock then serializes this decision with takeover and cancellation;
+    // an EXISTS predicate alone could authorize a stale snapshot after waiting.
+    let selected = only
+        .map(|values| ordinals(values.iter().copied()))
+        .transpose()?;
+    sqlx::query(AssertSqlSafe(format!(
+        "SELECT ordinal FROM {} WHERE batch_id = $1 AND state <> 'done' \
+         AND ($2::bigint[] IS NULL OR ordinal = ANY($2)) ORDER BY ordinal FOR UPDATE",
+        c.ledger,
+    )))
+    .bind(batch.as_str())
+    .bind(selected)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| c.backend_error(&e))?;
+    let owned: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = $1 AND worker_id = $2 AND epoch = $3 \
+         AND status IN ({OPEN_STATUSES}) FOR UPDATE",
+        c.batches,
+    )))
+    .bind(batch.as_str())
+    .bind(lease.worker.as_str())
+    .bind(to_i64(lease.epoch, "epoch")?)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| c.backend_error(&e))?;
+    if owned.is_none() {
+        return Ok(0);
+    }
     let done = match only {
         None => sqlx::query(AssertSqlSafe(fail_unfinished_sql(
             c.batches.as_str(),

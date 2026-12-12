@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 batch-gateway-config = { path = "../batch-gateway-config" }
 batch-gateway-core = { path = "../batch-gateway-core" }
 bytes = "1.12.2"
-envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", tag = "v1.36.0" }
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", tag = "v1.38.9" }
 futures = "0.3.34"
 multer = "3.1.0"
 serde = { version = "1.0.230", features = ["derive"] }
