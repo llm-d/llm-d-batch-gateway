@@ -71,6 +71,57 @@ helm upgrade my-release ./charts/batch-gateway \
   --dry-run --debug
 ```
 
+### What a rolling upgrade does
+
+Any `helm upgrade` or `helm rollback` that changes an image, a pod template or a
+component's ConfigMap replaces that component's pods under the default
+strategies below. A rollback uses the target revision's strategy.
+
+| Component | How pods are replaced | What to expect |
+|-----------|-----------------------|----------------|
+| API server (Deployment) | `apiserver.strategy`, default `RollingUpdate` with `maxUnavailable: 0`: a new pod is Ready before an old one is removed. | An old pod stops listening when it receives SIGTERM and lets open requests finish for up to `apiserver.config.apiShutdownTimeoutSeconds`. A request sent to it before the Service or gateway drops the endpoint is refused and has to be retried. |
+| Processor (StatefulSet) | `processor.updateStrategy`, default `RollingUpdate`: one pod at a time, and a pod is deleted before its replacement starts. | A pod that receives SIGTERM stops taking new jobs, interrupts the jobs it is running and waits up to `processor.config.shutdownTimeout` for them to stop. Their batches stay non-terminal. The replacement pod has the same name and recovers them when it starts. With one replica, no batch makes progress while the pod restarts. |
+| Garbage collector (Deployment) | `gc.strategy` defaults to `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1`. Kubernetes scales down the old ReplicaSet before scaling up the new one. | Collection and orphan reconciliation can pause. The old pod may still be terminating when its replacement starts. Use `gc.strategy.type: Recreate` if the replacement must wait for the old pod to exit. |
+
+**Switching strategies from 1.1.0.** If the old chart omitted the strategy,
+Kubernetes can retain its default `rollingUpdate` settings and reject a direct
+switch to `Recreate` or `OnDelete`. First upgrade with the rolling defaults
+above. Then set the desired strategy in a second upgrade. With server-side
+apply, use the same field manager so it can remove the fields it set.
+
+If the collectors must never overlap during this migration, set
+`gc.replicaCount: 0` for the first upgrade. Wait for the old GC pod to exit,
+then set `gc.replicaCount: 1` and `gc.strategy.type: Recreate` together.
+
+A batch whose processor pod does not come back, for example after the processor
+is scaled down, is picked up by the garbage collector's reconciler, which
+requeues it. A batch that was being cancelled or has passed its completion
+window is moved to a terminal state (`cancelled`, `failed` or `expired`) instead
+of running again. The reconciler runs when the processor StatefulSet reaches its
+desired number of ready pods, and every `gc.config.reconciler.interval`.
+
+The chart fails to render when a grace period cannot cover the component's
+shutdown:
+
+- `apiserver.terminationGracePeriodSeconds` must be at least
+  `apiserver.config.apiShutdownTimeoutSeconds` plus
+  `apiserver.config.observabilityShutdownTimeoutSeconds` plus 10; a timeout of
+  0 or less counts as 60. The 10 s are for what follows the two servers'
+  shutdown: the process waits up to 5 s for its serve loop and up to 5 s to
+  flush traces. With the default timeouts of 60 s each the minimum is 130; the
+  default is 150. An upgrade with `--reuse-values` from a release that used the
+  earlier default of 120 has to set it to 130 or more.
+- `processor.terminationGracePeriodSeconds` must be at least
+  `processor.config.shutdownTimeout`. The check reads a timeout written in
+  whole hours, minutes and seconds (`30s`, `1m30s`); other forms are not
+  checked.
+
+With more than one replica, the API server and the processor each get a
+PodDisruptionBudget (`podDisruptionBudget.maxUnavailable`, default `1`). It
+limits voluntary evictions such as a node drain; it does not change how
+`helm upgrade` replaces pods. Set `podDisruptionBudget.enabled: false` to leave
+it out.
+
 ## Configuration
 
 For a complete list of parameters, see [values.yaml](./values.yaml).

@@ -1,0 +1,89 @@
+suite: pod disruption budgets
+templates:
+  - templates/apiserver-pdb.yaml
+  - templates/processor-pdb.yaml
+# Required: fs file client (the default) needs a pvcName to pass template validation.
+set:
+  global.fileClient.fs.pvcName: "test-pvc"
+tests:
+  - it: should not render a PodDisruptionBudget for one replica (default)
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: should render an apiserver PodDisruptionBudget for more than one replica
+    set:
+      apiserver.replicaCount: 3
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/apiserver-pdb.yaml
+      - isKind:
+          of: PodDisruptionBudget
+        template: templates/apiserver-pdb.yaml
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+        template: templates/apiserver-pdb.yaml
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: apiserver
+        template: templates/apiserver-pdb.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/processor-pdb.yaml
+
+  - it: should render a processor PodDisruptionBudget for more than one replica
+    set:
+      processor.replicaCount: 2
+      processor.podDisruptionBudget.maxUnavailable: 50%
+    asserts:
+      - isKind:
+          of: PodDisruptionBudget
+        template: templates/processor-pdb.yaml
+      - equal:
+          path: spec.maxUnavailable
+          value: 50%
+        template: templates/processor-pdb.yaml
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: processor
+        template: templates/processor-pdb.yaml
+
+  - it: should not render a PodDisruptionBudget when disabled
+    set:
+      apiserver.replicaCount: 3
+      apiserver.podDisruptionBudget.enabled: false
+      processor.replicaCount: 2
+      processor.podDisruptionBudget.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: should not render a PodDisruptionBudget for a disabled component
+    set:
+      apiserver.enabled: false
+      apiserver.replicaCount: 3
+      processor.enabled: false
+      processor.replicaCount: 2
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: should use the defaults for values that predate podDisruptionBudget (helm upgrade --reuse-values)
+    set:
+      apiserver.replicaCount: 3
+      apiserver.podDisruptionBudget: null
+      processor.replicaCount: 2
+      processor.podDisruptionBudget: null
+    asserts:
+      - isKind:
+          of: PodDisruptionBudget
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+        template: templates/apiserver-pdb.yaml
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+        template: templates/processor-pdb.yaml
