@@ -47,6 +47,7 @@ impl<R: FileReaper> Sweep for FileSweep<R> {
     async fn sweep(&self) -> Result<Vec<(&'static str, u64)>, SweepError> {
         let report = self.0.reap_once().await.map_err(SweepError::Files)?;
         Ok(vec![
+            ("staging_removed", report.staging_removed),
             ("expired", u64::from(report.expired)),
             ("abandoned", u64::from(report.abandoned)),
             ("claimed", u64::from(report.claimed)),

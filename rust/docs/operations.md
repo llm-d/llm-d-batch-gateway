@@ -253,6 +253,14 @@ names an InferenceObjective; the worker sends it as `x-llm-d-inference-objective
 are set after the pass-through headers, and the allowlist refuses both names, so a client cannot
 change its band or flow.
 
+The worker also puts the authenticated tenant in llm-d-async request metadata under
+`worker.dispatch.tenant_metadata_key` (default `userid`, including under `compat: go`). This
+lets `redis-quota` and `sql-quota` gates identify tenants. Set the key to match the gate's
+`attribute`; set it to `null` to disable this stamp. Disabling it lets traffic bypass quota
+gates that pass requests without that attribute. The value comes from the batch owner, not
+client-supplied batch metadata. It is not copied into HTTP headers. Trace metadata is retained,
+and `traceparent`, `tracestate` and `baggage` are reserved keys.
+
 What the endpoint picker needs for batch traffic:
 
 - The `flowControl` feature gate, a priority band for the batch objective (for example -10)
@@ -424,6 +432,11 @@ FROM batch_gateway_files GROUP BY tenant_id HAVING sum(bytes) <> 0` in one trans
   refuses to start. To move stores, use a new `files.table`.
 - Buckets must be unversioned, or deleted files keep their bytes. Add a lifecycle rule that
   aborts incomplete multipart uploads; a crash mid-write leaves parts behind.
+- Local staging files (`<object>#<digits>`) are swept at startup and on every GC file pass,
+  even when no catalog row remains. A file must be older than the larger of the client and
+  system write abandonment thresholds; recent writes, committed objects and symlinks are
+  left alone. Run the `gc` role against the same filesystem volume. Removed remnants count
+  under `batch_gateway_gc_items_total{sweep="files",outcome="staging_removed"}`.
 - Client timeouts and retries are under `store.s3.client` and `store.gcs.client`.
 
 ## Schema migrations

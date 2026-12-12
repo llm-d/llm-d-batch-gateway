@@ -146,6 +146,10 @@ fn report(
 
 #[async_trait]
 impl<O: StoreObserver + Clone + 'static> FileStore for ObservedFileStore<O> {
+    async fn reap_staging(&self) -> Result<u64, FileStoreError> {
+        self.inner.reap_staging().await
+    }
+
     fn identity(&self) -> &StoreIdentity {
         self.inner.identity()
     }

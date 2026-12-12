@@ -290,6 +290,9 @@ worker:
     # in metadata only; a consumer that reads only headers then sees no
     # trace context.
     # trace_context_headers: true  # compat go: false
+    # Authenticated tenant in async metadata for quota gates and fairness.
+    # Match the gate's attribute; null disables it (also under compat go).
+    tenant_metadata_key: userid
   results:
     # Concurrent receive loops on the result queue.
     collectors: 1

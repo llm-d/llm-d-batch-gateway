@@ -145,3 +145,48 @@ async fn opening_removes_only_stale_staging_files() {
         b"partial"
     );
 }
+
+#[tokio::test]
+async fn periodic_cleanup_removes_aged_remnants_without_reopening() {
+    let dir = TempDir::new();
+    let files = dir.path().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let remnant = files.join("crashed#1");
+    let fresh = files.join("active#2");
+    let unrelated = files.join("notes#draft");
+    let committed = files.join("committed");
+    for path in [&remnant, &fresh, &unrelated, &committed] {
+        std::fs::write(path, b"bytes").unwrap();
+    }
+    let store = store(&dir);
+    assert!(
+        remnant.exists(),
+        "a quick restart keeps a recent crash remnant"
+    );
+    assert_eq!(store.reap_staging().await.unwrap(), 0);
+    for path in [&remnant, &unrelated, &committed] {
+        age(path, Duration::from_secs(7_200));
+    }
+    store.delete("files/crashed").await.unwrap();
+    assert_eq!(store.reap_staging().await.unwrap(), 1);
+    assert!(!remnant.exists());
+    assert!(fresh.exists(), "an active write is kept");
+    assert!(unrelated.exists());
+    assert!(committed.exists());
+    assert_eq!(store.reap_staging().await.unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn staging_cleanup_does_not_follow_symlinks() {
+    let dir = TempDir::new();
+    let outside = TempDir::new();
+    let remnant = outside.path().join("object#1");
+    std::fs::write(&remnant, b"outside store").unwrap();
+    age(&remnant, Duration::from_secs(7_200));
+    let store = store(&dir);
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
+    std::os::unix::fs::symlink(&remnant, dir.path().join("linked-file#1")).unwrap();
+    assert_eq!(store.reap_staging().await.unwrap(), 0);
+    assert!(remnant.exists());
+}

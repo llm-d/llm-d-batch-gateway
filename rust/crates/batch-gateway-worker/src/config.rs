@@ -111,6 +111,9 @@ pub struct DispatchConfig {
     /// Send the trace context in the request `headers` as well as in its
     /// `metadata`.
     pub trace_context_headers: Option<bool>,
+    /// Authenticated tenant in async request metadata; `None` disables it.
+    /// Match the quota gate's `attribute` (normally `userid`).
+    pub tenant_metadata_key: Option<String>,
 }
 
 impl Default for DispatchConfig {
@@ -121,6 +124,7 @@ impl Default for DispatchConfig {
             max_chunk_bytes: 16 << 20,
             body_cache_bytes: 32 << 20,
             trace_context_headers: None,
+            tenant_metadata_key: Some("userid".to_owned()),
         }
     }
 }
@@ -291,6 +295,11 @@ const fn default_max_connections() -> u32 {
 /// A configuration value is unusable.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    /// The tenant metadata key is empty, invalid or reserved for tracing.
+    #[error(
+        "dispatch.tenant_metadata_key must use ASCII letters, digits, '.', '_' or '-', and must not be traceparent, tracestate or baggage"
+    )]
+    TenantMetadataKey,
     /// A value that must be positive is zero.
     #[error("{0} must be positive")]
     Zero(&'static str),
@@ -436,6 +445,8 @@ pub(crate) struct Settings {
     pub(crate) body_cache_bytes: usize,
     /// Copy the trace context into request headers.
     pub(crate) trace_context_headers: bool,
+    /// Metadata attribute carrying the authenticated tenant.
+    pub(crate) tenant_metadata_key: Option<String>,
     /// Send the tenant as fairness ID.
     pub(crate) fairness_id_from_tenant: bool,
     /// Receive loops.
@@ -516,6 +527,17 @@ impl WorkerConfig {
     /// Validate the timing and limits with the compat-dependent options
     /// resolved to `options`.
     fn settings(&self, options: &WorkerCompatOptions) -> Result<Settings, ConfigError> {
+        if let Some(key) = &self.dispatch.tenant_metadata_key
+            && (key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                || ["traceparent", "tracestate", "baggage"]
+                    .iter()
+                    .any(|reserved| key.eq_ignore_ascii_case(reserved)))
+        {
+            return Err(ConfigError::TenantMetadataKey);
+        }
         let lease_ttl = Duration::from_millis(positive(options.lease_ttl_ms, "lease_ttl_ms")?);
         let renew_interval = Duration::from_millis(positive(
             options.lease_renew_interval_ms,
@@ -599,6 +621,7 @@ impl WorkerConfig {
             max_chunk_bytes: positive(self.dispatch.max_chunk_bytes, "dispatch.max_chunk_bytes")?,
             body_cache_bytes: self.dispatch.body_cache_bytes,
             trace_context_headers: options.trace_context_headers,
+            tenant_metadata_key: self.dispatch.tenant_metadata_key.clone(),
             fairness_id_from_tenant: options.fairness_id_from_tenant,
             collectors: positive(self.results.collectors, "results.collectors")?,
             receive_batch: non_zero(self.results.receive_batch, "results.receive_batch")?,
@@ -835,6 +858,39 @@ mod tests {
         let mut value = minimal();
         value["transport"]["kind"] = "kafka".into();
         assert!(parse(value).is_err());
+    }
+
+    #[test]
+    fn tenant_metadata_keys_are_validated() {
+        for compat in [Compat::Native, Compat::Go] {
+            let defaults = settings_of(&parse(minimal()).unwrap(), compat).unwrap();
+            assert_eq!(defaults.tenant_metadata_key.as_deref(), Some("userid"));
+            for key in [serde_json::Value::Null, serde_json::json!("tenant.id-1")] {
+                let mut value = minimal();
+                value["dispatch"] = serde_json::json!({"tenant_metadata_key": key});
+                let settings = settings_of(&parse(value).unwrap(), compat).unwrap();
+                assert_eq!(settings.tenant_metadata_key.as_deref(), key.as_str());
+            }
+        }
+        for key in [
+            "",
+            "tenant id",
+            "tenant\n",
+            "租户",
+            "traceparent",
+            "TraceState",
+            "baggage",
+        ] {
+            let mut value = minimal();
+            value["dispatch"] = serde_json::json!({"tenant_metadata_key": key});
+            assert!(
+                matches!(
+                    settings_of(&parse(value).unwrap(), Compat::Native),
+                    Err(ConfigError::TenantMetadataKey)
+                ),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]

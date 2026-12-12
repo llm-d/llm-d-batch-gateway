@@ -43,10 +43,6 @@ would close some of them.
   value computed at dispatch goes stale while the line waits in llm-d-async, so the endpoint
   picker's `slo-deadline` ordering would see deadlines later than the real ones. Go sends
   `x-slo-ttft-ms`. Batch lines are ordered by the objective's band and the fairness policy only.
-- **Tenant in llm-d-async metadata.** No `tenant_metadata_key`: llm-d-async quotas and its own
-  fairness stamp (`metadata.userid`) do not see the tenant. The worker sends the tenant as the
-  endpoint picker fairness ID itself, and llm-d-async skips its stamp when the attribute is
-  absent, so the header reaches the endpoint picker unchanged.
 - **Baggage.** `baggage` is never propagated and cannot be allowlisted as a pass-through header;
   it may carry user data. Go does not propagate it either.
 - **Readiness of the transport and object store.** `/ready` checks only Postgres and the schema

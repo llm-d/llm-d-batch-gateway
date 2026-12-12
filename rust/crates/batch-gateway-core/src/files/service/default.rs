@@ -445,6 +445,7 @@ impl<C: FileCatalog, S: FileStore, R: RandomSource> FileReaper for DefaultFileSe
         for claim in &claims {
             self.clean(claim, &mut report).await;
         }
+        report.staging_removed = self.store.reap_staging().await?;
         Ok(report)
     }
 }

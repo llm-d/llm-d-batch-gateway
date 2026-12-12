@@ -4,7 +4,7 @@
 //! [`FileStore`] over any [`ObjectStore`], with a local filesystem constructor.
 
 use std::{
-    path::Path as FsPath,
+    path::{Path as FsPath, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -37,6 +37,8 @@ pub struct ObjectStoreFileStore {
     store: Arc<dyn ObjectStore>,
     /// Where the store keeps its objects.
     identity: StoreIdentity,
+    /// Local root and the longest a write can remain active.
+    local_staging: Option<(PathBuf, Duration)>,
 }
 
 /// The local filesystem byte store could not be opened.
@@ -57,7 +59,11 @@ impl ObjectStoreFileStore {
     /// Wrap a configured object store whose objects live at `identity`.
     #[must_use]
     pub fn new(store: Arc<dyn ObjectStore>, identity: StoreIdentity) -> Self {
-        Self { store, identity }
+        Self {
+            store,
+            identity,
+            local_staging: None,
+        }
     }
 
     /// The object store behind this byte store, for other objects that
@@ -85,13 +91,19 @@ impl ObjectStoreFileStore {
     pub fn local(root: &FsPath, stale_after: Duration) -> Result<Self, LocalStoreError> {
         std::fs::create_dir_all(root).map_err(LocalStoreError::CreateRoot)?;
         let root = std::fs::canonicalize(root).map_err(LocalStoreError::Canonicalize)?;
-        remove_stale_staging(&root, stale_after);
+        if let Err(error) = remove_stale_staging(&root, stale_after) {
+            tracing::warn!(%error, "failed to sweep local staging files at startup");
+        }
         let store = LocalFileSystem::new_with_prefix(&root)
             .map_err(LocalStoreError::Open)?
             .with_fsync(true)
             .with_automatic_cleanup(true);
         let identity = StoreIdentity::new(format!("file://{}", root.display()));
-        Ok(Self::new(Arc::new(store), identity))
+        Ok(Self {
+            store: Arc::new(store),
+            identity,
+            local_staging: Some((root, stale_after)),
+        })
     }
 
     /// Parse a key without changing the object name.
@@ -112,43 +124,47 @@ fn is_staging_file(name: &str) -> bool {
     })
 }
 
-/// Remove staging files under `dir` last modified more than `stale_after`
-/// ago. Failures are logged; a later start retries.
-fn remove_stale_staging(dir: &FsPath, stale_after: Duration) {
+/// Remove old local staging files. Missing entries are harmless when
+/// another GC pass or a finishing writer removes them during the scan.
+fn remove_stale_staging(dir: &FsPath, stale_after: Duration) -> std::io::Result<u64> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) => {
-            tracing::warn!(error = %error, "failed to scan file store directory for staging files");
-            return;
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
     };
-    for entry in entries.flatten() {
+    let mut removed = 0_u64;
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
         };
         if kind.is_dir() {
-            remove_stale_staging(&path, stale_after);
+            removed += remove_stale_staging(&path, stale_after)?;
             continue;
         }
         if !kind.is_file() || !entry.file_name().to_str().is_some_and(is_staging_file) {
             continue;
         }
-        let stale = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age > stale_after);
-        if stale {
+        let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
+            Ok(modified) => modified,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age > stale_after)
+        {
             match std::fs::remove_file(&path) {
-                Ok(()) => tracing::info!(path = %path.display(), "removed stale staging file"),
-                Err(error) => {
-                    tracing::warn!(error = %error, path = %path.display(), "failed to remove stale staging file");
-                }
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
     }
+    Ok(removed)
 }
 
 /// Remove an object whose final PUT or multipart completion may have
@@ -263,6 +279,16 @@ impl ObjectStoreFileStore {
 
 #[async_trait]
 impl FileStore for ObjectStoreFileStore {
+    async fn reap_staging(&self) -> Result<u64, FileStoreError> {
+        let Some((root, stale_after)) = self.local_staging.clone() else {
+            return Ok(0);
+        };
+        tokio::task::spawn_blocking(move || remove_stale_staging(&root, stale_after))
+            .await
+            .map_err(|error| FileStoreError::Io(std::io::Error::other(error)))?
+            .map_err(FileStoreError::Io)
+    }
+
     fn identity(&self) -> &StoreIdentity {
         &self.identity
     }

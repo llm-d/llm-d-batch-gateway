@@ -427,6 +427,9 @@ async fn chunk(
     if settings.trace_context_headers {
         base_headers.extend(fields.clone());
     }
+    if let Some(key) = &settings.tenant_metadata_key {
+        fields.insert(key.clone(), run.owner.tenant_id().to_owned());
+    }
     let mut assignments = Vec::new();
     let mut ready = Vec::with_capacity(selected.len());
     for Selected {

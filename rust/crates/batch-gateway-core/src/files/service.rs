@@ -263,6 +263,8 @@ pub trait FileService: Send + Sync {
 /// Outcome of one reaper pass.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReapReport {
+    /// Abandoned local staging files removed independently of catalog rows.
+    pub staging_removed: u64,
     /// Expired ready files newly marked for deletion.
     pub expired: u32,
     /// Abandoned pending uploads newly marked failed.
@@ -281,11 +283,12 @@ pub struct ReapReport {
 #[async_trait]
 pub trait FileReaper: Send + Sync {
     /// Run one pass: mark expired files for deletion, fail abandoned uploads,
-    /// then lease cleanup rows, delete their bytes and purge them.
+    /// then lease cleanup rows, delete their bytes, purge them and sweep staging bytes.
     ///
     /// # Errors
     ///
     /// Returns [`FileServiceError::Catalog`] when marking or claiming fails.
+    /// Returns [`FileServiceError::Store`] when staging cleanup fails.
     /// Per-claim failures are counted in [`ReapReport::deferred`].
     async fn reap_once(&self) -> Result<ReapReport, FileServiceError>;
 }

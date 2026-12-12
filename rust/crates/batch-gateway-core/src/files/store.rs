@@ -175,4 +175,14 @@ pub trait FileStore: Send + Sync {
     ///
     /// Returns [`FileStoreError`] on a storage failure that needs a retry.
     async fn delete(&self, key: &str) -> Result<(), FileStoreError>;
+
+    /// Remove abandoned staging bytes, returning the number of files removed.
+    /// Stores without local staging leave cleanup to their backend lifecycle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileStoreError`] when cleanup needs a later retry.
+    async fn reap_staging(&self) -> Result<u64, FileStoreError> {
+        Ok(0)
+    }
 }

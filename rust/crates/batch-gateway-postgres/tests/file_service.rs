@@ -584,6 +584,21 @@ async fn expired_files_stay_visible_until_reaped() {
 }
 
 #[tokio::test]
+async fn the_reaper_removes_staging_without_a_catalog_row() {
+    let h = Harness::new(1 << 20, config(1 << 20)).await;
+    let remnant = h.dir.path().join("orphan#1");
+    std::fs::write(&remnant, b"interrupted write").unwrap();
+    assert_eq!(h.service.reap_once().await.unwrap().staging_removed, 0);
+    let file = std::fs::File::options().write(true).open(&remnant).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(7_200))
+        .unwrap();
+    drop(file);
+    assert_eq!(h.service.reap_once().await.unwrap().staging_removed, 1);
+    assert!(!remnant.exists());
+    assert_eq!(h.service.reap_once().await.unwrap(), ReapReport::default());
+}
+
+#[tokio::test]
 async fn the_reaper_fails_abandoned_uploads_and_purges_them() {
     let h = Harness::new(1 << 20, config(1 << 20)).await;
     let mut session = h

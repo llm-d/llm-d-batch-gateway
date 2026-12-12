@@ -87,6 +87,34 @@ async fn stack() -> Stack {
     }
 }
 
+/// Disposable external servers can replace Docker for non-disruptive regressions.
+async fn regression_stack() -> Stack {
+    match (
+        std::env::var("BATCH_GATEWAY_TEST_POSTGRES_PORT"),
+        std::env::var("BATCH_GATEWAY_TEST_REDIS_PORT"),
+    ) {
+        (Ok(pg), Ok(redis)) => {
+            let port: u16 = pg.parse().unwrap();
+            let root = format!("postgres://postgres:postgres@127.0.0.1:{port}");
+            let admin = sqlx::PgPool::connect(&format!("{root}/postgres"))
+                .await
+                .unwrap();
+            let name = format!("test_{}", random_token(&OpensslRandom).unwrap());
+            sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            admin.close().await;
+            Stack {
+                _containers: Vec::new(),
+                redis_port: redis.parse().unwrap(),
+                gateway: Gateway::with_url(format!("{root}/{name}")).await,
+            }
+        }
+        _ => stack().await,
+    }
+}
+
 impl Stack {
     fn transport(&self) -> Transport {
         Transport::Redis {
@@ -1319,31 +1347,7 @@ impl BatchLedger for LostCheckpointReply {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committed_spills_survive_a_lost_checkpoint_reply() {
-    // Dedicated disposable servers can replace Docker for this regression.
-    let stack = match (
-        std::env::var("BATCH_GATEWAY_TEST_POSTGRES_PORT"),
-        std::env::var("BATCH_GATEWAY_TEST_REDIS_PORT"),
-    ) {
-        (Ok(pg), Ok(redis)) => {
-            let port: u16 = pg.parse().unwrap();
-            let root = format!("postgres://postgres:postgres@127.0.0.1:{port}");
-            let admin = sqlx::PgPool::connect(&format!("{root}/postgres"))
-                .await
-                .unwrap();
-            let name = format!("test_{}", random_token(&OpensslRandom).unwrap());
-            sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {name}")))
-                .execute(&admin)
-                .await
-                .unwrap();
-            admin.close().await;
-            Stack {
-                _containers: Vec::new(),
-                redis_port: redis.parse().unwrap(),
-                gateway: Gateway::with_url(format!("{root}/{name}")).await,
-            }
-        }
-        _ => stack().await,
-    };
+    let stack = regression_stack().await;
     for split in [false, true] {
         let name = format!("lost_{}", random_token(&OpensslRandom).unwrap());
         let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
@@ -1411,5 +1415,77 @@ async fn committed_spills_survive_a_lost_checkpoint_reply() {
             assert_eq!(line.response.as_ref().unwrap().body.get(), body);
         }
         worker.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_requests_carry_the_authenticated_tenant_for_quota_gates() {
+    let mut stack = regression_stack().await;
+    for tenant in ["tenant-a", "tenant-b"] {
+        stack.gateway.owner = StateOwner::from_trusted_parts(tenant, "issuer", "alice").unwrap();
+        for (label, configured, expected, trace_headers) in [
+            ("default", None, Some("userid"), true),
+            (
+                "custom",
+                Some(serde_json::json!("tenant.id")),
+                Some("tenant.id"),
+                false,
+            ),
+            ("disabled", Some(serde_json::Value::Null), None, true),
+        ] {
+            let name = format!("m_{}", random_token(&OpensslRandom).unwrap());
+            let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+            let queue = scenario.park();
+            if let Some(key) = configured {
+                scenario.config["dispatch"]["tenant_metadata_key"] = key;
+            }
+            scenario.config["dispatch"]["trace_context_headers"] = trace_headers.into();
+            let worker = scenario.worker().await;
+            let trace = batch_gateway_core::trace_context::TraceContext::from_stored(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                None,
+            )
+            .unwrap();
+            let batch = scenario
+                .create_traced(
+                    &input(&name, 2),
+                    "24h",
+                    PassThroughHeaders::default(),
+                    Some(trace),
+                )
+                .await;
+            let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+            wait_for("two requests with tenant metadata", async || {
+                upstream.queued().await.len() == 2
+            })
+            .await;
+            let members: Vec<String> = upstream.conn.zrange(&queue, 0, -1).await.unwrap();
+            for member in members {
+                let envelope: serde_json::Value = serde_json::from_str(&member).unwrap();
+                let metadata = envelope["data"]["metadata"].as_object().unwrap();
+                assert!(metadata.contains_key("traceparent"), "{label}: {member}");
+                assert_eq!(
+                    envelope["data"]["headers"].get("traceparent").is_some(),
+                    trace_headers
+                );
+                for key in ["userid", "tenant.id"] {
+                    assert_eq!(
+                        metadata.get(key).and_then(serde_json::Value::as_str),
+                        expected.filter(|expected| *expected == key).map(|_| tenant),
+                        "{label}: {member}"
+                    );
+                    assert!(
+                        envelope["data"]["headers"].get(key).is_none(),
+                        "tenant metadata must not become an HTTP header"
+                    );
+                }
+            }
+            upstream.answer_all().await;
+            assert_eq!(
+                scenario.terminal(&batch.id, WAIT).await.status,
+                BatchStatus::Completed
+            );
+            worker.stop().await;
+        }
     }
 }
