@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+failpoints = ["batch-gateway-core/failpoints"]
+
 [dependencies]
 async-trait = { workspace = true }
 batch-gateway-core = { workspace = true }

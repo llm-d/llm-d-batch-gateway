@@ -5,6 +5,8 @@ pub mod api;
 pub mod batches;
 pub mod compat;
 pub mod error;
+#[cfg(feature = "failpoints")]
+pub mod failpoints;
 pub mod files;
 pub mod ids;
 pub mod owner;

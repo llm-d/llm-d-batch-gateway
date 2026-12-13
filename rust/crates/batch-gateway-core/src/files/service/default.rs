@@ -229,6 +229,8 @@ impl FileServiceConfig {
 /// [`FileCatalog`] `C` and a [`FileStore`] `S`, drawing identifiers from `R`.
 #[derive(Clone, Debug)]
 pub struct DefaultFileService<C, S, R = OpensslRandom> {
+    #[cfg(feature = "failpoints")]
+    pub(crate) failpoints: crate::failpoints::Failpoints,
     /// Metadata catalog.
     catalog: C,
     /// Byte store.
@@ -257,12 +259,22 @@ impl<C: FileCatalog, S: FileStore, R: RandomSource> DefaultFileService<C, S, R> 
     ) -> Result<Self, FileServiceConfigError> {
         let limits = config.limits()?;
         Ok(Self {
+            #[cfg(feature = "failpoints")]
+            failpoints: crate::failpoints::Failpoints::default(),
             catalog,
             store,
             random,
             config,
             limits,
         })
+    }
+
+    /// Attach instance-scoped fault gates for recovery tests.
+    #[cfg(feature = "failpoints")]
+    #[must_use]
+    pub fn with_failpoints(mut self, failpoints: crate::failpoints::Failpoints) -> Self {
+        self.failpoints = failpoints;
+        self
     }
 
     /// Longest a client upload can stay active, including reconciliation.

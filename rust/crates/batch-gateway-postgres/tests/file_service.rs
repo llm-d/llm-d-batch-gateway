@@ -138,6 +138,79 @@ fn list_query() -> FileListQuery {
     }
 }
 
+#[cfg(feature = "failpoints")]
+#[tokio::test]
+async fn failpoint_after_publish_recovers_bytes_and_quota() {
+    use batch_gateway_core::failpoints::Failpoints;
+    for crash in [false, true] {
+        let mut h = Harness::new(100, config(100)).await;
+        let alice = owner("t1", "alice");
+        let mut points = Failpoints::default();
+        let mut gate = points.pause("files/after-publish");
+        h.service = Arc::new(h.service.as_ref().clone().with_failpoints(points));
+        let service = Arc::clone(&h.service);
+        let writer_owner = alice.clone();
+        let task = tokio::spawn(async move {
+            let mut upload = service
+                .begin_upload(&writer_owner, "input.jsonl".to_owned(), None)
+                .await
+                .unwrap();
+            upload
+                .write_chunk(Bytes::from_static(b"published"))
+                .await
+                .unwrap();
+            upload
+                .finish(FileUploadMetadata {
+                    purpose: UploadPurpose::Batch,
+                    expires_after: None,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), gate.reached())
+            .await
+            .unwrap()
+            .unwrap();
+        let (id, state) = only_unfinished(&h).await;
+        assert_eq!(state, "pending");
+        assert_eq!(h.dir.files().len(), 1, "bytes really were published");
+        assert_eq!(h.pg.usage(&h.catalog, "t1").await, 100);
+        assert!(matches!(
+            h.service.retrieve(&alice, &id).await,
+            Err(FileServiceError::NotFound)
+        ));
+        if crash {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            drop(gate);
+            assert_eq!(h.state(&id).await.as_deref(), Some("pending"));
+        } else {
+            gate.fail();
+            assert!(task.await.unwrap().is_err());
+        }
+        // A fresh service represents restart; only durable catalog/store state survives.
+        h.service = Arc::new(
+            DefaultFileService::new(
+                h.catalog.clone(),
+                h.store.clone(),
+                OpensslRandom,
+                config(100),
+            )
+            .unwrap(),
+        );
+        h.pg.exec(&h.catalog, "UPDATE {f} SET abandon_at = abandon_at - 3600")
+            .await;
+        h.service.reap_once().await.unwrap();
+        assert!(h.state(&id).await.is_none());
+        assert!(h.dir.files().is_empty());
+        assert_eq!(h.pg.usage(&h.catalog, "t1").await, 0);
+        let info = h
+            .upload(&alice, &[&[1_u8; 100]], UploadPurpose::Batch, None)
+            .await
+            .unwrap();
+        assert_eq!(info.bytes, 100, "reclaimed quota is usable again");
+    }
+}
+
 /// The only pending or failed row of the table, for uploads whose ID the
 /// caller never learns.
 async fn only_unfinished(h: &Harness) -> (FileId, String) {

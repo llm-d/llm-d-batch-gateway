@@ -619,10 +619,25 @@ async fn submit(
             }
         }
     }
-    // TODO(failpoint: worker/after-submit): inject when enqueued is nonempty,
+    // Failpoint worker/after-submit: inject when enqueued is nonempty,
     // after transport acceptance but before the ledger records it. Recovery
     // must reconcile the assigned tokens without losing work or counting a
     // result twice; takeover may repeat inference, but output stays unique.
+    #[cfg(feature = "failpoints")]
+    if !enqueued.is_empty() {
+        context
+            .failpoints
+            .hit("worker/after-submit")
+            .await
+            .map_err(|error| {
+                batch_gateway_core::batches::ledger::LedgerError::Backend(
+                    batch_gateway_core::files::catalog::CatalogBackendError::new(
+                        batch_gateway_core::files::catalog::BackendFailure::Retryable,
+                        error.to_string(),
+                    ),
+                )
+            })?;
+    }
     let moved = context.ledger.mark_enqueued(run.id(), &enqueued).await?;
     context.metrics.add(Counter::RequestsEnqueued, moved);
     for line in &enqueued {

@@ -87,6 +87,8 @@ impl ByteLimit {
 
 /// State retained from reservation until completion or abandonment.
 pub(crate) struct Upload<'a> {
+    #[cfg(feature = "failpoints")]
+    failpoints: &'a crate::failpoints::Failpoints,
     /// Catalog that owns the pending entry.
     catalog: &'a dyn FileCatalog,
     /// Tenant scope of the entry.
@@ -153,6 +155,8 @@ impl<'a> Upload<'a> {
         )
         .await?;
         Ok(Self {
+            #[cfg(feature = "failpoints")]
+            failpoints: &service.failpoints,
             catalog: service.catalog(),
             owner: pending.owner,
             id: pending.id,
@@ -223,10 +227,20 @@ impl<'a> Upload<'a> {
             writer.finish().await.map_err(FileServiceError::from)
         })
         .await?;
-        // TODO(failpoint: files/after-publish): bytes exist, but the catalog
+        // Failpoint files/after-publish: bytes exist, but the catalog
         // still marks this upload pending. Crash before complete_upload;
         // the file must stay invisible and abandoned-upload GC must reclaim
         // its bytes and quota. Returning an error instead exercises discard.
+        #[cfg(feature = "failpoints")]
+        self.failpoints
+            .hit("files/after-publish")
+            .await
+            .map_err(|error| {
+                CatalogError::Backend(crate::files::catalog::CatalogBackendError::new(
+                    crate::files::catalog::BackendFailure::Retryable,
+                    error.to_string(),
+                ))
+            })?;
         let completion = FileCompletion {
             bytes,
             purpose,

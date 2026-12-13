@@ -106,6 +106,8 @@ was not measured.
 
 ## Quick start
 
+For deterministic recovery tests, see [failpoints](docs/failpoints.md).
+
 ```sh
 cargo build --release -p batch-gateway
 openssl rand -hex 32 > k1.key && chmod 600 k1.key

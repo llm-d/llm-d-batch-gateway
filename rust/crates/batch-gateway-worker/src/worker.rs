@@ -71,6 +71,8 @@ pub enum WorkerError {
 
 /// Shared state of a running worker.
 pub(crate) struct Context {
+    #[cfg(feature = "failpoints")]
+    pub(crate) failpoints: batch_gateway_core::failpoints::Failpoints,
     /// This worker.
     pub(crate) worker: WorkerId,
     /// Batch ownership.
@@ -102,7 +104,7 @@ pub(crate) struct Context {
 /// A batch worker.
 pub struct Worker {
     /// Shared state.
-    context: Arc<Context>,
+    context: Context,
     /// What sends the hints, closed on shutdown.
     signal_source: Option<Box<dyn SignalSource>>,
 }
@@ -134,7 +136,9 @@ impl Worker {
         deps.metrics
             .set_capacity(settings.max_concurrent_batches.get());
         Ok(Self {
-            context: Arc::new(Context {
+            context: Context {
+                #[cfg(feature = "failpoints")]
+                failpoints: batch_gateway_core::failpoints::Failpoints::default(),
                 worker,
                 ownership: deps.ownership,
                 ledger: deps.ledger,
@@ -148,9 +152,20 @@ impl Worker {
                 settings,
                 metrics: deps.metrics,
                 signals: deps.signals,
-            }),
+            },
             signal_source: deps.signal_source,
         })
+    }
+
+    /// Attach instance-scoped fault gates before starting the worker loop.
+    #[cfg(feature = "failpoints")]
+    #[must_use]
+    pub fn with_failpoints(
+        mut self,
+        failpoints: batch_gateway_core::failpoints::Failpoints,
+    ) -> Self {
+        self.context.failpoints = failpoints;
+        self
     }
 
     /// This worker's identifier.
@@ -166,6 +181,7 @@ impl Worker {
             context,
             signal_source,
         } = self;
+        let context = Arc::new(context);
         let span = tracing::info_span!("batch_worker", worker_id = %context.worker);
         async move {
             let (stop, stopped) = watch::channel(false);
@@ -298,11 +314,15 @@ async fn claim(
         u64::try_from(claimed.len()).unwrap_or(u64::MAX),
     );
     for owned in claimed {
-        // TODO(failpoint: worker/after-claim): pause this claimed batch until
+        // Failpoint worker/after-claim: pause this claimed batch until
         // its lease expires and another worker takes over, then resume it.
         // Lease-bound writes and finalization from the captured epoch must
         // be rejected. Collectors can still checkpoint valid request tokens
         // independently of batch ownership; those writes are token-fenced.
+        #[cfg(feature = "failpoints")]
+        if context.failpoints.hit("worker/after-claim").await.is_err() {
+            continue;
+        }
         context.metrics.queue_wait(owned.info.timestamps.created_at);
         let span = trace::batch_span(&owned, &context.worker);
         batches.spawn(

@@ -69,6 +69,215 @@ use tokio::sync::watch;
 
 const WAIT: Duration = Duration::from_secs(60);
 
+#[cfg(feature = "failpoints")]
+async fn reached(gate: &mut batch_gateway_core::failpoints::Pause) {
+    tokio::time::timeout(WAIT, gate.reached())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(feature = "failpoints")]
+async fn assert_recovered(scenario: &Scenario<'_>, batch: &BatchId, name: &str, count: usize) {
+    let finished = scenario.terminal(batch, WAIT).await;
+    assert_eq!(finished.status, BatchStatus::Completed, "{finished:?}");
+    assert_eq!(finished.request_counts.completed, count as u64);
+    assert_eq!(finished.request_counts.failed, 0);
+    let output = scenario
+        .gateway
+        .read_lines(finished.output_file_id.as_ref().unwrap())
+        .await;
+    assert_eq!(
+        output
+            .iter()
+            .map(|line| line.custom_id.clone())
+            .collect::<Vec<_>>(),
+        (0..count)
+            .map(|i| format!("{name}-{i}"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        output
+            .iter()
+            .all(|line| line.error.is_none() && line.response.as_ref().unwrap().status_code == 200)
+    );
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failpoint_after_submit_recovers_accepted_work() {
+    use batch_gateway_core::failpoints::Failpoints;
+    let stack = regression_stack().await;
+    for crash in [false, true] {
+        let name = format!("fp_s_{}", random_token(&OpensslRandom).unwrap());
+        let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+        let queue = scenario.park();
+        let mut points = Failpoints::default();
+        let mut gate = points.pause("worker/after-submit");
+        let worker = scenario.worker_with_failpoints(points).await;
+        let batch = create(&scenario, &input(&name, 3)).await;
+        reached(&mut gate).await;
+        let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+        let original = upstream.queued().await;
+        assert_eq!(original.len(), 3);
+        assert_eq!(scenario.lines_in(&batch.id, "assigned").await, 3);
+        let worker = if crash {
+            worker.kill().await;
+            drop(gate);
+            scenario.worker().await
+        } else {
+            gate.fail();
+            worker
+        };
+        wait_for("ledger catches up with transport", async || {
+            scenario.lines_in(&batch.id, "enqueued").await == 3
+        })
+        .await;
+        let queued = upstream.queued().await;
+        if !crash {
+            assert_eq!(
+                queued, original,
+                "same owner retries the same tokens idempotently"
+            );
+        }
+        // On takeover this also returns obsolete generations; they must not
+        // add outputs or advance counts when new generations complete.
+        upstream.answer_all().await;
+        assert_recovered(&scenario, &batch.id, &name, 3).await;
+        worker.stop().await;
+    }
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failpoint_after_checkpoint_redelivers_without_losing_spills() {
+    use batch_gateway_core::failpoints::Failpoints;
+    let stack = regression_stack().await;
+    for crash in [false, true] {
+        let name = format!("fp_c_{}", random_token(&OpensslRandom).unwrap());
+        let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+        let queue = scenario.park();
+        scenario.config["results"]["spill_threshold_bytes"] = 16.into();
+        scenario.config["results"]["collectors"] = 1.into();
+        let mut points = Failpoints::default();
+        let mut gate = points.pause("worker/after-checkpoint");
+        let worker = scenario.worker_with_failpoints(points).await;
+        let batch = create(&scenario, &input(&name, 3)).await;
+        let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+        wait_for("three queued requests", async || {
+            upstream.queued().await.len() == 3
+        })
+        .await;
+        let requests = upstream.take().await;
+        let body = serde_json::json!({"text": "x".repeat(128)}).to_string();
+        let first = &requests[0];
+        upstream.push(vec![serde_json::json!({"id":first.0,"request_token":first.1,"status_code":200,"payload":body}).to_string()]).await;
+        reached(&mut gate).await;
+        assert_eq!(scenario.lines_in(&batch.id, "done").await, 1);
+        let worker = if crash {
+            worker.kill().await;
+            drop(gate);
+            scenario.worker().await
+        } else {
+            gate.fail();
+            worker
+        };
+        // Do not finish the batch before the unacked delivery is reclaimed:
+        // that would miss spill deletion during duplicate processing.
+        let before = if crash { 0 } else { 1 };
+        wait_for("result is redelivered", async || {
+            worker.count("results_received") > before
+        })
+        .await;
+        // A barrier at the next receive proves duplicate processing finished.
+        upstream
+            .push(
+                requests[1..]
+                    .iter()
+                    .map(|(id, token)| ok(id, token))
+                    .collect(),
+            )
+            .await;
+        assert_recovered(&scenario, &batch.id, &name, 3).await;
+        let finished = scenario.get(&batch.id).await;
+        let output = stack
+            .gateway
+            .read_lines(finished.output_file_id.as_ref().unwrap())
+            .await;
+        assert_eq!(output[0].response.as_ref().unwrap().body.get(), body);
+        worker.stop().await;
+    }
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failpoint_after_claim_fences_the_resumed_owner() {
+    use batch_gateway_core::failpoints::Failpoints;
+    let stack = regression_stack().await;
+    let name = format!("fp_o_{}", random_token(&OpensslRandom).unwrap());
+    let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+    // Expire only the first lease explicitly; the replacement's lease must
+    // remain live while the test holds its gate on a slow CI runner.
+    scenario.config["lease_ttl_ms"] = 60_000.into();
+    let queue = scenario.park();
+    let mut points = Failpoints::default();
+    let mut old_gate = points.pause("worker/after-claim");
+    let old = scenario.worker_with_failpoints(points).await;
+    let batch = create(&scenario, &input(&name, 3)).await;
+    reached(&mut old_gate).await;
+    exec(&scenario, "UPDATE {b} SET lease_expires_at = 0").await;
+    let mut points = Failpoints::default();
+    let mut new_gate = points.pause("worker/after-claim");
+    let new = scenario.worker_with_failpoints(points).await;
+    reached(&mut new_gate).await;
+    let current_owner = async || {
+        sqlx::query_as::<_, (String, i64)>(AssertSqlSafe(format!(
+            "SELECT worker_id, epoch FROM {} WHERE id = $1",
+            scenario.batches.table()
+        )))
+        .bind(batch.id.as_str())
+        .fetch_one(&scenario.gateway.pool)
+        .await
+        .unwrap()
+    };
+    let replacement = current_owner().await;
+    old_gate.resume();
+    wait_for("stale owner loses ownership", async || {
+        old.value("jobs_processed_total", &[("result", "lost_ownership")]) > 0.0
+    })
+    .await;
+    // Ingest inserts are deliberately idempotent, not epoch-fenced. They
+    // may race the first renewal, but no old owner may advance or dispatch.
+    let rows = ledger(&scenario, &batch.id).await;
+    assert!(rows.iter().all(|row| row.3 == "pending" && row.2.is_none()));
+    assert_eq!(
+        scenario.get(&batch.id).await.status,
+        BatchStatus::Validating
+    );
+    assert_eq!(
+        current_owner().await,
+        replacement,
+        "stale owner must not release the replacement's lease"
+    );
+    let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+    assert!(upstream.queued().await.is_empty());
+    new_gate.resume();
+    wait_for("new owner dispatches", async || {
+        upstream.queued().await.len() == 3
+    })
+    .await;
+    assert_eq!(
+        ledger(&scenario, &batch.id).await.len(),
+        3,
+        "repeated ingest must not duplicate rows"
+    );
+    upstream.answer_all().await;
+    assert_recovered(&scenario, &batch.id, &name, 3).await;
+    assert_eq!(old.terminal("completed"), 0);
+    old.stop().await;
+    new.stop().await;
+}
+
 /// Postgres, Redis and the gateway services over them.
 struct Stack {
     _containers: Vec<ContainerAsync<GenericImage>>,

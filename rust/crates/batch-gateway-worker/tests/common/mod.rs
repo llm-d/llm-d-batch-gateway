@@ -691,6 +691,27 @@ impl Scenario<'_> {
     /// Start a worker with the scenario's configuration over dependencies
     /// adjusted by `adjust`, which runs again on every start attempt.
     pub async fn worker_with(&self, adjust: impl Fn(&mut WorkerDeps)) -> RunningWorker {
+        self.start_worker(
+            adjust,
+            #[cfg(feature = "failpoints")]
+            Default::default(),
+        )
+        .await
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub async fn worker_with_failpoints(
+        &self,
+        failpoints: batch_gateway_core::failpoints::Failpoints,
+    ) -> RunningWorker {
+        self.start_worker(|_| {}, failpoints).await
+    }
+
+    async fn start_worker(
+        &self,
+        adjust: impl Fn(&mut WorkerDeps),
+        #[cfg(feature = "failpoints")] failpoints: batch_gateway_core::failpoints::Failpoints,
+    ) -> RunningWorker {
         let config: WorkerConfig = serde_json::from_value(self.config.clone()).unwrap();
         let worker = config.validate(self.compat).unwrap();
         let registry = prometheus::Registry::new();
@@ -733,6 +754,8 @@ impl Scenario<'_> {
             }
         };
         let (stop, stopped) = oneshot::channel();
+        #[cfg(feature = "failpoints")]
+        let worker = worker.with_failpoints(failpoints);
         let task = tokio::spawn(worker.run(async move {
             let _ = stopped.await;
         }));
