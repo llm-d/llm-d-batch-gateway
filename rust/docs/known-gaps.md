@@ -58,11 +58,10 @@ would close some of them.
 
 - **GCS.** The GCS store is built and its settings are unit tested, but it has never run
   against a bucket or an emulator.
-- **S3 and GCS under praxis.** The praxis end-to-end test and `just praxis-serve` use the
-  filesystem store only.
-- **A worker alongside the praxis filters.** No test runs the `worker` and `gc` roles against
-  tables written by the praxis filters; the praxis difftest runs only scenarios that need no
-  worker.
+- **GCS under praxis.** The local praxis end-to-end test and `just praxis-serve` use the
+  filesystem store. S3-backed uploads, downloads and batch completion with standalone workers
+  passed on Waldorf through both Praxis and Envoy; GCS remains unverified. See the
+  [qualification results](../deploy/qualification/results/waldorf-2026-12-12.md).
 - **Dashboards.** The Grafana dashboards are rendered by `helm unittest` and have not been
   loaded into a running Grafana.
 - **The gateway variant of the GPU end to end.** Every scenario of `--variant gateway` passed

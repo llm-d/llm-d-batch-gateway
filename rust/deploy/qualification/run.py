@@ -20,6 +20,16 @@ HERE = Path(__file__).resolve().parent
 E2E = HERE.parent / "e2e"
 LABEL = "batch-gateway.llm-d.ai/qualification"
 TERMINAL = {"completed", "failed", "expired", "cancelled"}
+# Reuse the qualification PostgreSQL image for ps, sh and kill. The helper has
+# no host namespaces or mounts; CAP_KILL only reaches processes in its Pod.
+KILL_IMAGE = "docker.io/library/postgres@sha256:ab47a724d0e37131ac950b98ff2beeb3fdb3bfcc592d73c6cc4b4e7626649671"
+PROCESS_NAMES = {
+    "batch-gateway-worker": "batch-gateway",
+    "llm-d-async": "llm-d-async",
+    "postgres": "postgres",
+    "redis": "valkey-server",
+    "seaweedfs": "weed",
+}
 
 
 def run(*cmd, data=None):
@@ -54,6 +64,7 @@ def main():
             "kill-llm-d-async",
             "kill-postgres",
             "kill-redis",
+            "kill-seaweedfs",
         ],
     )
     args = parser.parse_args()
@@ -226,6 +237,8 @@ def main():
         "api_service": args.api_service,
         "source_commit": run("git", "-C", str(HERE), "rev-parse", "HEAD").strip(),
         "started_at": time.time(),
+        "fault_method": "SIGKILL, verified exit 137, then in-place container restart",
+        "kill_helper_image": KILL_IMAGE,
         "scenarios": [],
     }
     pods = json.loads(k("get", "pods", "-o", "json"))["items"]
@@ -242,10 +255,26 @@ def main():
         stderr=subprocess.DEVNULL,
     )
 
-    def kill(name):
-        selector = json.loads(k("get", f"deployment/{name}", "-o", "json"))["spec"][
-            "selector"
-        ]["matchLabels"]
+    process_namespaces = {}
+
+    def prepare_kill(name):
+        deployment = json.loads(k("get", f"deployment/{name}", "-o", "json"))
+        process_namespaces[name] = deployment["spec"]["template"]["spec"].get(
+            "shareProcessNamespace"
+        )
+        # With a shared namespace the application is not PID 1: a helper can
+        # SIGKILL it without Linux's namespace-init signal restrictions.
+        k(
+            "patch",
+            f"deployment/{name}",
+            "--type=merge",
+            "-p",
+            json.dumps(
+                {"spec": {"template": {"spec": {"shareProcessNamespace": True}}}}
+            ),
+        )
+        k("rollout", "status", f"deployment/{name}", "--timeout=3m")
+        selector = deployment["spec"]["selector"]["matchLabels"]
         selected = json.loads(
             k(
                 "get",
@@ -256,13 +285,141 @@ def main():
                 "json",
             )
         )["items"]
-        names = [p["metadata"]["name"] for p in selected]
-        if not names:
+        selected = [p for p in selected if not p["metadata"].get("deletionTimestamp")]
+        if not selected:
             raise RuntimeError(f"no pods found for {name}")
-        # Force replacement on healthy nodes. This is a Pod crash drill, not a
-        # node partition test: API deletion cannot prove a partitioned process stopped.
-        k("delete", "pod", *names, "--grace-period=0", "--force", "--wait=true")
-        return names
+        prepared = []
+        for pod in selected:
+            pod_name = pod["metadata"]["name"]
+            container = pod["spec"]["containers"][0]["name"]
+            helper = f"qualification-kill-{uuid.uuid4().hex[:8]}"
+            k(
+                "patch",
+                "pod",
+                pod_name,
+                "--subresource=ephemeralcontainers",
+                "--type=strategic",
+                "-p",
+                json.dumps(
+                    {
+                        "spec": {
+                            "ephemeralContainers": [
+                                {
+                                    "name": helper,
+                                    "image": KILL_IMAGE,
+                                    "command": ["sleep", "3600"],
+                                    "securityContext": {
+                                        "runAsUser": 0,
+                                        "runAsGroup": 0,
+                                        "runAsNonRoot": False,
+                                        "allowPrivilegeEscalation": False,
+                                        "readOnlyRootFilesystem": True,
+                                        "capabilities": {
+                                            "drop": ["ALL"],
+                                            "add": ["KILL"],
+                                        },
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ),
+            )
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                current = json.loads(k("get", "pod", pod_name, "-o", "json"))
+                if any(
+                    s["name"] == helper and "running" in s["state"]
+                    for s in current["status"].get("ephemeralContainerStatuses", [])
+                ):
+                    break
+                time.sleep(1)
+            else:
+                raise TimeoutError(f"kill helper did not start in {pod_name}")
+            processes = k(
+                "exec", pod_name, "-c", helper, "--", "ps", "-eo", "pid,ppid,comm"
+            )
+            candidates = [
+                int(pid)
+                for pid, parent, comm in (
+                    line.split() for line in processes.splitlines()[1:]
+                )
+                if parent == "0" and comm == PROCESS_NAMES[name] and int(pid) > 1
+            ]
+            if len(candidates) != 1:
+                raise RuntimeError(
+                    f"expected one main process for {pod_name}: {processes}"
+                )
+            status = next(
+                s
+                for s in current["status"]["containerStatuses"]
+                if s["name"] == container
+            )
+            prepared.append(
+                {
+                    "pod": pod_name,
+                    "uid": pod["metadata"]["uid"],
+                    "container": container,
+                    "container_id": status["containerID"],
+                    "helper": helper,
+                    "pid": candidates[0],
+                }
+            )
+        return prepared
+
+    def kill(prepared):
+        for target in prepared:
+            current = json.loads(k("get", "pod", target["pod"], "-o", "json"))
+            status = next(
+                s
+                for s in current["status"]["containerStatuses"]
+                if s["name"] == target["container"]
+            )
+            if (
+                current["metadata"]["uid"] != target["uid"]
+                or status["containerID"] != target["container_id"]
+            ):
+                raise RuntimeError("target restarted before fault injection")
+            k(
+                "exec",
+                target["pod"],
+                "-c",
+                target["helper"],
+                "--",
+                "sh",
+                "-c",
+                'kill -9 "$1"',
+                "qualification-kill",
+                str(target["pid"]),
+            )
+        for target in prepared:
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                current = json.loads(k("get", "pod", target["pod"], "-o", "json"))
+                status = next(
+                    s
+                    for s in current["status"]["containerStatuses"]
+                    if s["name"] == target["container"]
+                )
+                terminated = status.get("lastState", {}).get("terminated") or status[
+                    "state"
+                ].get("terminated")
+                if (
+                    terminated
+                    and terminated.get("containerID") == target["container_id"]
+                ):
+                    if terminated["exitCode"] != 137:
+                        raise AssertionError(
+                            f"target did not exit from SIGKILL: {terminated}"
+                        )
+                    target["termination"] = terminated
+                    break
+                time.sleep(1)
+            else:
+                raise TimeoutError(f"SIGKILL was not confirmed for {target['pod']}")
+        # Let the kubelet restart in place. Force-deleting after a restart can
+        # overlap two database processes on the same persistent volume.
+        return [target["pod"] for target in prepared]
 
     try:
         time.sleep(3)
@@ -313,6 +470,7 @@ def main():
             "llm-d-async",
             "postgres",
             *(["redis"] if args.transport == "redis" else []),
+            "seaweedfs",
         ):
             if args.scenario and f"kill-{target}" not in args.scenario:
                 continue
@@ -323,6 +481,8 @@ def main():
             }
             report["scenarios"].append(outcome)
             print(outcome["name"], flush=True)
+            prepared = prepare_kill(target)
+            outcome["kill_targets"] = prepared
             lines = [
                 {
                     "custom_id": f"line-{i}",
@@ -386,7 +546,8 @@ def main():
                 if claimed == 0:
                     raise AssertionError("SQL dispatcher has no claimed requests")
             outcome["fault_at"] = time.time()
-            outcome["killed_pods"] = kill(target)
+            fault_started = time.monotonic()
+            outcome["killed_pods"] = kill(prepared)
             while time.monotonic() < deadline:
                 try:
                     batch = client.batches.retrieve(batch.id)
@@ -416,8 +577,36 @@ def main():
             if (
                 batch.request_counts.completed != args.lines
                 or batch.request_counts.failed != 0
+                or batch.request_counts.total != args.lines
             ):
                 raise AssertionError("inconsistent request counts")
+            outcome["output_verified_at"] = time.time()
+            outcome["recovery_seconds"] = time.monotonic() - fault_started
+            # A completed batch alone does not prove the killed component came
+            # back. Require a different, running container to be ready as well.
+            for crashed in prepared:
+                k(
+                    "wait",
+                    "pod",
+                    crashed["pod"],
+                    "--for=condition=Ready",
+                    "--timeout=2m",
+                )
+                recovered = json.loads(k("get", "pod", crashed["pod"], "-o", "json"))
+                status = next(
+                    s
+                    for s in recovered["status"]["containerStatuses"]
+                    if s["name"] == crashed["container"]
+                )
+                if (
+                    not status["ready"]
+                    or "running" not in status["state"]
+                    or status["containerID"] == crashed["container_id"]
+                ):
+                    raise AssertionError(
+                        "crashed container did not restart and become ready"
+                    )
+                crashed["restarted_container_id"] = status["containerID"]
             outcome.update(passed=True, finished_at=time.time())
             print(f"Passed {outcome['name']}", flush=True)
     except Exception as exc:
@@ -426,9 +615,37 @@ def main():
     finally:
         forward.terminate()
         forward.wait(timeout=10)
+        for name, original in process_namespaces.items():
+            try:
+                k(
+                    "patch",
+                    f"deployment/{name}",
+                    "--type=merge",
+                    "-p",
+                    json.dumps(
+                        {
+                            "spec": {
+                                "template": {
+                                    "spec": {"shareProcessNamespace": original}
+                                }
+                            }
+                        }
+                    ),
+                )
+                # If sharing was already enabled, patching it back is a no-op.
+                # Still replace the Pods gracefully to remove ephemeral helpers.
+                if original:
+                    k("rollout", "restart", f"deployment/{name}")
+                k("rollout", "status", f"deployment/{name}", "--timeout=3m")
+            except Exception as exc:
+                report.setdefault("cleanup_errors", []).append(str(exc))
         report["finished_at"] = time.time()
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2) + "\n")
+        if report.get("cleanup_errors"):
+            raise RuntimeError(
+                "failed to restore qualification deployments; see report"
+            )
 
 
 if __name__ == "__main__":

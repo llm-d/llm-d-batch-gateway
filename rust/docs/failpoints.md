@@ -46,6 +46,11 @@ database and store. This is deterministic application crash simulation; it does
 not replace process SIGKILL, storage durability or node-partition testing on a
 real cluster. Injecting an error exercises ordinary error cleanup instead.
 
+The [cluster qualification harness](../deploy/qualification/README.md) supplies
+the process-crash complement: it SIGKILLs active workloads, verifies exit code
+137 for their original container IDs, then verifies Kubernetes restarted them.
+It samples active batch progress rather than pausing at these four exact gates.
+
 ## Running the tests
 
 From `rust/`, with Docker available:

@@ -1,0 +1,2418 @@
+{
+  "gateway_source_commit": "a22577bec55983aae1625bb0118245f97e0786f4",
+  "gateway_image": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+  "harness_note": "Qualification harness changes accompany this report; normal gateway build has no failpoints feature.",
+  "runs": {
+    "redis": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "redis",
+      "api_service": "batch-gateway-api",
+      "source_commit": "a22577bec55983aae1625bb0118245f97e0786f4",
+      "started_at": 1797131982.02879,
+      "fault_method": "SIGKILL, verified exit 137, then in-place container restart",
+      "kill_helper_image": "docker.io/library/postgres@sha256:ab47a724d0e37131ac950b98ff2beeb3fdb3bfcc592d73c6cc4b4e7626649671",
+      "scenarios": [
+        {
+          "name": "kill-batch-gateway-worker",
+          "started_at": 1797131985.308529,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "batch-gateway-worker-75d46c794f-njw8p",
+              "uid": "5453506e-02e6-4d53-8a2a-2528cc876859",
+              "container": "batch-gateway",
+              "container_id": "containerd://8491a5f8f7839824f751428ba7b8def90807847f14a870fe4dc622b8c4a981b0",
+              "helper": "qualification-kill-75f6d0fb",
+              "pid": 134,
+              "termination": {
+                "containerID": "containerd://8491a5f8f7839824f751428ba7b8def90807847f14a870fe4dc622b8c4a981b0",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:20:00Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:19:50Z"
+              },
+              "restarted_container_id": "containerd://736775e6510a95d7c179274ee867a6fe7ca679f3621be0e441ae0866babde803"
+            },
+            {
+              "pod": "batch-gateway-worker-75d46c794f-rmbnq",
+              "uid": "425b0c19-9947-459a-b621-8d4d2a7b9971",
+              "container": "batch-gateway",
+              "container_id": "containerd://3c50b9a06ddbf2b1b71c69f5830ada81bc65edd3b22c70c71ae9311656046d3d",
+              "helper": "qualification-kill-29c5e5dd",
+              "pid": 138,
+              "termination": {
+                "containerID": "containerd://3c50b9a06ddbf2b1b71c69f5830ada81bc65edd3b22c70c71ae9311656046d3d",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:20:00Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:19:46Z"
+              },
+              "restarted_container_id": "containerd://d957edacd5e1df8fcf7c1fd31c81a272c02d5923cfe08cfc60517445dce645bb"
+            }
+          ],
+          "batch_id": "batch_3f5fdec3c5ee149538fa4804deb76117",
+          "counts_at_fault": {
+            "completed": 1,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797131999.4068632,
+          "killed_pods": [
+            "batch-gateway-worker-75d46c794f-njw8p",
+            "batch-gateway-worker-75d46c794f-rmbnq"
+          ],
+          "final_batch": {
+            "id": "batch_3f5fdec3c5ee149538fa4804deb76117",
+            "completion_window": "24h",
+            "created_at": 1797131998,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-a3cbb98a39bff1cf5d4cb727ba4f0753",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132059,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797218398,
+            "failed_at": null,
+            "finalizing_at": 1797132059,
+            "in_progress_at": 1797131998,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-0427b40d79b52d9ca88b542ea4f9b3e5",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132060.4814389,
+          "recovery_seconds": 61.07452000002377,
+          "finished_at": 1797132061.6685529
+        },
+        {
+          "name": "kill-llm-d-async",
+          "started_at": 1797132061.6686049,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "llm-d-async-67bd9cc74c-5fksd",
+              "uid": "87488d85-655a-4307-833b-918dc5222981",
+              "container": "llm-d-async",
+              "container_id": "containerd://328010dda98a87b08a070f11b584a39cf1714e60489c268ac4360a316829ebf5",
+              "helper": "qualification-kill-1b91ed03",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://328010dda98a87b08a070f11b584a39cf1714e60489c268ac4360a316829ebf5",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:21:11Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:21:02Z"
+              },
+              "restarted_container_id": "containerd://c91d06a63c00121f1f10c591feb83d086593aa10c2b225195835c059537a4ee7"
+            }
+          ],
+          "batch_id": "batch_911e64f34a0d626e2d64ccbf4fb280d7",
+          "counts_at_fault": {
+            "completed": 16,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132071.235577,
+          "killed_pods": [
+            "llm-d-async-67bd9cc74c-5fksd"
+          ],
+          "final_batch": {
+            "id": "batch_911e64f34a0d626e2d64ccbf4fb280d7",
+            "completion_window": "24h",
+            "created_at": 1797132069,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-157f68959c7d689491ccfd0c1dad9e6a",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132375,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797218469,
+            "failed_at": null,
+            "finalizing_at": 1797132375,
+            "in_progress_at": 1797132069,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-cc794a3dc0a731644298690872c7cda1",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132377.136485,
+          "recovery_seconds": 305.9006267921068,
+          "finished_at": 1797132377.717539
+        },
+        {
+          "name": "kill-postgres",
+          "started_at": 1797132377.717608,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "postgres-54858547c9-598jn",
+              "uid": "27b27848-2b5e-42d5-b698-6dcc5bdfd5e8",
+              "container": "postgres",
+              "container_id": "containerd://cf41a97513fc1816c1f194ffb8ad12d4303a1832232ae069b7f552fec27ea362",
+              "helper": "qualification-kill-3411ad90",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://cf41a97513fc1816c1f194ffb8ad12d4303a1832232ae069b7f552fec27ea362",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:26:27Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:26:19Z"
+              },
+              "restarted_container_id": "containerd://efe6db22193b72b19adf388ae4e6bdf30a4f5f08090959d21871aecd8ce0617f"
+            }
+          ],
+          "batch_id": "batch_969b340310d15889d87b4c55922830e8",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132386.477982,
+          "killed_pods": [
+            "postgres-54858547c9-598jn"
+          ],
+          "final_batch": {
+            "id": "batch_969b340310d15889d87b4c55922830e8",
+            "completion_window": "24h",
+            "created_at": 1797132384,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-ee104d32878b90ffd98b7070a785dbff",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132690,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797218784,
+            "failed_at": null,
+            "finalizing_at": 1797132689,
+            "in_progress_at": 1797132384,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-37420bcf64e74964887d2571ff36d592",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132691.218171,
+          "recovery_seconds": 304.7399129997939,
+          "finished_at": 1797132691.833343
+        },
+        {
+          "name": "kill-redis",
+          "started_at": 1797132691.833407,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "redis-564958f46b-hd88j",
+              "uid": "5aee803d-d6c5-45b0-ac67-25e1221c758d",
+              "container": "valkey",
+              "container_id": "containerd://5feeec45da03690a2eb66d5257aa36c9a59c6131856ad9a23ff83bb1b97ecb68",
+              "helper": "qualification-kill-5b1cd185",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://5feeec45da03690a2eb66d5257aa36c9a59c6131856ad9a23ff83bb1b97ecb68",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:31:41Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:31:33Z"
+              },
+              "restarted_container_id": "containerd://0f243cb86ffa91ae1e0ec01c6d8890ba6e1974b988e94c53ab8118c1c87e582b"
+            }
+          ],
+          "batch_id": "batch_ae857d782071b6d892fe1f66b555ef4f",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132700.295943,
+          "killed_pods": [
+            "redis-564958f46b-hd88j"
+          ],
+          "final_batch": {
+            "id": "batch_ae857d782071b6d892fe1f66b555ef4f",
+            "completion_window": "24h",
+            "created_at": 1797132698,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-c6cdb7548290b360521556572abfbe29",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132711,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219098,
+            "failed_at": null,
+            "finalizing_at": 1797132711,
+            "in_progress_at": 1797132698,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-eb66c24e012332b5acff842f61a421f5",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132713.3453062,
+          "recovery_seconds": 13.04935258300975,
+          "finished_at": 1797132713.9601338
+        },
+        {
+          "name": "kill-seaweedfs",
+          "started_at": 1797132713.960203,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "seaweedfs-85f4675db7-h897s",
+              "uid": "876a9f4d-955f-4ab8-bf30-2062c1c3bf28",
+              "container": "seaweedfs",
+              "container_id": "containerd://43634c91dd09b2cd4e8ee0a876891f32592ef4ce0731b0fa6b4d31b592ab9bc6",
+              "helper": "qualification-kill-42bb94cc",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://43634c91dd09b2cd4e8ee0a876891f32592ef4ce0731b0fa6b4d31b592ab9bc6",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:32:19Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:31:57Z"
+              },
+              "restarted_container_id": "containerd://1272ef73b4e005be5f67774dccf3fd4fc47ed79947e763c7037c1e9528443b07"
+            }
+          ],
+          "batch_id": "batch_d23fdc918042ac4de7b33d1a5c3f4ac8",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132738.821028,
+          "killed_pods": [
+            "seaweedfs-85f4675db7-h897s"
+          ],
+          "final_batch": {
+            "id": "batch_d23fdc918042ac4de7b33d1a5c3f4ac8",
+            "completion_window": "24h",
+            "created_at": 1797132736,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-e843ad0c798ae6a7b301665034a90638",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132756,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219136,
+            "failed_at": null,
+            "finalizing_at": 1797132748,
+            "in_progress_at": 1797132736,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-e0f1e546223f6941fc1ac287b7b97bce",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132758.196526,
+          "recovery_seconds": 19.375479916809127,
+          "finished_at": 1797132758.786717
+        }
+      ],
+      "images": [
+        {
+          "pod": "batch-envoy-77d4797565-m8bq2",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://e49fcd391e71114deb56d875645ab7f526fab8a3a593e7bf2bdb1afbb171981c",
+              "image": "sha256:50e574bca29233b020af6c8c82c063de6b5b2b48d76851a13241847caf5ab798",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:420f8a925021c5973d752f837ef0c0ad28f0ba29c6e1586e11200485240dcbad",
+              "lastState": {},
+              "name": "api",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T00:16:37Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-proxy",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_POSTGRES_URL",
+                  "name": "credential-0",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_S3_SECRET_ACCESS_KEY",
+                  "name": "credential-1",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-api-54fc67d64f-5bw4b",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://4c8026e9a510a2a68127870d186374e3a930fbdd4a948cf22d9fd968ff00caa5",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:01:51Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-api-54fc67d64f-pvnmd",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://f1a9661739c4eb65f4c4fc35103956267583147fc7cafb2386a06a55e28e1e49",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:01:55Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-gc-c9bfc4dd5-qzpj8",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              },
+              "containerID": "containerd://629fd2106a5b317e57821fec484eea78dbd0e7554fa933dc29d59215faa235d1",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:01:51Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-worker-69d9d4b74d-4chkx",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://7acf823cc181c1fbd526f4aaba1df47759aeb1013a47d015216810ac58044c57",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:17:58Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-worker-69d9d4b74d-m9v58",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://ca89b2271d6e59baf0dffb5648c1398b3e33317aa3246533fe67cc22fa39ef22",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:17:54Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-praxis-5b76f8bf78-95n6q",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://a3f7d50db2f4a28469cc0a5968f8c6d0ba414c49c1480b1d366aab66a55b1b94",
+              "image": "sha256:2d19b876617166151305ac7a64f43d03f59e82a72c30cc8cb3c7f87d12172140",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:08e1dd3934a4ec0e9009dc06595793ccd9a131e09e4b472168f5b5de7fb57028",
+              "lastState": {},
+              "name": "api",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T00:10:19Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-proxy",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_POSTGRES_URL",
+                  "name": "credential-0",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_S3_SECRET_ACCESS_KEY",
+                  "name": "credential-1",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "llm-d-async-59ddfd8688-xvzls",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://2d1887c88429d410add06df7dcbbaf945c6cdb223dfc0da57d9a81e01a4b5f5c",
+              "image": "ghcr.io/llm-d/llm-d-async:v1.1.0",
+              "imageID": "ghcr.io/llm-d/llm-d-async@sha256:ec3d1791e175c781d0d92f0ab2a93bae81d458232d29f0351e2748aa6106efa9",
+              "lastState": {},
+              "name": "llm-d-async",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:18:01Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/llm-d-async",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-rgwgh",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "postgres-76f6bb4f48-whpx7",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "1",
+                "memory": "1Gi"
+              },
+              "containerID": "containerd://67cbae4c3929ccebc747ec1733653a62b13381aa5389b9452ec9d2e38c9e1529",
+              "image": "docker.io/library/postgres:16",
+              "imageID": "docker.io/library/postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+              "lastState": {},
+              "name": "postgres",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "1",
+                  "memory": "1Gi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:18:04Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 999,
+                  "supplementalGroups": [
+                    101,
+                    999
+                  ],
+                  "uid": 999
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/lib/postgresql/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/var/run/postgresql",
+                  "name": "run"
+                },
+                {
+                  "mountPath": "/docker-entrypoint-initdb.d",
+                  "name": "init",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-4xg86",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "redis-f65b6db55-j2j8c",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://19dd06955268269ee6a278856c477396962aba322904b6fbd4e5133e223fae7f",
+              "image": "docker.io/valkey/valkey:8.1",
+              "imageID": "docker.io/valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd",
+              "lastState": {},
+              "name": "valkey",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T00:09:02Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 999,
+                  "supplementalGroups": [
+                    999
+                  ],
+                  "uid": 999
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-rgtl6",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "seaweedfs-7dbdc65466-sd986",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "1",
+                "memory": "1Gi"
+              },
+              "containerID": "containerd://ffab11cc914044cce5a34c6b8cc949ed3f38799e5aaa9c368fb5792446d5a449",
+              "image": "ghcr.io/chrislusf/seaweedfs:4.47",
+              "imageID": "ghcr.io/chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882",
+              "lastState": {},
+              "name": "seaweedfs",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "4Gi"
+                },
+                "requests": {
+                  "cpu": "1",
+                  "memory": "1Gi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:01:01Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    6,
+                    10,
+                    11,
+                    20,
+                    26,
+                    27
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/etc/seaweedfs",
+                  "name": "s3-config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-87pph",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "seaweedfs-bucket-svwvs",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "50m",
+                "memory": "32Mi"
+              },
+              "containerID": "containerd://fc7cff0d86fb474276245c33652b17fad0d131a3c525db2454fe4f351437ff82",
+              "image": "ghcr.io/chrislusf/seaweedfs:4.47",
+              "imageID": "ghcr.io/chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882",
+              "lastState": {},
+              "name": "create-bucket",
+              "ready": false,
+              "resources": {
+                "limits": {
+                  "memory": "128Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "32Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": false,
+              "state": {
+                "terminated": {
+                  "containerID": "containerd://fc7cff0d86fb474276245c33652b17fad0d131a3c525db2454fe4f351437ff82",
+                  "exitCode": 0,
+                  "finishedAt": "2026-12-13T03:01:42Z",
+                  "reason": "Completed",
+                  "startedAt": "2026-12-13T03:01:42Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    6,
+                    10,
+                    11,
+                    20,
+                    26,
+                    27
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-x6bsf",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "vllm-d7c8459f8-947mc",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "16",
+                "memory": "96Gi",
+                "nvidia.com/gpu": "2"
+              },
+              "containerID": "containerd://792f4eaf7e8fdfb64d6e026fe12c38a976972d8e011a8fc6d977869ab64e027d",
+              "image": "docker.io/vllm/vllm-openai:v0.31.0",
+              "imageID": "docker.io/vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3",
+              "lastState": {},
+              "name": "vllm",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "96Gi",
+                  "nvidia.com/gpu": "2"
+                },
+                "requests": {
+                  "cpu": "16",
+                  "memory": "96Gi",
+                  "nvidia.com/gpu": "2"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T02:54:50Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    44,
+                    992
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/dev/shm",
+                  "name": "shm"
+                },
+                {
+                  "mountPath": "/models",
+                  "name": "models"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-g9jd5",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "finished_at": 1797132780.999999
+    },
+    "sql": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "sql",
+      "api_service": "batch-gateway-api",
+      "source_commit": "a22577bec55983aae1625bb0118245f97e0786f4",
+      "started_at": 1797132838.890846,
+      "fault_method": "SIGKILL, verified exit 137, then in-place container restart",
+      "kill_helper_image": "docker.io/library/postgres@sha256:ab47a724d0e37131ac950b98ff2beeb3fdb3bfcc592d73c6cc4b4e7626649671",
+      "scenarios": [
+        {
+          "name": "kill-batch-gateway-worker",
+          "started_at": 1797132842.186364,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "batch-gateway-worker-5ff9d77d6b-qhw6g",
+              "uid": "410dd733-8fb0-42ca-b51d-52a1effd2115",
+              "container": "batch-gateway",
+              "container_id": "containerd://949f821735d2fab2e31ea6b7b96159339b465d8a899fe2941d8e3e0957ffe427",
+              "helper": "qualification-kill-b730e4b0",
+              "pid": 138,
+              "termination": {
+                "containerID": "containerd://949f821735d2fab2e31ea6b7b96159339b465d8a899fe2941d8e3e0957ffe427",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:34:17Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:34:04Z"
+              },
+              "restarted_container_id": "containerd://2df9989c853c643553ddfad973558083f9520dc043cd3f162f7adc1c8bc9edcc"
+            },
+            {
+              "pod": "batch-gateway-worker-5ff9d77d6b-tpwxv",
+              "uid": "eae103c5-b717-4086-907e-aa71cfcbe620",
+              "container": "batch-gateway",
+              "container_id": "containerd://4cfbb1d18a2f954b5b5f81290f04e753cde6673b9110ff628a05d15cfa4b36a2",
+              "helper": "qualification-kill-6d286220",
+              "pid": 134,
+              "termination": {
+                "containerID": "containerd://4cfbb1d18a2f954b5b5f81290f04e753cde6673b9110ff628a05d15cfa4b36a2",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:34:17Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:34:07Z"
+              },
+              "restarted_container_id": "containerd://70fce2005fd8fdbbacab313433cab5ebdc6c7054704543706d0c5bcbf8f23829"
+            }
+          ],
+          "batch_id": "batch_a6bdbfb8e31b2f79a369c22e1a90092e",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132856.452744,
+          "killed_pods": [
+            "batch-gateway-worker-5ff9d77d6b-qhw6g",
+            "batch-gateway-worker-5ff9d77d6b-tpwxv"
+          ],
+          "final_batch": {
+            "id": "batch_a6bdbfb8e31b2f79a369c22e1a90092e",
+            "completion_window": "24h",
+            "created_at": 1797132854,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-cf14a199d274eb5dcde012b37b9714c9",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132915,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219254,
+            "failed_at": null,
+            "finalizing_at": 1797132915,
+            "in_progress_at": 1797132854,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-3535aaf3e64b2ca90665935a40a87a38",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132916.840318,
+          "recovery_seconds": 60.38752099988051,
+          "finished_at": 1797132918.209622
+        },
+        {
+          "name": "kill-llm-d-async",
+          "started_at": 1797132918.209722,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "llm-d-async-744b46c67c-n8xmj",
+              "uid": "613c2c30-899c-43ff-8886-e9d40854b578",
+              "container": "llm-d-async",
+              "container_id": "containerd://74630ca588a2a2b40f8e93213be877d25322d1e5a5a9a42d0dffac1ddc1f1aac",
+              "helper": "qualification-kill-0c0d6ca3",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://74630ca588a2a2b40f8e93213be877d25322d1e5a5a9a42d0dffac1ddc1f1aac",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:35:32Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:35:19Z"
+              },
+              "restarted_container_id": "containerd://546ebda56a2273d66b9a1105ea8976c0752b8444d846d0d05f44c061b402d295"
+            }
+          ],
+          "batch_id": "batch_e33a29a1d8f4ad15f6999ba3a641772f",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "sql_claimed_at_fault": 62,
+          "fault_at": 1797132931.8954072,
+          "killed_pods": [
+            "llm-d-async-744b46c67c-n8xmj"
+          ],
+          "final_batch": {
+            "id": "batch_e33a29a1d8f4ad15f6999ba3a641772f",
+            "completion_window": "24h",
+            "created_at": 1797132925,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-71f4d7b9b45984596ca884fa28551059",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797132974,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219325,
+            "failed_at": null,
+            "finalizing_at": 1797132974,
+            "in_progress_at": 1797132925,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-7bd802d912b9cd4fc49fd4565a6dbc3c",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797132975.11277,
+          "recovery_seconds": 43.21732483408414,
+          "finished_at": 1797132975.736039
+        },
+        {
+          "name": "kill-postgres",
+          "started_at": 1797132975.736098,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "postgres-54858547c9-s4v2r",
+              "uid": "3d9725e4-1ced-4146-91e7-ce430913ded6",
+              "container": "postgres",
+              "container_id": "containerd://8ea365b6f30119a9c07f30403262a37d019213c264d4734a15283f6f19737d7e",
+              "helper": "qualification-kill-09df6130",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://8ea365b6f30119a9c07f30403262a37d019213c264d4734a15283f6f19737d7e",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:36:29Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:36:17Z"
+              },
+              "restarted_container_id": "containerd://1afe80e9609977f801e804ad5197b658ea1549ce079607c941b6d2f2903cb6ff"
+            }
+          ],
+          "batch_id": "batch_76fa8f9d44175e536094b72070c660bb",
+          "counts_at_fault": {
+            "completed": 15,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797132988.747034,
+          "killed_pods": [
+            "postgres-54858547c9-s4v2r"
+          ],
+          "final_batch": {
+            "id": "batch_76fa8f9d44175e536094b72070c660bb",
+            "completion_window": "24h",
+            "created_at": 1797132981,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-36af64a3d6abdab5fa3bc5c8735dccfd",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797133002,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219381,
+            "failed_at": null,
+            "finalizing_at": 1797133002,
+            "in_progress_at": 1797132981,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-399d2c5177c33867661979d3649c81e5",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797133004.125812,
+          "recovery_seconds": 15.37874558311887,
+          "finished_at": 1797133004.724027
+        },
+        {
+          "name": "kill-seaweedfs",
+          "started_at": 1797133004.724119,
+          "passed": true,
+          "kill_targets": [
+            {
+              "pod": "seaweedfs-85f4675db7-2pl4q",
+              "uid": "41291819-a871-4321-bf12-bc3160b37b8b",
+              "container": "seaweedfs",
+              "container_id": "containerd://ce2e1e97f69bb7ac7e1b4d72b0bb67b1cc2f1f545883d4a60bc7423e6b133cc2",
+              "helper": "qualification-kill-0ae9f77f",
+              "pid": 7,
+              "termination": {
+                "containerID": "containerd://ce2e1e97f69bb7ac7e1b4d72b0bb67b1cc2f1f545883d4a60bc7423e6b133cc2",
+                "exitCode": 137,
+                "finishedAt": "2026-12-13T03:37:10Z",
+                "reason": "Error",
+                "startedAt": "2026-12-13T03:36:48Z"
+              },
+              "restarted_container_id": "containerd://9e6aed675ef631734d5585cf98f7f854414a30df817998215049b4401d00e1c6"
+            }
+          ],
+          "batch_id": "batch_58a6e14c2d363e9586f82acc6e895734",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797133029.538054,
+          "killed_pods": [
+            "seaweedfs-85f4675db7-2pl4q"
+          ],
+          "final_batch": {
+            "id": "batch_58a6e14c2d363e9586f82acc6e895734",
+            "completion_window": "24h",
+            "created_at": 1797133027,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-0dcf65a2c47be3413704c0c25af68702",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797133047,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797219427,
+            "failed_at": null,
+            "finalizing_at": 1797133039,
+            "in_progress_at": 1797133027,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-bda5cef2dc6dbbaffdb74e364bbc86cb",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "output_verified_at": 1797133048.12856,
+          "recovery_seconds": 18.5904894170817,
+          "finished_at": 1797133048.7529979
+        }
+      ],
+      "images": [
+        {
+          "pod": "batch-envoy-77d4797565-m8bq2",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://e49fcd391e71114deb56d875645ab7f526fab8a3a593e7bf2bdb1afbb171981c",
+              "image": "sha256:50e574bca29233b020af6c8c82c063de6b5b2b48d76851a13241847caf5ab798",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:420f8a925021c5973d752f837ef0c0ad28f0ba29c6e1586e11200485240dcbad",
+              "lastState": {},
+              "name": "api",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T00:16:37Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-proxy",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_POSTGRES_URL",
+                  "name": "credential-0",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_S3_SECRET_ACCESS_KEY",
+                  "name": "credential-1",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-api-75555f7c6-frrf9",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://bb4e26e2534ae38d877b16165ecedaab6028b22af9e39786c17d0d99886e1770",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:37Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-api-75555f7c6-gb4fl",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://629d1e8b3fc62b6483638818c142f5637db975fc3e1303d310b389a5e1c99542",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:41Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-gc-7c4d7697b6-p7ztk",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              },
+              "containerID": "containerd://87ece9ffc9c41e43f99c50812aba2588edcb3873936049292f3c006373534eac",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:38Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-worker-57d7dc5cd5-42dtk",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://a7dccb9e12db6ea459138586dc719333d45252c933f831554ee448491dfbea8e",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:37Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-gateway-worker-57d7dc5cd5-r42l6",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://490a4a3dee7b17b9cd475035336893e93bd64d0645c9037c600d6a3499dd963a",
+              "image": "sha256:a337f80573966d9c2cac66b844c6eea4c55d8d4039070388e17753ba099453c2",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019",
+              "lastState": {},
+              "name": "batch-gateway",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:41Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-gateway/config",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets",
+                  "name": "secret-files",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "batch-praxis-5b76f8bf78-95n6q",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://a3f7d50db2f4a28469cc0a5968f8c6d0ba414c49c1480b1d366aab66a55b1b94",
+              "image": "sha256:2d19b876617166151305ac7a64f43d03f59e82a72c30cc8cb3c7f87d12172140",
+              "imageID": "quay.io/wseaton/batch-gateway-rs@sha256:08e1dd3934a4ec0e9009dc06595793ccd9a131e09e4b472168f5b5de7fb57028",
+              "lastState": {},
+              "name": "api",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T00:10:19Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/batch-proxy",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_POSTGRES_URL",
+                  "name": "credential-0",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/secrets/BATCH_GATEWAY_S3_SECRET_ACCESS_KEY",
+                  "name": "credential-1",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/proxy-token",
+                  "name": "proxy-token",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/etc/batch-gateway/sealing",
+                  "name": "sealing",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "llm-d-async-5bcf4f999d-lvfg2",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "256Mi"
+              },
+              "containerID": "containerd://661b1aed39d96399add1cdd2c34972389a35bccb0db9551fd41c7cccb4ff9178",
+              "image": "ghcr.io/llm-d/llm-d-async:v1.1.0",
+              "imageID": "ghcr.io/llm-d/llm-d-async@sha256:ec3d1791e175c781d0d92f0ab2a93bae81d458232d29f0351e2748aa6106efa9",
+              "lastState": {},
+              "name": "llm-d-async",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "256Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:33:29Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 65532,
+                  "supplementalGroups": [
+                    65532
+                  ],
+                  "uid": 65532
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/etc/llm-d-async",
+                  "name": "config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-k9jhf",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "postgres-76f6bb4f48-tx7j5",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "1",
+                "memory": "1Gi"
+              },
+              "containerID": "containerd://c1388f788d59fe18709ed1a56a290c60535fcb0b0cfa7d17624c41eed1b1edb3",
+              "image": "docker.io/library/postgres:16",
+              "imageID": "docker.io/library/postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+              "lastState": {},
+              "name": "postgres",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "1",
+                  "memory": "1Gi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:32:53Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 999,
+                  "supplementalGroups": [
+                    101,
+                    999
+                  ],
+                  "uid": 999
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/lib/postgresql/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/var/run/postgresql",
+                  "name": "run"
+                },
+                {
+                  "mountPath": "/docker-entrypoint-initdb.d",
+                  "name": "init",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-lqwjt",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "redis-f65b6db55-hj6j4",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "containerID": "containerd://2fb164485ca85d2ce3f28395ffa3dc66ed41cf53853ed5a299a94ba5e2f9279f",
+              "image": "docker.io/valkey/valkey:8.1",
+              "imageID": "docker.io/valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd",
+              "lastState": {},
+              "name": "valkey",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "2Gi"
+                },
+                "requests": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:32:55Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 999,
+                  "supplementalGroups": [
+                    999
+                  ],
+                  "uid": 999
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-snghj",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "seaweedfs-7dbdc65466-nz8rj",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "1",
+                "memory": "1Gi"
+              },
+              "containerID": "containerd://50937c2becba7f037c0661b6754dceb7eb1ca833d3c52369819026f7a8ec0f7c",
+              "image": "ghcr.io/chrislusf/seaweedfs:4.47",
+              "imageID": "ghcr.io/chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882",
+              "lastState": {},
+              "name": "seaweedfs",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "4Gi"
+                },
+                "requests": {
+                  "cpu": "1",
+                  "memory": "1Gi"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T03:32:59Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    6,
+                    10,
+                    11,
+                    20,
+                    26,
+                    27
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/data",
+                  "name": "data"
+                },
+                {
+                  "mountPath": "/etc/seaweedfs",
+                  "name": "s3-config",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-fjtgx",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "seaweedfs-bucket-dj88k",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "50m",
+                "memory": "32Mi"
+              },
+              "containerID": "containerd://eaa09392f2b39a91c6ef7fd9c4dd0640c0047028bb9ff5e739cf3e769ae98d66",
+              "image": "ghcr.io/chrislusf/seaweedfs:4.47",
+              "imageID": "ghcr.io/chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882",
+              "lastState": {},
+              "name": "create-bucket",
+              "ready": false,
+              "resources": {
+                "limits": {
+                  "memory": "128Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "32Mi"
+                }
+              },
+              "restartCount": 0,
+              "started": false,
+              "state": {
+                "terminated": {
+                  "containerID": "containerd://eaa09392f2b39a91c6ef7fd9c4dd0640c0047028bb9ff5e739cf3e769ae98d66",
+                  "exitCode": 0,
+                  "finishedAt": "2026-12-13T03:33:28Z",
+                  "reason": "Completed",
+                  "startedAt": "2026-12-13T03:33:28Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    6,
+                    10,
+                    11,
+                    20,
+                    26,
+                    27
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-762bm",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "pod": "vllm-d7c8459f8-947mc",
+          "containers": [
+            {
+              "allocatedResources": {
+                "cpu": "16",
+                "memory": "96Gi",
+                "nvidia.com/gpu": "2"
+              },
+              "containerID": "containerd://792f4eaf7e8fdfb64d6e026fe12c38a976972d8e011a8fc6d977869ab64e027d",
+              "image": "docker.io/vllm/vllm-openai:v0.31.0",
+              "imageID": "docker.io/vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3",
+              "lastState": {},
+              "name": "vllm",
+              "ready": true,
+              "resources": {
+                "limits": {
+                  "memory": "96Gi",
+                  "nvidia.com/gpu": "2"
+                },
+                "requests": {
+                  "cpu": "16",
+                  "memory": "96Gi",
+                  "nvidia.com/gpu": "2"
+                }
+              },
+              "restartCount": 0,
+              "started": true,
+              "state": {
+                "running": {
+                  "startedAt": "2026-12-13T02:54:50Z"
+                }
+              },
+              "user": {
+                "linux": {
+                  "gid": 0,
+                  "supplementalGroups": [
+                    0,
+                    44,
+                    992
+                  ],
+                  "uid": 0
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/dev/shm",
+                  "name": "shm"
+                },
+                {
+                  "mountPath": "/models",
+                  "name": "models"
+                },
+                {
+                  "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                  "name": "kube-api-access-g9jd5",
+                  "readOnly": true,
+                  "recursiveReadOnly": "Disabled"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "finished_at": 1797133066.933196
+    }
+  },
+  "postgres_recovery_log_excerpts": {
+    "redis": [
+      "2026-12-13 03:26:27.437 UTC [96] LOG:  database system was interrupted; last known up at 2026-12-13 03:26:19 UTC",
+      "2026-12-13 03:26:28.609 UTC [96] LOG:  database system was not properly shut down; automatic recovery in progress",
+      "2026-12-13 03:26:28.650 UTC [96] LOG:  redo done at 0/6576CB8 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.01 s",
+      "2026-12-13 03:26:28.696 UTC [81] LOG:  database system is ready to accept connections"
+    ],
+    "sql": [
+      "2026-12-13 03:36:29.643 UTC [120] LOG:  database system was interrupted; last known up at 2026-12-13 03:36:17 UTC",
+      "2026-12-13 03:36:30.802 UTC [120] LOG:  database system was not properly shut down; automatic recovery in progress",
+      "2026-12-13 03:36:30.862 UTC [120] LOG:  redo done at 0/708FA00 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.01 s",
+      "2026-12-13 03:36:30.917 UTC [105] LOG:  database system is ready to accept connections"
+    ]
+  },
+  "database_integrity": {
+    "command": "pg_amcheck -U postgres -d batch_gateway -d llm_d_async --install-missing --heapallindexed --parent-check --rootdescend --verbose",
+    "exit_code": 0,
+    "when": "after final SIGKILL matrix",
+    "temporary_extensions_removed": true
+  },
+  "cleanup": {
+    "nonterminal_batches": 0,
+    "ephemeral_helpers": 0,
+    "shared_process_namespaces_restored": true,
+    "transport": "sql",
+    "vllm_replicas": 0,
+    "vllm_pods": 0,
+    "backend_deployments_ready": true
+  },
+  "preliminary_runs": "Excluded: zero-grace Pod deletion did not prove SIGKILL; an early SIGKILL-plus-Pod-deletion attempt was stopped because deletion could overlap restarted storage processes. One interrupted qualification batch was cancelled through the API. Heap/index checks passed before and after the final matrix."
+}

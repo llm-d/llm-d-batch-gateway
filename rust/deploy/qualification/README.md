@@ -4,10 +4,15 @@ This harness runs the standalone Rust gateway against a real two-GPU vLLM
 model. It reuses the [E2E manifests](../README.md), adding persistent volumes
 for PostgreSQL, SeaweedFS, and Valkey, with Valkey AOF and `appendfsync always`.
 The [deployment guides](../guides/README.md) describe the serving topologies.
-See the [Waldorf run](results/waldorf-2026-12-12.md) for recorded results and limits.
+See the [Waldorf acceptance run](results/waldorf-2026-12-12.md) and
+[verified SIGKILL run](results/waldorf-recovery-2026-12-13.md) for results and limits.
 
 Requirements: `kubectl`, `helm`, `uv`, access to a cluster with two available
 GPUs on one node, a storage class, and credentials to pull the gateway image.
+Crash drills also require permission to patch Deployments and Pod ephemeral
+containers. A temporary helper runs as root with only `CAP_KILL` inside each
+target Pod's shared process namespace; it has no host access or mounted secrets.
+The helper uses a digest-pinned PostgreSQL image for its process utilities.
 All cluster commands require an explicit context and namespace. Use a new,
 dedicated namespace: the harness refuses to modify an existing namespace
 without its ownership label. Do not run tests concurrently in that namespace.
@@ -35,12 +40,25 @@ The acceptance suite covers bulk completion, rejected requests, invalid input,
 cancellation, and SDK compatibility. Qualification checks that missing and
 incorrect proxy tokens are rejected, adds a file upload and
 byte-for-byte download exceeding 32 MiB, then separate worker, dispatcher,
-PostgreSQL, and Valkey crash drills. Each drill waits for partial batch
-completion before forcibly replacing the target's Pods with zero grace.
+PostgreSQL, Valkey, and SeaweedFS crash drills. Each drill waits for partial batch
+completion before sending SIGKILL to the target containers' main processes.
+The harness verifies exit code 137 for each original container ID and lets
+Kubernetes restart it in place. Zero-grace deletion alone can permit a clean
+shutdown and does not count as evidence of an abrupt process crash.
 The SQL dispatcher drill additionally requires claimed requests in the queue.
 Every recovered batch must finish with all expected IDs exactly once, in
 input order, successful responses, and matching counts. These checks establish
 exactly-once *output*, not exactly-once inference execution.
+Each target must become ready with a new container ID. Reports distinguish the
+time from fault injection to verified output (`recovery_seconds`) from total
+drill time; neither is a latency benchmark.
+The harness temporarily enables `shareProcessNamespace` on each target so the
+application is not PID 1 (Linux restricts signals to namespace-init processes).
+Helpers are prepared before submitting work, and the original namespace-sharing
+settings are restored when the run ends. This instrumentation is confined to
+the qualification namespace and does not enable application failpoints.
+The harness does not force-delete storage Pods: deletion can overlap a restarted
+database process and its replacement on the same persistent volume.
 
 Repeat deploy, acceptance, and qualification with `--transport sql` after all
 Redis batches have finished. Do not switch transports with active work.
@@ -88,6 +106,6 @@ the namespace. Omitting `--scenario` also runs the backend crash drills through
 that API. The upload scenario alone does not establish streaming memory bounds
 or slow-client behavior.
 
-These are Pod crash/recovery tests on healthy nodes. Forced API deletion does
-not prove that a process on a partitioned node stopped. This suite does not
+These are container crash/recovery tests inside real Pods on healthy nodes.
+They do not simulate a partitioned owner that remains alive. This suite does not
 qualify node partitions, mixed binary versions, or Go-to-Rust migrations.
