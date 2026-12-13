@@ -5,7 +5,7 @@
 
 # Documentation
 *.md
-LICENSE
+# Runtime images copy the project license.
 OWNERS
 
 # CI/CD

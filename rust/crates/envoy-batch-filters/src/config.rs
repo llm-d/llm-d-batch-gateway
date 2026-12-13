@@ -2,12 +2,13 @@
 
 use std::time::Duration;
 
-use batch_gateway_config::sections::{
-    self, ApiLimits, ServiceSettings, SharedConfig, SharedConfigError,
+use batch_gateway_config::{
+    secrets::{self, PROXY_TOKEN_VARIABLE, SHARED_SECRET_OVERRIDES, SecretError},
+    sections::{ApiLimits, ServiceSettings, SharedConfig, SharedConfigError},
 };
 use batch_gateway_core::{
     api::owner::Tenancy,
-    sealing::{sealer::EnvelopeSealer, SealingConfigError},
+    sealing::{SealingConfigError, sealer::EnvelopeSealer},
 };
 use serde::Deserialize;
 
@@ -44,6 +45,8 @@ pub(crate) enum ConfigError {
     Utf8(#[from] std::str::Utf8Error),
     #[error("failed to parse filter config: {0}")]
     Parse(#[from] serde_yaml::Error),
+    #[error("invalid secret configuration: {0}")]
+    Secret(#[from] SecretError),
     #[error("invalid shared config: {0}")]
     Shared(#[from] SharedConfigError),
     #[error("invalid sealing settings: {0}")]
@@ -53,8 +56,15 @@ pub(crate) enum ConfigError {
 impl FilterConfig {
     /// Parse and validate YAML or JSON filter configuration.
     pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, ConfigError> {
+        Self::parse(bytes, |name| std::env::var(name).ok())
+    }
+
+    fn parse(bytes: &[u8], env: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let text = std::str::from_utf8(bytes)?;
-        let raw: RawFilterConfig = sections::from_str(text)?;
+        let mut document = serde_yaml::from_str(text)?;
+        secrets::apply(&mut document, &SHARED_SECRET_OVERRIDES, &env)?;
+        let mut raw: RawFilterConfig = serde_yaml::from_value(document)?;
+        raw.shared.tenancy.proxy_token = secrets::read(PROXY_TOKEN_VARIABLE, &env)?;
         let shared = raw.shared.validate(&raw.api)?;
         let tenancy = raw.shared.tenancy.validate(&shared.pass_through_headers)?;
         let sealer = shared.services.sealing.build()?;
@@ -71,5 +81,91 @@ impl FilterConfig {
             sealer,
             limits,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigError, FilterConfig};
+    use batch_gateway_config::secrets::SecretError;
+    use std::collections::HashMap;
+
+    const CONFIG: &[u8] = b"postgres: {ssl_mode: disable}\nstore: {filesystem: {root: /tmp/envoy-test}}\nsealing: {enabled: false}\ntenancy: {header: x-tenant-id}\n";
+
+    #[test]
+    fn secret_overrides_and_proxy_authentication() {
+        let dir = std::env::temp_dir().join(format!("envoy-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url_file = dir.join("url");
+        let token_file = dir.join("token");
+        std::fs::write(&url_file, "postgres://file@db/batch\n").unwrap();
+        std::fs::write(&token_file, "proxy-token\n").unwrap();
+        for from_file in [false, true] {
+            let env = if from_file {
+                HashMap::from([
+                    (
+                        "BATCH_GATEWAY_POSTGRES_URL_FILE",
+                        url_file.to_str().unwrap(),
+                    ),
+                    (
+                        "BATCH_GATEWAY_PROXY_TOKEN_FILE",
+                        token_file.to_str().unwrap(),
+                    ),
+                ])
+            } else {
+                HashMap::from([
+                    ("BATCH_GATEWAY_POSTGRES_URL", "postgres://env@db/batch"),
+                    ("BATCH_GATEWAY_PROXY_TOKEN", "proxy-token"),
+                ])
+            };
+            let config =
+                FilterConfig::parse(CONFIG, |name| env.get(name).map(|s| (*s).to_owned())).unwrap();
+            assert_eq!(
+                config.settings.postgres.url.expose(),
+                if from_file {
+                    "postgres://file@db/batch"
+                } else {
+                    "postgres://env@db/batch"
+                }
+            );
+            assert!(
+                config
+                    .tenancy
+                    .resolve(&[("x-tenant-id", b"tenant".as_slice())])
+                    .is_err()
+            );
+            assert!(
+                config
+                    .tenancy
+                    .resolve(&[
+                        ("x-tenant-id", b"tenant".as_slice()),
+                        ("x-gateway-token", b"wrong".as_slice())
+                    ])
+                    .is_err()
+            );
+            assert!(
+                config
+                    .tenancy
+                    .resolve(&[
+                        ("x-tenant-id", b"tenant".as_slice()),
+                        ("x-gateway-token", b"proxy-token".as_slice())
+                    ])
+                    .is_ok()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conflicting_secret_sources_fail_closed() {
+        let error = FilterConfig::parse(CONFIG, |name| match name {
+            "BATCH_GATEWAY_POSTGRES_URL" => Some("postgres://db/batch".to_owned()),
+            "BATCH_GATEWAY_POSTGRES_URL_FILE" => Some("/unused".to_owned()),
+            _ => None,
+        });
+        assert!(matches!(
+            error,
+            Err(ConfigError::Secret(SecretError::Ambiguous { .. }))
+        ));
     }
 }

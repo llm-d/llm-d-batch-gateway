@@ -1,6 +1,6 @@
 target
 **/target
-deploy
+# Keep deployment Containerfiles available to context-packaging builders.
 **/*.key
 difftest/sdk
 **/.venv
