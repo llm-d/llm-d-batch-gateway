@@ -10,7 +10,8 @@ use crate::{
     batches::{schema as batch_schema, worker::schema as worker_schema},
     files::schema as file_schema,
     migrations::{
-        LegacySchema, MIGRATIONS, MigrationError, MigrationNumber, SchemaTables, contracts, history,
+        LegacySchema, MIGRATIONS, MigrationError, MigrationNumber, SchemaTables,
+        baseline_contracts, history,
     },
     schema::validate_tables,
 };
@@ -186,7 +187,7 @@ pub(crate) async fn adopt(
     sqlx::raw_sql(AssertSqlSafe(statements.join(";\n")))
         .execute(&mut *transaction)
         .await?;
-    validate_tables(&mut transaction, &contracts(tables)).await?;
+    validate_tables(&mut transaction, &baseline_contracts(tables)).await?;
     history::record(
         &mut transaction,
         tables,

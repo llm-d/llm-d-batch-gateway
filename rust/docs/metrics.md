@@ -162,6 +162,45 @@ Where the Rust machinery differs, the Go family keeps its meaning as follows.
   apiserver deletes them in the request), and the worker writes each output and error file once
   (Go's processor stores and reads back one object per result and deletes them by prefix).
 
+## Durable progress
+
+Processes running the GC role independently collect a shared PostgreSQL snapshot every
+30 seconds (`observability.progress.interval`), bounded by a 10-second outer timeout,
+a five-second SQL statement timeout and a one-second lock timeout. Scrapes read cached
+metrics and never query PostgreSQL. Set `observability.progress.enabled: false` to disable
+this collector. The query visits active batches and due file cleanup candidates through
+existing partial-index predicates; cost grows with active/due work, not terminal history.
+
+| Family (all prefixed `batch_gateway_`) | Labels | Meaning |
+| --- | --- | --- |
+| `active_batches` | status | Nonterminal batches |
+| `oldest_progress_age_seconds` | status | Oldest time since status or request counts advanced |
+| `pending_requests` | status | Known unfinished requests; ingest may not yet know the total |
+| `unowned_batches` | status | Nonterminal batches without a live lease |
+| `oldest_unowned_age_seconds` | status | Oldest time since a batch became claimable |
+| `overdue_batches` | status | Nonterminal batches past their deadline |
+| `cleanup_pending_files` | reason | Due cleanup candidates, including leased work |
+| `oldest_cleanup_age_seconds` | reason | Oldest time since cleanup became due |
+| `progress_collection_success` | none | Last collection succeeded (zero before first success) |
+| `progress_last_success_timestamp_seconds` | none | Last complete snapshot time (zero initially) |
+| `progress_collection_errors_total` | none | Failed/timed-out snapshots (counter) |
+| `gc_last_success_timestamp_seconds` | sweep | Last successful sweep completion (zero initially) |
+
+All except the error counter are gauges. Status is one of `validating`, `in_progress`,
+`finalizing`, `cancelling`; reason is `abandoned`, `expired`, `deletion`. Empty successful
+snapshots publish zero counts and ages for every category. Failed reads preserve the last
+good values and timestamp, so freshness must gate interpretation. These are shared-catalog
+values: **use `max by (status)` or `max by (reason)`, never sum across GC replicas**, and
+scope queries to one release/namespace. Exclude each stale instance before aggregating.
+
+Migration 0003 adds nullable durable clocks and triggers, without backfilling historical
+rows. Older writers also maintain these clocks during compatible rolling upgrades.
+Lease renewals, cleanup retries and replayed counter values do not reset progress.
+Legacy active batches fall back to lifecycle timestamps; legacy cleanup rows use their
+existing lease time until the first retry freezes that baseline. No metric exposes tenant
+IDs, batch IDs, credentials or bodies. These gauges measure durable work, not Redis queue
+depth, model execution progress or an exactly-once inference guarantee.
+
 ## Dashboards and alerts
 
 `deploy/chart/batch-gateway` ships Grafana dashboards when `grafana.dashboards.enabled` is set
@@ -186,7 +225,9 @@ on not-applicable families are replaced with the nearest Rust metrics:
 The Go chart's alert rules on `job_queue_wait_duration_seconds`, `jobs_processed_total`,
 `total_workers` and `active_workers` apply unchanged. Its `batch_reconciler_errors_total` rule
 has no Rust counterpart; the equivalent signal is `batch_gateway_gc_runs_total{result="error"}`.
-The Rust chart does not ship alert rules.
+The Rust chart ships six opt-in durable progress and recovery alerts through
+`prometheusRule.enabled`. See [recovery runbooks](runbooks/recovery.md) for thresholds,
+scrape discovery, tuning and operational procedures.
 
 ## Praxis
 

@@ -35,7 +35,7 @@ use crate::{
 pub const HISTORY_TABLE: &str = "batch_gateway_migrations";
 
 /// The highest migration number this binary knows.
-pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(2);
+pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(3);
 
 /// The advisory lock key of a migration run, with the current schema as the
 /// second key.
@@ -158,6 +158,13 @@ pub const MIGRATIONS: &[Migration] = &[
         compatibility: Compatibility::Compatible,
         execution: Execution::Autocommit,
         steps: ledger_dispatch_order_index,
+    },
+    Migration {
+        number: MigrationNumber(3),
+        name: "durable_progress_timestamps",
+        compatibility: Compatibility::Compatible,
+        execution: Execution::Transaction,
+        steps: crate::progress::migration,
     },
 ];
 
@@ -819,12 +826,38 @@ async fn create_index_concurrently(
     Ok(())
 }
 
-/// The contracts of every table of `tables`.
-fn contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
+/// Contracts established by the baseline, before subsequent migrations.
+fn baseline_contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
     [
         file_schema::contracts(&tables.files),
         batch_schema::contracts(&tables.batches),
         worker_schema::contracts(&tables.batches),
+    ]
+    .concat()
+}
+
+/// The contracts of every table after all known migrations.
+fn contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
+    [
+        baseline_contracts(tables),
+        vec![
+            (
+                tables.batches.as_str().to_owned(),
+                ExpectedTable {
+                    columns: &["last_progress_at"],
+                    primary_key: &["id"],
+                    unique_indexes: &[],
+                },
+            ),
+            (
+                tables.files.as_str().to_owned(),
+                ExpectedTable {
+                    columns: &["cleanup_since"],
+                    primary_key: &["id"],
+                    unique_indexes: &[&["storage_key"]],
+                },
+            ),
+        ],
     ]
     .concat()
 }
@@ -953,7 +986,10 @@ mod tests {
         check_history(&[row(1, 1, &t)], &t).unwrap();
         check_history(&[row(1, 1, &t), row(2, 1, &t), row(3, 1, &t)], &t).unwrap();
         assert!(matches!(
-            check_history(&[row(1, 1, &t), row(2, 1, &t), row(3, 3, &t)], &t),
+            check_history(
+                &[row(1, 1, &t), row(2, 1, &t), row(3, 1, &t), row(4, 4, &t)],
+                &t
+            ),
             Err(MigrationError::TooNew { .. })
         ));
         assert!(matches!(

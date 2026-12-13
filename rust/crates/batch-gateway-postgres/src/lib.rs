@@ -5,5 +5,6 @@ pub mod batches;
 pub mod files;
 pub mod migrations;
 pub mod pool;
+pub mod progress;
 mod retry;
 pub mod schema;

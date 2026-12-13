@@ -1,0 +1,36 @@
+suite: progress alert rules
+templates:
+  - templates/prometheusrule.yaml
+release:
+  name: rel
+  namespace: ns
+tests:
+  - it: is opt-in
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: scopes rules to the release and links configurable runbooks
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.labels.release: prometheus
+      prometheusRule.runbookBaseUrl: https://ops.example/runbooks
+      prometheusRule.progressStalled.seconds: 1200
+      prometheusRule.progressStalled.for: 10m
+    asserts:
+      - isKind:
+          of: PrometheusRule
+      - equal:
+          path: metadata.labels.release
+          value: prometheus
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 6
+      - matchRegex:
+          path: spec.groups[0].rules[2].expr
+          pattern: 'namespace="ns",service="rel-batch-gateway-observability".*> 1200$'
+      - equal:
+          path: spec.groups[0].rules[2].for
+          value: 10m
+      - equal:
+          path: spec.groups[0].rules[2].annotations.runbook_url
+          value: https://ops.example/runbooks#progress-stalled

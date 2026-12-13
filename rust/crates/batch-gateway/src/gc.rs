@@ -134,6 +134,7 @@ impl Gc {
 
     /// Add a sweep to every pass.
     pub fn register(&mut self, sweep: Box<dyn Sweep>) {
+        self.metrics.gc_registered(sweep.name());
         self.sweeps.push(sweep);
     }
 

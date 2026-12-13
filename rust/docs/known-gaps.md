@@ -41,10 +41,10 @@ would close some of them.
 - **Batch `usage`.** Token usage is not summed onto the Batch object; `usage` is omitted. Token
   totals exist only as `batch_request_prompt_tokens_total` and
   `batch_request_generation_tokens_total` per model.
-- **`process_*` metrics, queue depth and alert rules.** The process collector is not enabled,
-  the gateway does not export llm-d-async queue depth, and the chart ships dashboards but no
-  alert rules. Use container metrics, llm-d-async's own metrics, and the Go chart's rules on the
-  identical families ([metrics.md](metrics.md#dashboards-and-alerts)).
+- **`process_*` metrics and queue depth.** The process collector is not enabled and the
+  gateway does not export llm-d-async queue depth. Use container metrics and llm-d-async's
+  own metrics. Durable progress and cleanup alerts ship with the Rust chart
+  ([metrics.md](metrics.md#dashboards-and-alerts)).
 - **`x-llm-d-slo-ttft-ms` and other SLO headers.** The worker does not send them. A remaining-time
   value computed at dispatch goes stale while the line waits in llm-d-async, so the endpoint
   picker's `slo-deadline` ordering would see deadlines later than the real ones. Go sends

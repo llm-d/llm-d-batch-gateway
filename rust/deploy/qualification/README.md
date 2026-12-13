@@ -109,3 +109,30 @@ or slow-client behavior.
 These are container crash/recovery tests inside real Pods on healthy nodes.
 They do not simulate a partitioned owner that remains alive. This suite does not
 qualify node partitions, mixed binary versions, or Go-to-Rust migrations.
+
+## Progress metrics and alerts
+
+After deploying the current image and waiting for vLLM readiness, run from the
+repository root:
+
+```bash
+uv run rust/deploy/monitoring/qualify.py --context coreweave-waldorf \
+  --namespace wseaton-batch-qual --report /tmp/progress-alerts.json
+```
+
+This temporarily scales workers, object storage and GC; it also holds a bounded
+PostgreSQL table lock that blocks GC writes while allowing progress reads. The
+namespace must have the qualification ownership label and must not be shared
+with another test. It creates an isolated, ephemeral Prometheus with namespace
+Pod-read RBAC and no Alertmanager, using the actual Helm-rendered rules with short
+qualification thresholds. No PrometheusRule is installed into shared monitoring.
+The report records pending/firing/resolved transitions for all six alerts,
+image digests and 64 ordered successful outputs after worker recovery. Replicas
+are restored and the temporary monitor is removed even on failure. Inspect a
+failed run for unfinished test batches before rerunning. Release the model GPUs
+using the command above when finished.
+
+Production thresholds and recovery procedures are in the
+[recovery runbooks](../../docs/runbooks/recovery.md). The deterministic Prometheus
+suite tests default thresholds, freshness gating and replica deduplication:
+`uv run rust/deploy/monitoring/test-rules.py --docker`.

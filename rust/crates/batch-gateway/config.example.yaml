@@ -90,6 +90,11 @@ observability:
   listen: 0.0.0.0:9090
   # Time the readiness probe waits for Postgres.
   readiness_timeout: 2
+  # Independent GC-role catalog snapshots; /metrics serves cached values.
+  progress:
+    enabled: true
+    interval: 30
+    timeout: 10
   connections:
     header_read_timeout: 30
     max_connections: 1024

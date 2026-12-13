@@ -59,3 +59,16 @@ jobs:
         run: >-
           cargo test --locked -p batch-gateway-worker -p batch-gateway-postgres
           --features failpoints --test faults --test file_service failpoint_
+      - name: Test cached progress metrics
+        run: cargo test --locked -p batch-gateway --lib progress
+      - name: Test progress clocks and migrations
+        run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations
+  alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4.3.1
+      - uses: astral-sh/setup-uv@v7
+      - name: Test rendered alert rules
+        run: uv run rust/deploy/monitoring/test-rules.py --docker

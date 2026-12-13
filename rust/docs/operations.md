@@ -586,3 +586,8 @@ file served. Uploads are buffered whole in memory, so size the praxis pods for c
 uploads at `max_file_bytes` each. Services start on the first request; while Postgres or the
 store is unreachable requests get 503 and the next start is tried after 5 seconds. API metrics
 appear on the praxis admin `/metrics`; worker and gc metrics on the `batch-gateway` process.
+
+## Progress alerts and recovery
+
+See the [recovery runbooks](runbooks/recovery.md) for stalled work, missing snapshots,
+expired batches, file cleanup and GC sweep alerts, including safe restart procedures.

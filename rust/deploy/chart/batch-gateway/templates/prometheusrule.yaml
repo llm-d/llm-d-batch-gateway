@@ -1,0 +1,92 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $rules := .Values.prometheusRule }}
+{{- $scope := printf "namespace=%q,service=%q" .Release.Namespace (printf "%s-observability" (include "batch-gateway.fullname" .)) }}
+{{- $fresh := printf "(time() - batch_gateway_progress_last_success_timestamp_seconds{%s}) < %v" $scope $rules.progressUnavailable.seconds }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "batch-gateway.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "batch-gateway.labels" . | nindent 4 }}
+    {{- with $rules.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ include "batch-gateway.fullname" . }}.progress
+      interval: {{ $rules.interval }}
+      rules:
+        - alert: BatchGatewayProgressUnavailable
+          expr: >-
+            (time() - (max(batch_gateway_progress_last_success_timestamp_seconds{ {{- $scope -}} }) or vector(0))) > {{ $rules.progressUnavailable.seconds }}
+          for: {{ $rules.progressUnavailable.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: Progress snapshots are unavailable
+            description: Check the GC collector, scrape targets and PostgreSQL connectivity.
+            runbook_url: {{ printf "%s#progress-unavailable" $rules.runbookBaseUrl | quote }}
+        - alert: BatchGatewayUnownedBatches
+          expr: >-
+            max by (status) (batch_gateway_oldest_unowned_age_seconds{ {{- $scope -}} } and on (instance) ({{ $fresh }})) > {{ $rules.unownedBatches.seconds }}
+          for: {{ $rules.unownedBatches.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: Batches have no live owner
+            description: Check worker capacity and ownership recovery.
+            runbook_url: {{ printf "%s#unowned-batches" $rules.runbookBaseUrl | quote }}
+        - alert: BatchGatewayProgressStalled
+          expr: >-
+            max by (status) (batch_gateway_oldest_progress_age_seconds{ {{- $scope -}} } and on (instance) ({{ $fresh }})) > {{ $rules.progressStalled.seconds }}
+          for: {{ $rules.progressStalled.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: Batch progress has stalled
+            description: Check ingest, inference delivery and finalization for the affected status.
+            runbook_url: {{ printf "%s#progress-stalled" $rules.runbookBaseUrl | quote }}
+        - alert: BatchGatewayDeadlineExceeded
+          expr: >-
+            max by (status) (batch_gateway_overdue_batches{ {{- $scope -}} } and on (instance) ({{ $fresh }})) > 0
+          for: {{ $rules.deadlineExceeded.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: Batches are past their deadline
+            description: Check expiry reconciliation and worker availability.
+            runbook_url: {{ printf "%s#deadline-exceeded" $rules.runbookBaseUrl | quote }}
+        - alert: BatchGatewayFileCleanupLag
+          expr: >-
+            max by (reason) (batch_gateway_oldest_cleanup_age_seconds{ {{- $scope -}} } and on (instance) ({{ $fresh }})) > {{ $rules.fileCleanupLag.seconds }}
+          for: {{ $rules.fileCleanupLag.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: File cleanup is falling behind
+            description: Check object storage and GC retries before changing retention.
+            runbook_url: {{ printf "%s#file-cleanup-lag" $rules.runbookBaseUrl | quote }}
+        - alert: BatchGatewayGCSweepStalled
+          expr: >-
+            (time() - max by (sweep) (batch_gateway_gc_last_success_timestamp_seconds{ {{- $scope -}} } and on (instance) ({{ $fresh }}))) > {{ $rules.gcSweepStalled.seconds }}
+          for: {{ $rules.gcSweepStalled.for }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace }}
+            release: {{ .Release.Name }}
+          annotations:
+            summary: A GC sweep has not succeeded recently
+            description: Check GC sweep errors and dependency availability.
+            runbook_url: {{ printf "%s#gc-sweep-stalled" $rules.runbookBaseUrl | quote }}
+{{- end }}

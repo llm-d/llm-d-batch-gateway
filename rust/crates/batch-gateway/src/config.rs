@@ -210,6 +210,8 @@ pub struct ObservabilityConfig {
     /// Seconds the readiness probe waits for Postgres.
     #[serde(with = "batch_gateway_config::seconds")]
     pub readiness_timeout: Duration,
+    /// Cached durable progress collection, run only by a GC role.
+    pub progress: ProgressConfig,
     /// Connection handling.
     pub connections: ConnectionsConfig,
     /// TLS; plaintext when unset.
@@ -221,8 +223,33 @@ impl Default for ObservabilityConfig {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 9090)),
             readiness_timeout: Duration::from_secs(2),
+            progress: ProgressConfig::default(),
             connections: ConnectionsConfig::default(),
             tls: None,
+        }
+    }
+}
+
+/// Settings of the independent, read-only progress collector.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProgressConfig {
+    /// Collect on processes running GC; other roles never query progress.
+    pub enabled: bool,
+    /// Seconds between snapshots.
+    #[serde(with = "batch_gateway_config::seconds")]
+    pub interval: Duration,
+    /// Seconds allowed for acquisition and collection; SQL also has a 5 s limit.
+    #[serde(with = "batch_gateway_config::seconds")]
+    pub timeout: Duration,
+}
+
+impl Default for ProgressConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: Duration::from_secs(30),
+            timeout: Duration::from_secs(10),
         }
     }
 }
@@ -542,6 +569,14 @@ impl Config {
                 self.observability.readiness_timeout,
             ),
             ("gc.interval", gc_interval),
+            (
+                "observability.progress.interval",
+                self.observability.progress.interval,
+            ),
+            (
+                "observability.progress.timeout",
+                self.observability.progress.timeout,
+            ),
         ] {
             if duration.is_zero() {
                 return Err(ConfigError::ZeroDuration(field));

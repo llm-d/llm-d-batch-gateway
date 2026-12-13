@@ -237,6 +237,141 @@
         "scrapeTimeout": {"type": "string"}
       }
     },
+    "prometheusRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "labels",
+        "interval",
+        "runbookBaseUrl",
+        "progressUnavailable",
+        "unownedBatches",
+        "progressStalled",
+        "deadlineExceeded",
+        "fileCleanupLag",
+        "gcSweepStalled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "labels": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "interval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(ms|s|m|h)$"
+        },
+        "runbookBaseUrl": {
+          "type": "string",
+          "pattern": "^https?://"
+        },
+        "progressUnavailable": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for",
+            "seconds"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "unownedBatches": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for",
+            "seconds"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "progressStalled": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for",
+            "seconds"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "deadlineExceeded": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            }
+          }
+        },
+        "fileCleanupLag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for",
+            "seconds"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "gcSweepStalled": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "for",
+            "seconds"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h)$"
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
     "grafana": {
       "type": "object",
       "additionalProperties": false,

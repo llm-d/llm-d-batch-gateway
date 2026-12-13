@@ -10,5 +10,6 @@ pub mod listener;
 pub mod metrics;
 pub mod migrate;
 pub mod observability;
+pub mod progress;
 pub mod shutdown;
 pub mod telemetry;

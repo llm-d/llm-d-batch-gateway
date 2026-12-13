@@ -227,3 +227,28 @@ grafana:
     labelValue: "1"
     # For example {grafana_folder: batch-gateway} with the sidecar's folderAnnotation.
     annotations: {}
+
+# Opt-in rules for an existing Prometheus Operator. Select these labels in your
+# Prometheus ruleSelector and enable serviceMonitor or equivalent scraping.
+prometheusRule:
+  enabled: false
+  labels: {}
+  interval: 30s
+  runbookBaseUrl: https://github.com/wseaton/llm-d-batch-gateway/blob/rust-rewrite/rust/docs/runbooks/recovery.md
+  progressUnavailable:
+    seconds: 120
+    for: 2m
+  unownedBatches:
+    seconds: 120
+    for: 2m
+  progressStalled:
+    seconds: 600
+    for: 5m
+  deadlineExceeded:
+    for: 2m
+  fileCleanupLag:
+    seconds: 900
+    for: 5m
+  gcSweepStalled:
+    seconds: 900
+    for: 5m

@@ -52,6 +52,8 @@ struct MetricsInner {
     gc_runs: IntCounterVec,
     /// Items handled by garbage collection, by sweep and outcome.
     gc_items: IntCounterVec,
+    /// Last successful pass per registered GC sweep.
+    gc_last_success: IntGaugeVec,
 }
 
 /// A metric family could not be created or registered.
@@ -130,6 +132,14 @@ impl Metrics {
             &["sweep", "outcome"],
         )
         .map_err(MetricsError)?;
+        let gc_last_success = IntGaugeVec::new(
+            Opts::new(
+                "batch_gateway_gc_last_success_timestamp_seconds",
+                "Unix timestamp of the last successful GC pass; zero before the first success.",
+            ),
+            &["sweep"],
+        )
+        .map_err(MetricsError)?;
         for collector in [
             Box::new(http_requests.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(http_duration.clone()),
@@ -140,6 +150,7 @@ impl Metrics {
             Box::new(default_tenant_requests.clone()),
             Box::new(gc_runs.clone()),
             Box::new(gc_items.clone()),
+            Box::new(gc_last_success.clone()),
         ] {
             registry.register(collector).map_err(MetricsError)?;
         }
@@ -155,6 +166,7 @@ impl Metrics {
                 default_tenant_requests,
                 gc_runs,
                 gc_items,
+                gc_last_success,
             }),
         })
     }
@@ -223,11 +235,26 @@ impl Metrics {
     /// handled, as `(outcome, count)` pairs.
     pub fn gc_succeeded(&self, sweep: &str, items: &[(&'static str, u64)]) {
         self.inner.gc_runs.with_label_values(&[sweep, "ok"]).inc();
+        self.inner
+            .gc_last_success
+            .with_label_values(&[sweep])
+            .set(crate::progress::unix_seconds());
         for (outcome, count) in items {
             self.inner
                 .gc_items
                 .with_label_values(&[sweep, outcome])
                 .inc_by(*count);
+        }
+    }
+
+    /// Expose a registered sweep even if its first pass hangs or fails.
+    pub fn gc_registered(&self, sweep: &str) {
+        self.inner
+            .gc_last_success
+            .with_label_values(&[sweep])
+            .set(0);
+        for result in ["ok", "error"] {
+            self.inner.gc_runs.with_label_values(&[sweep, result]);
         }
     }
 

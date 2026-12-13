@@ -32,6 +32,7 @@ use crate::{
     listener::{self, Listener, Tls, TlsError},
     metrics::{Metrics, MetricsError},
     observability::{self, ObservabilityState},
+    progress::ProgressMetrics,
     shutdown::{Shutdown, ShutdownTrigger},
 };
 
@@ -327,7 +328,21 @@ pub async fn start(config: &Config, validated: Validated) -> Result<Running, Sta
         _ => None,
     };
 
+    let progress = (gc_role.is_some() && config.observability.progress.enabled)
+        .then(|| ProgressMetrics::new(metrics.registry()))
+        .transpose()
+        .map_err(StartupError::Metrics)?;
     let mut roles = JoinSet::new();
+    if let Some(progress) = progress {
+        let db = services.db.clone();
+        let tables = tables.clone();
+        let config = config.observability.progress.clone();
+        let shutdown = shutdown.clone();
+        roles.spawn(async move {
+            progress.run(db, tables, config, shutdown).await;
+            ("progress", Ok(()))
+        });
+    }
     if let Some((listener, router)) = api_role {
         let shutdown = shutdown.clone();
         roles.spawn(async move { ("api", serve(listener, router, shutdown, grace).await) });
