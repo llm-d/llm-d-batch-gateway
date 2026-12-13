@@ -42,6 +42,20 @@ type BatchFileMetadata struct {
 	ModTime     time.Time // Modification time.
 }
 
+type finalizationBatchKey struct{}
+
+// WithFinalizationBatch identifies the batch whose result prefix owns any
+// temporary files created while streaming final artifacts.
+func WithFinalizationBatch(ctx context.Context, batchID string) context.Context {
+	return context.WithValue(ctx, finalizationBatchKey{}, batchID)
+}
+
+// FinalizationBatch returns the batch ID for artifact streams, or "" for uploads.
+func FinalizationBatch(ctx context.Context) string {
+	id, _ := ctx.Value(finalizationBatchKey{}).(string)
+	return id
+}
+
 type BatchFilesClient interface {
 	store.BatchClientAdmin
 
@@ -65,6 +79,9 @@ type BatchFilesClient interface {
 	// OpenStream opens a streaming write for the file. It returns
 	// ErrFileExists when the file is already stored. The file becomes
 	// visible to readers only when the returned StreamWriter is committed.
+	// For finalization, callers use WithFinalizationBatch to pass the batch
+	// ID in ctx. The filesystem backend stages the stream under that batch's
+	// results prefix without changing the committed file's location.
 	OpenStream(ctx context.Context, fileName, folderName string) (writer StreamWriter, err error)
 }
 

@@ -17,6 +17,7 @@ limitations under the License.
 package worker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,6 +40,7 @@ import (
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
 	filesapi "github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
+	fsfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/fs"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/batchctx"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/config"
@@ -1135,6 +1138,129 @@ func stageFinalizingClaim(t *testing.T, env *durableJobEnv, jobID string) {
 		checkpointedLineEntry(t, env, jobID, "req-1", 0),
 		checkpointedLineEntry(t, env, jobID, "req-2", 1),
 	)
+}
+
+// crashingArtifactStore holds the partial stream open until the parent kills
+// the child, bypassing deferred cleanup.
+type crashingArtifactStore struct {
+	filesapi.BatchFilesClient
+	fs *fsfiles.Client
+}
+
+func (s *crashingArtifactStore) OpenStream(ctx context.Context, key, folder string) (filesapi.StreamWriter, error) {
+	w, err := s.fs.OpenStream(ctx, key, folder)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write([]byte("partial")); err != nil {
+		return nil, err
+	}
+	fmt.Println("artifact stream ready")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = w.Abort(ctx)
+	return nil, errors.New("parent closed stdin before killing finalizer")
+}
+
+func TestFinalizationTempCleanup(t *testing.T) {
+	const jobID = "interrupted-finalizer"
+	const childRoot = "LLMD_FINALIZER_CRASH_ROOT"
+	ctx := testLoggerCtx(t)
+	env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+	if root := os.Getenv(childRoot); root != "" {
+		stageFinalizingClaim(t, env, jobID)
+		client, err := fsfiles.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.p.files.storage = &crashingArtifactStore{BatchFilesClient: env.filesClient, fs: client}
+		_, _, _, err = env.p.assembleResumableArtifacts(ctx, env.jobItem, env.jobInfo, "")
+		t.Fatalf("expected process termination during artifact assembly, got %v", err)
+	}
+
+	root := t.TempDir()
+	childCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestFinalizationTempCleanup$")
+	tmp := t.TempDir()
+	cmd.Env = append(os.Environ(), childRoot+"="+root, "TMPDIR="+tmp, "TMP="+tmp)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	var ready bool
+	for scanner.Scan() {
+		if scanner.Text() == "artifact stream ready" {
+			ready = true
+			break
+		}
+		t.Log(scanner.Text())
+	}
+	if !ready {
+		cancel()
+		t.Fatalf("child failed before writing partial bytes: %v", cmd.Wait())
+	}
+	killErr := cmd.Process.Kill()
+	waitErr := cmd.Wait()
+	var exitErr *exec.ExitError
+	if killErr != nil || !errors.As(waitErr, &exitErr) || childCtx.Err() != nil {
+		t.Fatalf("interrupt finalizer: kill=%v wait=%v context=%v", killErr, waitErr, childCtx.Err())
+	}
+
+	folder, err := ucom.GetFolderNameByTenantID(env.jobInfo.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempFiles := func() []string {
+		t.Helper()
+		var paths []string
+		err := filepath.WalkDir(filepath.Join(root, folder), func(path string, entry os.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.HasPrefix(entry.Name(), ".tmp-") {
+				paths = append(paths, path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return paths
+	}
+	if temps := tempFiles(); len(temps) != 1 {
+		t.Fatalf("expected one abandoned stream, got %v", temps)
+	}
+
+	// The replacement commits its output and purges the previous writer's bytes.
+	client, err := fsfiles.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	env.filesClient = mockfiles.NewMockBatchFilesClient(root)
+	env.p.files.storage = client
+	stageFinalizingClaim(t, env, jobID)
+	if err := env.p.finalizeResumableJob(ctx, NewStatusUpdater(env.dbClient), env.jobItem, env.jobInfo, nil); err != nil {
+		t.Fatal(err)
+	}
+	if temps := tempFiles(); len(temps) != 0 {
+		t.Fatalf("temporary files survived finalization: %v", temps)
+	}
+	completed := durableJobStatus(t, env)
+	if completed.Status != openai.BatchStatusCompleted || completed.OutputFileID == nil {
+		t.Fatalf("expected completed batch with output, got %+v", completed)
+	}
+	key := ucom.FileStorageName(*completed.OutputFileID, jobOutputStorageName(jobID))
+	if lines := readArtifactLines(t, env, key); len(lines) != 2 {
+		t.Fatalf("got %d output lines, want 2", len(lines))
+	}
 }
 
 // TestFinalizeResumableJob_RefinalizesIdempotently covers the crash window
