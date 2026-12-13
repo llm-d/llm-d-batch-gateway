@@ -7,10 +7,11 @@ The module embeds the Rust core services in Envoy and sends blocking work to its
 background Tokio runtime. The Rust worker and GC stay separate.
 
 This is an experimental integration recipe. Unit tests exercise flow control and
-cancellation, and the native module builds locally. Loading the Linux image and
-running this deployment on a real cluster still need verification. This guide
-deploys a dedicated Envoy API service; it does not replace an Istio-managed
-inference gateway's Envoy image.
+cancellation. The Linux module, S3-backed Files and Batch APIs, authentication,
+and SDK compatibility have been exercised on Waldorf; see the
+[qualification results](../../qualification/results/waldorf-2026-12-12.md).
+This guide deploys a dedicated Envoy API service; it does not replace an
+Istio-managed inference gateway's Envoy image.
 
 ## What you get
 

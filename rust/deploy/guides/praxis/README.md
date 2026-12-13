@@ -6,9 +6,10 @@ Use this path to serve the Files and Batch APIs from a Praxis process while the
 Rust worker and garbage collector continue running separately. Both filters call
 the same core services as the standalone API.
 
-This is an experimental integration recipe. The filter crate has local integration
-coverage; this Kubernetes recipe and its container build still need a real-cluster
-run. It does not configure the llm-d inference gateway itself.
+This is an experimental integration recipe. Its Linux image, S3-backed Files and
+Batch APIs, authentication, and SDK compatibility have been exercised on Waldorf;
+see the [qualification results](../../qualification/results/waldorf-2026-12-12.md).
+It does not configure the llm-d inference gateway itself.
 
 ## What you get
 

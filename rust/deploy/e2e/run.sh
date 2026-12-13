@@ -7,7 +7,7 @@
 #   run.sh deploy   --context C --namespace N --transport redis|sql --image REF [--variant direct|gateway] [--pull-secret-from NS/NAME]
 #   run.sh render   --namespace N --transport redis|sql [--variant direct|gateway] [--image REF]
 #   run.sh status   --context C --namespace N
-#   run.sh test     --context C --namespace N [--variant direct|gateway] [--local-port P] [--report PATH] [--lines N] [--scenario NAME]... [--skip-sdk]
+#   run.sh test     --context C --namespace N [--variant direct|gateway] [--api-service NAME] [--local-port P] [--report PATH] [--lines N] [--scenario NAME]... [--skip-sdk]
 #   run.sh teardown --context C --namespace N
 #   run.sh delete-namespace --context C --namespace N
 #
@@ -56,6 +56,7 @@ variant="direct"
 image=""
 pull_secret_from=""
 local_port="18000"
+api_service="$release-api"
 report="$rust_root/target/e2e/report.json"
 lines="300"
 scenarios=()
@@ -71,6 +72,7 @@ while [[ $# -gt 0 ]]; do
         --image) image="${2:-}"; shift 2 ;;
         --pull-secret-from) pull_secret_from="${2:-}"; shift 2 ;;
         --local-port) local_port="${2:-}"; shift 2 ;;
+        --api-service) api_service="${2:-}"; shift 2 ;;
         --report) report="${2:-}"; shift 2 ;;
         --lines) lines="${2:-}"; shift 2 ;;
         --scenario) scenarios+=(--scenario "${2:-}"); shift 2 ;;
@@ -330,11 +332,11 @@ cmd_test() {
         *) echo "--variant must be direct or gateway" >&2; exit 2 ;;
     esac
     local base_url="http://127.0.0.1:$local_port"
-    kc get service "$release-api" >/dev/null
+    kc get service "$api_service" >/dev/null
     trap stop_forwards EXIT
 
-    say "port-forward service $release-api to $base_url"
-    forward "service/$release-api" 8000 "$local_port" /health
+    say "port-forward service $api_service to $base_url"
+    forward "service/$api_service" 8000 "$local_port" /health
     if [[ "$report" != /* ]]; then
         report="$PWD/$report"
     fi

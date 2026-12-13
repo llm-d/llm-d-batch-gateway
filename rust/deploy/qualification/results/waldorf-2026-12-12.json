@@ -1,0 +1,980 @@
+{
+  "cluster": "coreweave-waldorf",
+  "namespace": "wseaton-batch-qual",
+  "date_local": "2026-12-12",
+  "model": {
+    "name": "Qwen/Qwen2.5-32B-Instruct",
+    "revision": "5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd",
+    "gpus": 2,
+    "gpu_product": "NVIDIA H200"
+  },
+  "acceptance": {
+    "redis": {
+      "base_url": "http://127.0.0.1:18000",
+      "variant": "direct",
+      "model": "Qwen/Qwen2.5-32B-Instruct",
+      "started_at": "2026-12-13T00:01:10.368605+00:00",
+      "wall_seconds": 33.454,
+      "passed": true,
+      "scenarios": [
+        {
+          "name": "bulk",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-cafb67d04bbc457ba47cd515e2d8a972",
+          "batch_id": "batch_fd56e2de61acc451d1d5c7e2313eed06",
+          "status": "completed",
+          "wall_seconds": 4.587,
+          "request_counts": {
+            "total": 300,
+            "completed": 300,
+            "failed": 0
+          },
+          "output_lines": 300,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 300
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 12190,
+            "completion_tokens": 6971,
+            "total_tokens": 19161
+          },
+          "measurements": {}
+        },
+        {
+          "name": "rejected",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-f7c12b45e38646ddbf29d9d3c3622ecf",
+          "batch_id": "batch_2d4fda2ec515d75d98f17a03693f9be1",
+          "status": "completed",
+          "wall_seconds": 1.27,
+          "request_counts": {
+            "total": 30,
+            "completed": 20,
+            "failed": 10
+          },
+          "output_lines": 30,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 20,
+            "400": 5,
+            "404": 5
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 750,
+            "completion_tokens": 267,
+            "total_tokens": 1017
+          },
+          "measurements": {}
+        },
+        {
+          "name": "invalid-input",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-dc126280226e4c28bdebfa4223f7dbe7",
+          "batch_id": "batch_3fe669ba7614405f3312888b5c311bfc",
+          "status": "failed",
+          "wall_seconds": 0.183,
+          "request_counts": {
+            "total": 0,
+            "completed": 0,
+            "failed": 0
+          },
+          "output_lines": 0,
+          "error_lines": 0,
+          "status_codes": {},
+          "error_codes": {},
+          "batch_errors": [
+            {
+              "code": "invalid_json_line",
+              "line": 2,
+              "param": null,
+              "message": "the line is not a valid JSON object"
+            },
+            {
+              "code": "duplicate_custom_id",
+              "line": 3,
+              "param": "custom_id",
+              "message": "custom_id `valid-1` appears on an earlier line"
+            }
+          ],
+          "usage": {},
+          "measurements": {}
+        },
+        {
+          "name": "cancel",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-282c71332eb94067b6a07fda282a99cd",
+          "batch_id": "batch_1f99474fc3094d88e4896f27d5e4bbc0",
+          "status": "cancelled",
+          "wall_seconds": 27.413,
+          "request_counts": {
+            "total": 400,
+            "completed": 32,
+            "failed": 368
+          },
+          "output_lines": 32,
+          "error_lines": 368,
+          "status_codes": {
+            "200": 32
+          },
+          "error_codes": {
+            "batch_cancelled": 368
+          },
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 1270,
+            "completion_tokens": 65536,
+            "total_tokens": 66806
+          },
+          "measurements": {}
+        }
+      ],
+      "sdk": {
+        "passed": 5,
+        "deselected": 1,
+        "deselected_test": "test_batch_runs_to_completion (covered by bulk acceptance)"
+      }
+    },
+    "sql": {
+      "base_url": "http://127.0.0.1:18000",
+      "variant": "direct",
+      "model": "Qwen/Qwen2.5-32B-Instruct",
+      "started_at": "2026-12-13T00:16:11.569324+00:00",
+      "wall_seconds": 34.397,
+      "passed": true,
+      "scenarios": [
+        {
+          "name": "bulk",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-dc427df90e1d4a51a792ce629a4fcc33",
+          "batch_id": "batch_fae03420e433d54f9a02ecdfce732837",
+          "status": "completed",
+          "wall_seconds": 4.555,
+          "request_counts": {
+            "total": 300,
+            "completed": 300,
+            "failed": 0
+          },
+          "output_lines": 300,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 300
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 12190,
+            "completion_tokens": 6966,
+            "total_tokens": 19156
+          },
+          "measurements": {}
+        },
+        {
+          "name": "rejected",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-4a3b33d802cd42f39bf474430c9eb7cc",
+          "batch_id": "batch_7a16fbd40da6932297fdaf1e46421c78",
+          "status": "completed",
+          "wall_seconds": 2.283,
+          "request_counts": {
+            "total": 30,
+            "completed": 20,
+            "failed": 10
+          },
+          "output_lines": 30,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 20,
+            "400": 5,
+            "404": 5
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 750,
+            "completion_tokens": 267,
+            "total_tokens": 1017
+          },
+          "measurements": {}
+        },
+        {
+          "name": "invalid-input",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-222358a9e70246ad984e3b4d6b0b0683",
+          "batch_id": "batch_72dcdfe689b13ecef72aded6c4c8c7bb",
+          "status": "failed",
+          "wall_seconds": 0.172,
+          "request_counts": {
+            "total": 0,
+            "completed": 0,
+            "failed": 0
+          },
+          "output_lines": 0,
+          "error_lines": 0,
+          "status_codes": {},
+          "error_codes": {},
+          "batch_errors": [
+            {
+              "code": "invalid_json_line",
+              "line": 2,
+              "param": null,
+              "message": "the line is not a valid JSON object"
+            },
+            {
+              "code": "duplicate_custom_id",
+              "line": 3,
+              "param": "custom_id",
+              "message": "custom_id `valid-1` appears on an earlier line"
+            }
+          ],
+          "usage": {},
+          "measurements": {}
+        },
+        {
+          "name": "cancel",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-0909db3893f1436aae537a3069c536a3",
+          "batch_id": "batch_7ef6e56601d4307cb78b9e0c55443b1d",
+          "status": "cancelled",
+          "wall_seconds": 27.387,
+          "request_counts": {
+            "total": 400,
+            "completed": 32,
+            "failed": 368
+          },
+          "output_lines": 32,
+          "error_lines": 368,
+          "status_codes": {
+            "200": 32
+          },
+          "error_codes": {
+            "batch_cancelled": 368
+          },
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 1270,
+            "completion_tokens": 65536,
+            "total_tokens": 66806
+          },
+          "measurements": {}
+        }
+      ],
+      "sdk": {
+        "passed": 5,
+        "deselected": 1,
+        "deselected_test": "test_batch_runs_to_completion (covered by bulk acceptance)"
+      }
+    },
+    "praxis": {
+      "base_url": "http://127.0.0.1:18000",
+      "variant": "direct",
+      "model": "Qwen/Qwen2.5-32B-Instruct",
+      "started_at": "2026-12-13T00:16:59.132773+00:00",
+      "wall_seconds": 33.506,
+      "passed": true,
+      "scenarios": [
+        {
+          "name": "bulk",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-6a047422e288435785205fe3df08db25",
+          "batch_id": "batch_5068a642899f6401672d3b701fac9662",
+          "status": "completed",
+          "wall_seconds": 4.593,
+          "request_counts": {
+            "total": 300,
+            "completed": 300,
+            "failed": 0
+          },
+          "output_lines": 300,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 300
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 12190,
+            "completion_tokens": 6952,
+            "total_tokens": 19142
+          },
+          "measurements": {}
+        },
+        {
+          "name": "rejected",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-b208f009dd2e447db9c385a410019868",
+          "batch_id": "batch_9c768593d92b9a8710131f2575175426",
+          "status": "completed",
+          "wall_seconds": 1.268,
+          "request_counts": {
+            "total": 30,
+            "completed": 20,
+            "failed": 10
+          },
+          "output_lines": 30,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 20,
+            "400": 5,
+            "404": 5
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 750,
+            "completion_tokens": 267,
+            "total_tokens": 1017
+          },
+          "measurements": {}
+        },
+        {
+          "name": "invalid-input",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-f6f516e745cc4373ad27e07702f83dcb",
+          "batch_id": "batch_92a19a041cff069c4364f5628bf33e88",
+          "status": "failed",
+          "wall_seconds": 0.19,
+          "request_counts": {
+            "total": 0,
+            "completed": 0,
+            "failed": 0
+          },
+          "output_lines": 0,
+          "error_lines": 0,
+          "status_codes": {},
+          "error_codes": {},
+          "batch_errors": [
+            {
+              "code": "invalid_json_line",
+              "line": 2,
+              "param": null,
+              "message": "the line is not a valid JSON object"
+            },
+            {
+              "code": "duplicate_custom_id",
+              "line": 3,
+              "param": "custom_id",
+              "message": "custom_id `valid-1` appears on an earlier line"
+            }
+          ],
+          "usage": {},
+          "measurements": {}
+        },
+        {
+          "name": "cancel",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-71530b6bb60a40d9bf65815fa6973abd",
+          "batch_id": "batch_95d5a146a1910b1ba98f2ebbb9911227",
+          "status": "cancelled",
+          "wall_seconds": 27.455,
+          "request_counts": {
+            "total": 400,
+            "completed": 32,
+            "failed": 368
+          },
+          "output_lines": 32,
+          "error_lines": 368,
+          "status_codes": {
+            "200": 32
+          },
+          "error_codes": {
+            "batch_cancelled": 368
+          },
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 1270,
+            "completion_tokens": 65536,
+            "total_tokens": 66806
+          },
+          "measurements": {}
+        }
+      ],
+      "sdk": {
+        "passed": 5,
+        "deselected": 1,
+        "deselected_test": "test_batch_runs_to_completion (covered by bulk acceptance)"
+      }
+    },
+    "envoy": {
+      "base_url": "http://127.0.0.1:18000",
+      "variant": "direct",
+      "model": "Qwen/Qwen2.5-32B-Instruct",
+      "started_at": "2026-12-13T00:17:42.594350+00:00",
+      "wall_seconds": 33.442,
+      "passed": true,
+      "scenarios": [
+        {
+          "name": "bulk",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-468b27b531eb40dc8aa602d68b251bf6",
+          "batch_id": "batch_72e67b2137a58a302bf9983975963b3b",
+          "status": "completed",
+          "wall_seconds": 4.587,
+          "request_counts": {
+            "total": 300,
+            "completed": 300,
+            "failed": 0
+          },
+          "output_lines": 300,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 300
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 12190,
+            "completion_tokens": 6962,
+            "total_tokens": 19152
+          },
+          "measurements": {}
+        },
+        {
+          "name": "rejected",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-16733327346446de954d02515f161ac2",
+          "batch_id": "batch_9cda25c45b670ef350b683f12aa9218f",
+          "status": "completed",
+          "wall_seconds": 1.257,
+          "request_counts": {
+            "total": 30,
+            "completed": 20,
+            "failed": 10
+          },
+          "output_lines": 30,
+          "error_lines": 0,
+          "status_codes": {
+            "200": 20,
+            "400": 5,
+            "404": 5
+          },
+          "error_codes": {},
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 750,
+            "completion_tokens": 267,
+            "total_tokens": 1017
+          },
+          "measurements": {}
+        },
+        {
+          "name": "invalid-input",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-04617ce3ade8442da6b036046c6e871a",
+          "batch_id": "batch_bbdde9726583db1381383fb909dde159",
+          "status": "failed",
+          "wall_seconds": 0.188,
+          "request_counts": {
+            "total": 0,
+            "completed": 0,
+            "failed": 0
+          },
+          "output_lines": 0,
+          "error_lines": 0,
+          "status_codes": {},
+          "error_codes": {},
+          "batch_errors": [
+            {
+              "code": "invalid_json_line",
+              "line": 2,
+              "param": null,
+              "message": "the line is not a valid JSON object"
+            },
+            {
+              "code": "duplicate_custom_id",
+              "line": 3,
+              "param": "custom_id",
+              "message": "custom_id `valid-1` appears on an earlier line"
+            }
+          ],
+          "usage": {},
+          "measurements": {}
+        },
+        {
+          "name": "cancel",
+          "passed": true,
+          "failures": [],
+          "tenant": "e2e-f5bfd1a3d46a4dbba45cd034365b5dbc",
+          "batch_id": "batch_be639c2ece0f8d93bf24ab7b9baef56d",
+          "status": "cancelled",
+          "wall_seconds": 27.409,
+          "request_counts": {
+            "total": 400,
+            "completed": 32,
+            "failed": 368
+          },
+          "output_lines": 32,
+          "error_lines": 368,
+          "status_codes": {
+            "200": 32
+          },
+          "error_codes": {
+            "batch_cancelled": 368
+          },
+          "batch_errors": [],
+          "usage": {
+            "prompt_tokens": 1270,
+            "completion_tokens": 65536,
+            "total_tokens": 66806
+          },
+          "measurements": {}
+        }
+      ],
+      "sdk": {
+        "passed": 5,
+        "deselected": 1,
+        "deselected_test": "test_batch_runs_to_completion (covered by bulk acceptance)"
+      }
+    }
+  },
+  "recovery": {
+    "redis": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "redis",
+      "source_commit": "af19a8774d0861f7ff56fe14dbe9fbcd24b84dba",
+      "started_at": 1797120143.5649421,
+      "scenarios": [
+        {
+          "name": "large-upload",
+          "bytes": 35326000,
+          "passed": true
+        },
+        {
+          "name": "kill-batch-gateway-worker",
+          "started_at": 1797120147.89318,
+          "passed": true,
+          "batch_id": "batch_46e54e118db8980e1dd088d4654c66a7",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "killed_pods": [
+            "batch-gateway-worker-6588b9764-jkf4z",
+            "batch-gateway-worker-6588b9764-lfmxt"
+          ],
+          "final_batch": {
+            "id": "batch_46e54e118db8980e1dd088d4654c66a7",
+            "completion_window": "24h",
+            "created_at": 1797120147,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-79a995a4d0a2ceb34351cb1f260c3c49",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797120208,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797206547,
+            "failed_at": null,
+            "finalizing_at": 1797120208,
+            "in_progress_at": 1797120147,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-7115d1c849711803b417769afbcfcda3",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797120210.2430289
+        },
+        {
+          "name": "kill-llm-d-async",
+          "started_at": 1797120210.243217,
+          "passed": true,
+          "batch_id": "batch_e809069a719763a45acedf5ced20364c",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "killed_pods": [
+            "llm-d-async-59ddfd8688-bn2w8"
+          ],
+          "final_batch": {
+            "id": "batch_e809069a719763a45acedf5ced20364c",
+            "completion_window": "24h",
+            "created_at": 1797120210,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-c826d4ad9d25a6bb5325c5157f487357",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797120222,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797206610,
+            "failed_at": null,
+            "finalizing_at": 1797120222,
+            "in_progress_at": 1797120210,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-a1f01d626b1bf972d83850d395719b2f",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797120223.844702
+        },
+        {
+          "name": "kill-postgres",
+          "started_at": 1797120223.8449101,
+          "passed": true,
+          "batch_id": "batch_1f26b56a6b85b189961291703dc7dc11",
+          "counts_at_fault": {
+            "completed": 33,
+            "failed": 0,
+            "total": 256
+          },
+          "killed_pods": [
+            "postgres-76f6bb4f48-9xl2p"
+          ],
+          "final_batch": {
+            "id": "batch_1f26b56a6b85b189961291703dc7dc11",
+            "completion_window": "24h",
+            "created_at": 1797120223,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-74a1ceec337f31e722b69f04e058fdff",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797120536,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797206623,
+            "failed_at": null,
+            "finalizing_at": 1797120536,
+            "in_progress_at": 1797120223,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-eb1247064aeee0db6e5ea18b40e0c168",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797120538.666003
+        },
+        {
+          "name": "kill-redis",
+          "started_at": 1797120538.666092,
+          "passed": true,
+          "batch_id": "batch_a135129836f8bb5e28f8835bb502b6e7",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "killed_pods": [
+            "redis-f65b6db55-6kcjq"
+          ],
+          "final_batch": {
+            "id": "batch_a135129836f8bb5e28f8835bb502b6e7",
+            "completion_window": "24h",
+            "created_at": 1797120538,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-2af895670d63f8c9f1c638c679326ef2",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797120846,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797206938,
+            "failed_at": null,
+            "finalizing_at": 1797120846,
+            "in_progress_at": 1797120538,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-4e32520a4e25fb1f7c2c0fc257b5b1d7",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797120847.703402
+        }
+      ],
+      "finished_at": 1797120847.71264
+    },
+    "sql": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "sql",
+      "api_service": "batch-gateway-api",
+      "source_commit": "ccf58ecca4b6550019b87e170eb1bf7071e27218",
+      "started_at": 1797121109.567919,
+      "scenarios": [
+        {
+          "name": "auth",
+          "passed": true
+        },
+        {
+          "name": "large-upload",
+          "bytes": 35326000,
+          "passed": true
+        },
+        {
+          "name": "kill-batch-gateway-worker",
+          "started_at": 1797121114.500795,
+          "passed": true,
+          "batch_id": "batch_0c61f6362143b72033a8e6b166825a43",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797121116.6950881,
+          "killed_pods": [
+            "batch-gateway-worker-86d4897b69-lltks",
+            "batch-gateway-worker-86d4897b69-vgvwn"
+          ],
+          "final_batch": {
+            "id": "batch_0c61f6362143b72033a8e6b166825a43",
+            "completion_window": "24h",
+            "created_at": 1797121114,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-2d8cdcc94726620433adca2c2c244fb3",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797121175,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797207514,
+            "failed_at": null,
+            "finalizing_at": 1797121175,
+            "in_progress_at": 1797121114,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-7fca34716ab89bf6a354d082ef55650e",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797121176.850932
+        },
+        {
+          "name": "kill-llm-d-async",
+          "started_at": 1797121176.851135,
+          "passed": true,
+          "batch_id": "batch_95f0856f1936063ffacef08ca7ba65b4",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "sql_claimed_at_fault": 57,
+          "fault_at": 1797121179.565235,
+          "killed_pods": [
+            "llm-d-async-5bcf4f999d-ns78f"
+          ],
+          "final_batch": {
+            "id": "batch_95f0856f1936063ffacef08ca7ba65b4",
+            "completion_window": "24h",
+            "created_at": 1797121176,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-9c709ae8c9907be85e9bd56270ce0211",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797121195,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797207576,
+            "failed_at": null,
+            "finalizing_at": 1797121195,
+            "in_progress_at": 1797121176,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-50b7a1796e132a2d9084ee73348f240c",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797121196.728172
+        },
+        {
+          "name": "kill-postgres",
+          "started_at": 1797121196.728344,
+          "passed": true,
+          "batch_id": "batch_ba179090c5958003876369754d216dcf",
+          "counts_at_fault": {
+            "completed": 32,
+            "failed": 0,
+            "total": 256
+          },
+          "fault_at": 1797121198.922967,
+          "killed_pods": [
+            "postgres-76f6bb4f48-nvvqg"
+          ],
+          "final_batch": {
+            "id": "batch_ba179090c5958003876369754d216dcf",
+            "completion_window": "24h",
+            "created_at": 1797121196,
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-eef5342eb0aa108adaec5aaf0de86506",
+            "object": "batch",
+            "status": "completed",
+            "cancelled_at": null,
+            "cancelling_at": null,
+            "completed_at": 1797121214,
+            "error_file_id": null,
+            "errors": null,
+            "expired_at": null,
+            "expires_at": 1797207596,
+            "failed_at": null,
+            "finalizing_at": 1797121214,
+            "in_progress_at": 1797121196,
+            "metadata": null,
+            "model": null,
+            "output_file_id": "file-72ba6c1157f31bdb8a7b81a6fb3c5c6a",
+            "request_counts": {
+              "completed": 256,
+              "failed": 0,
+              "total": 256
+            },
+            "usage": null
+          },
+          "finished_at": 1797121216.228859
+        }
+      ],
+      "finished_at": 1797121216.23298
+    }
+  },
+  "api_checks": {
+    "praxis-upload": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "redis",
+      "api_service": "batch-praxis",
+      "source_commit": "af19a8774d0861f7ff56fe14dbe9fbcd24b84dba",
+      "started_at": 1797120721.604264,
+      "scenarios": [
+        {
+          "name": "large-upload",
+          "bytes": 35326000,
+          "passed": true
+        }
+      ],
+      "finished_at": 1797120726.161984
+    },
+    "praxis-auth": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "redis",
+      "api_service": "batch-praxis",
+      "source_commit": "ccf58ecca4b6550019b87e170eb1bf7071e27218",
+      "started_at": 1797120759.129233,
+      "scenarios": [
+        {
+          "name": "auth",
+          "passed": true
+        }
+      ],
+      "finished_at": 1797120762.660314
+    },
+    "envoy-upload": {
+      "context": "coreweave-waldorf",
+      "namespace": "wseaton-batch-qual",
+      "transport": "redis",
+      "api_service": "batch-envoy",
+      "source_commit": "ccf58ecca4b6550019b87e170eb1bf7071e27218",
+      "started_at": 1797120878.996234,
+      "scenarios": [
+        {
+          "name": "auth",
+          "passed": true
+        },
+        {
+          "name": "large-upload",
+          "bytes": 35326000,
+          "passed": true
+        }
+      ],
+      "finished_at": 1797120883.564207
+    }
+  },
+  "images": [
+    {
+      "image": "sha256:50e574bca29233b020af6c8c82c063de6b5b2b48d76851a13241847caf5ab798",
+      "image_id": "quay.io/wseaton/batch-gateway-rs@sha256:420f8a925021c5973d752f837ef0c0ad28f0ba29c6e1586e11200485240dcbad"
+    },
+    {
+      "image": "sha256:99f688b420958cb4a9c27992b0e7ec399c959482e473396805f80745861b1c51",
+      "image_id": "quay.io/wseaton/batch-gateway-rs@sha256:14906e1c6d88ba23ab3ae9fd530714e1de773247076b732dcf232f91a571d1c2"
+    },
+    {
+      "image": "sha256:2d19b876617166151305ac7a64f43d03f59e82a72c30cc8cb3c7f87d12172140",
+      "image_id": "quay.io/wseaton/batch-gateway-rs@sha256:08e1dd3934a4ec0e9009dc06595793ccd9a131e09e4b472168f5b5de7fb57028"
+    },
+    {
+      "image": "ghcr.io/llm-d/llm-d-async:v1.1.0",
+      "image_id": "ghcr.io/llm-d/llm-d-async@sha256:ec3d1791e175c781d0d92f0ab2a93bae81d458232d29f0351e2748aa6106efa9"
+    },
+    {
+      "image": "docker.io/library/postgres:16",
+      "image_id": "docker.io/library/postgres@sha256:ab47a724d0e37131ac950b98ff2beeb3fdb3bfcc592d73c6cc4b4e7626649671"
+    },
+    {
+      "image": "docker.io/valkey/valkey:8.1",
+      "image_id": "docker.io/valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd"
+    },
+    {
+      "image": "ghcr.io/chrislusf/seaweedfs:4.47",
+      "image_id": "ghcr.io/chrislusf/seaweedfs@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882"
+    },
+    {
+      "image": "docker.io/vllm/vllm-openai:v0.31.0",
+      "image_id": "docker.io/vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3"
+    }
+  ]
+}

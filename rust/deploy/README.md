@@ -5,6 +5,9 @@ For step-by-step cluster recipes, start with the [deployment guides](guides/READ
 [Envoy](guides/envoy/README.md). The reference below covers chart settings and the
 self-contained GPU acceptance stack.
 
+For durable storage and worker, dispatcher, database, and broker crash drills,
+see [real-cluster qualification](qualification/README.md).
+
 `chart/batch-gateway/` is the Helm chart. `e2e/` brings up a full stack (Postgres, Valkey,
 SeaweedFS, vLLM on two GPUs, llm-d-async, and for the gateway variant an Istio Gateway, the
 llm-d-router endpoint picker and Jaeger) in one namespace and runs the acceptance test.
