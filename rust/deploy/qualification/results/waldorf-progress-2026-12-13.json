@@ -1,0 +1,454 @@
+{
+  "context": "coreweave-waldorf",
+  "namespace": "wseaton-batch-qual",
+  "started_at": 1797134957.205569,
+  "source_commit": "a08e5a8aea8f4c75cb61a40a32963d1c49db80f2",
+  "source_dirty": true,
+  "prometheus_image": "docker.io/prom/prometheus@sha256:1f0f50f06acaceb0f5670d2c8a658a599affe7b0d8e78b898c1035653849a702",
+  "notifications": "No Alertmanager configured; no PrometheusRule persisted",
+  "scenarios": [
+    {
+      "name": "worker outage, stalled progress, deadline and ordered recovery",
+      "passed": true,
+      "seconds": 61.7
+    },
+    {
+      "name": "object-store outage and durable cleanup recovery",
+      "passed": true,
+      "seconds": 360.5
+    },
+    {
+      "name": "blocked GC sweep with independently fresh snapshots",
+      "passed": true,
+      "seconds": 119.0
+    },
+    {
+      "name": "missing collector and restart recovery",
+      "passed": true,
+      "seconds": 30.9
+    }
+  ],
+  "alert_transitions": [
+    {
+      "time": 1797134972.547694,
+      "alerts": [
+        [
+          "BatchGatewayProgressUnavailable",
+          "pending",
+          ""
+        ]
+      ]
+    },
+    {
+      "time": 1797134979.09794,
+      "alerts": []
+    },
+    {
+      "time": 1797135004.050712,
+      "alerts": [
+        [
+          "BatchGatewayDeadlineExceeded",
+          "pending",
+          "validating"
+        ],
+        [
+          "BatchGatewayProgressStalled",
+          "pending",
+          "validating"
+        ],
+        [
+          "BatchGatewayUnownedBatches",
+          "pending",
+          "validating"
+        ]
+      ]
+    },
+    {
+      "time": 1797135019.653857,
+      "alerts": [
+        [
+          "BatchGatewayDeadlineExceeded",
+          "firing",
+          "validating"
+        ],
+        [
+          "BatchGatewayProgressStalled",
+          "firing",
+          "validating"
+        ],
+        [
+          "BatchGatewayUnownedBatches",
+          "firing",
+          "validating"
+        ]
+      ]
+    },
+    {
+      "time": 1797135034.219241,
+      "alerts": []
+    },
+    {
+      "time": 1797135066.362589,
+      "alerts": [
+        [
+          "BatchGatewayFileCleanupLag",
+          "pending",
+          "deletion"
+        ]
+      ]
+    },
+    {
+      "time": 1797135078.829333,
+      "alerts": [
+        [
+          "BatchGatewayFileCleanupLag",
+          "firing",
+          "deletion"
+        ]
+      ]
+    },
+    {
+      "time": 1797135394.680216,
+      "alerts": []
+    },
+    {
+      "time": 1797135466.644464,
+      "alerts": [
+        [
+          "BatchGatewayGCSweepStalled",
+          "pending",
+          "files"
+        ]
+      ]
+    },
+    {
+      "time": 1797135479.14469,
+      "alerts": [
+        [
+          "BatchGatewayGCSweepStalled",
+          "firing",
+          "files"
+        ]
+      ]
+    },
+    {
+      "time": 1797135513.817337,
+      "alerts": []
+    },
+    {
+      "time": 1797135523.670224,
+      "alerts": [
+        [
+          "BatchGatewayProgressUnavailable",
+          "pending",
+          ""
+        ]
+      ]
+    },
+    {
+      "time": 1797135539.282614,
+      "alerts": [
+        [
+          "BatchGatewayProgressUnavailable",
+          "firing",
+          ""
+        ]
+      ]
+    },
+    {
+      "time": 1797135544.677912,
+      "alerts": []
+    }
+  ],
+  "gateway_images": "quay.io/wseaton/batch-gateway-rs@sha256:29fcdbdd1403203831ae530cc092e324349f579a10be68e40e7beceaa7b6da82",
+  "qualification_rules": {
+    "enabled": true,
+    "interval": "5s",
+    "progressUnavailable": {
+      "seconds": 60,
+      "for": "15s"
+    },
+    "unownedBatches": {
+      "seconds": 15,
+      "for": "15s"
+    },
+    "progressStalled": {
+      "seconds": 15,
+      "for": "15s"
+    },
+    "deadlineExceeded": {
+      "for": "15s"
+    },
+    "fileCleanupLag": {
+      "seconds": 15,
+      "for": "15s"
+    },
+    "gcSweepStalled": {
+      "seconds": 75,
+      "for": "15s"
+    }
+  },
+  "batches": [
+    "batch_61e92bc658ec564e99755464122149cc",
+    "batch_c0315f8baaee77523658ba685a3576a0"
+  ],
+  "output_lines": 64,
+  "final_metrics": [
+    {
+      "metric": {
+        "__name__": "batch_gateway_active_batches",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "status": "cancelling"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_active_batches",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "status": "finalizing"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_active_batches",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "status": "in_progress"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_active_batches",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "status": "validating"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_cleanup_pending_files",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "reason": "abandoned",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_cleanup_pending_files",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "reason": "deletion",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_cleanup_pending_files",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "reason": "expired",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_gc_last_success_timestamp_seconds",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "sweep": "files"
+      },
+      "value": [
+        1797135544.774,
+        "1797135541"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_gc_last_success_timestamp_seconds",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "sweep": "orphaned_outputs"
+      },
+      "value": [
+        1797135544.774,
+        "1797135541"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_gc_last_success_timestamp_seconds",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability",
+        "sweep": "stranded_ledgers"
+      },
+      "value": [
+        1797135544.774,
+        "1797135541"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_progress_collection_errors_total",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "0"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_progress_collection_success",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "1"
+      ]
+    },
+    {
+      "metric": {
+        "__name__": "batch_gateway_progress_last_success_timestamp_seconds",
+        "instance": "10.0.2.58:9090",
+        "job": "progress-qualification",
+        "namespace": "wseaton-batch-qual",
+        "pod": "batch-gateway-gc-5dbbf7c578-mxjvr",
+        "service": "batch-gateway-observability"
+      },
+      "value": [
+        1797135544.774,
+        "1797135541"
+      ]
+    }
+  ],
+  "passed": true,
+  "finished_at": 1797135547.488102,
+  "implementation_commit": "2157f4f",
+  "cleanup_retry_observation": {
+    "time": 1797135376.450946,
+    "metrics": [
+      {
+        "metric": {
+          "__name__": "batch_gateway_oldest_cleanup_age_seconds",
+          "instance": "10.0.2.64:9090",
+          "job": "progress-qualification",
+          "namespace": "wseaton-batch-qual",
+          "pod": "batch-gateway-gc-5dbbf7c578-ms4fj",
+          "reason": "deletion",
+          "service": "batch-gateway-observability"
+        },
+        "value": [
+          1797135376.431,
+          "317"
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "batch_gateway_gc_last_success_timestamp_seconds",
+          "instance": "10.0.2.64:9090",
+          "job": "progress-qualification",
+          "namespace": "wseaton-batch-qual",
+          "pod": "batch-gateway-gc-5dbbf7c578-ms4fj",
+          "service": "batch-gateway-observability",
+          "sweep": "files"
+        },
+        "value": [
+          1797135376.431,
+          "1797135355"
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "batch_gateway_progress_last_success_timestamp_seconds",
+          "instance": "10.0.2.64:9090",
+          "job": "progress-qualification",
+          "namespace": "wseaton-batch-qual",
+          "pod": "batch-gateway-gc-5dbbf7c578-ms4fj",
+          "service": "batch-gateway-observability"
+        },
+        "value": [
+          1797135376.431,
+          "1797135355"
+        ]
+      }
+    ]
+  },
+  "post_checks": {
+    "api_replicas": 2,
+    "worker_replicas": 2,
+    "gc_replicas": 1,
+    "model_replicas": 0,
+    "model_pods": 0,
+    "temporary_monitor_resources": 0,
+    "nonterminal_batches": 0,
+    "cleanup_pending_files": 0,
+    "waiting_database_locks": 0,
+    "gateway_pg_amcheck": "passed; installed missing amcheck extension"
+  }
+}
