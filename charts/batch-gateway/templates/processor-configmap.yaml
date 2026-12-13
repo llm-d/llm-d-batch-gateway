@@ -47,6 +47,7 @@ data:
     db_client:
       type: {{ .Values.global.dbClient.type | quote }}
       postgresql:
+        tls_min_version: {{ dig "clientTLS" "minVersion" "VersionTLS13" .Values.global | quote }}
         pool:
           max_connections: {{ dig "postgresql" "pool" "maxConnections" 0 .Values.global.dbClient }}
 
@@ -56,8 +57,12 @@ data:
 
     dispatch_mode: {{ $dispatchMode | quote }}
     {{- if .Values.processor.config.asyncDispatch }}
+    {{- $asyncTransport := default "redis-sortedset" .Values.processor.config.asyncDispatch.transport }}
     async_dispatch:
-      transport: {{ default "redis-sortedset" .Values.processor.config.asyncDispatch.transport | quote }}
+      transport: {{ $asyncTransport | quote }}
+      {{- if ne $asyncTransport "sql" }}
+      redis_tls_min_version: {{ dig "clientTLS" "minVersion" "VersionTLS13" .Values.global | quote }}
+      {{- end }}
       result_poll_timeout: {{ .Values.processor.config.asyncDispatch.resultPollTimeout | quote }}
       poll_interval: {{ default "1s" .Values.processor.config.asyncDispatch.pollInterval | quote }}
       max_connections: {{ .Values.processor.config.asyncDispatch.maxConnections }}
@@ -105,6 +110,7 @@ data:
       initial_backoff: {{ .initialBackoff | quote }}
       max_backoff: {{ .maxBackoff | quote }}
       tls_insecure_skip_verify: {{ .tlsInsecureSkipVerify | default false }}
+      tls_min_version: {{ dig "clientTLS" "minVersion" "VersionTLS13" $.Values.global | quote }}
       {{- if .apiKeyName }}
       api_key_name: {{ .apiKeyName | quote }}
       {{- end }}
@@ -133,6 +139,7 @@ data:
         initial_backoff: {{ $cfg.initialBackoff | quote }}
         max_backoff: {{ $cfg.maxBackoff | quote }}
         tls_insecure_skip_verify: {{ $cfg.tlsInsecureSkipVerify | default false }}
+        tls_min_version: {{ dig "clientTLS" "minVersion" "VersionTLS13" $.Values.global | quote }}
         {{- end }}
         {{- if $cfg.inferenceObjective }}
         inference_objective: {{ $cfg.inferenceObjective | quote }}

@@ -184,8 +184,8 @@ github.com/llm-d/llm-d-async/api v1.1.0 h1:utTwwGeQ1hjUl9YZfpw0eTxUiuS4b9UvtNU5m
 github.com/llm-d/llm-d-async/api v1.1.0/go.mod h1:ZBfkY81DEkGxa99WUSFeepgmrQR/o66rmqfXz+DrOkM=
 github.com/llm-d/llm-d-async/producer v1.1.0 h1:6g1Q/evq32vMk1wgTZT2Q6HOTcfqC19tlaYEKnySZsc=
 github.com/llm-d/llm-d-async/producer v1.1.0/go.mod h1:r1zA08XBVMYj0OZx8hR6EuOrko84eFzRVgJnEoR3NjQ=
-github.com/llm-d/llm-d-async/producer-sql v1.1.0 h1:slkUem9ZgByt6esRtDklVP1BtIGqMxVohHC220B7CGw=
-github.com/llm-d/llm-d-async/producer-sql v1.1.0/go.mod h1:wZ9V7ChxTjjGeyvLumxFFCZOUCCMNsBCtd5+IZz55RI=
+github.com/llm-d/llm-d-async/producer-sql v0.0.0-20261203102108-19d54c7a82e6 h1:Kuv+T3oywb1yv5vCykmzJ5x687gULIeOHwfcrIpZ9dc=
+github.com/llm-d/llm-d-async/producer-sql v0.0.0-20261203102108-19d54c7a82e6/go.mod h1:wZ9V7ChxTjjGeyvLumxFFCZOUCCMNsBCtd5+IZz55RI=
 github.com/modern-go/concurrent v0.0.0-20180228061459-e0a39a4cb421/go.mod h1:6dJC0mAP4ikYIbvyc7fijjWJddQyLn8Ig3JB5CqoB9Q=
 github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd h1:TRLaZ9cD/w8PVh93nsPXa1VrQ6jlwL5oN8l14QlcNfg=
 github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJC0mAP4ikYIbvyc7fijjWJddQyLn8Ig3JB5CqoB9Q=
