@@ -619,6 +619,10 @@ async fn submit(
             }
         }
     }
+    // TODO(failpoint: worker/after-submit): inject when enqueued is nonempty,
+    // after transport acceptance but before the ledger records it. Recovery
+    // must reconcile the assigned tokens without losing work or counting a
+    // result twice; takeover may repeat inference, but output stays unique.
     let moved = context.ledger.mark_enqueued(run.id(), &enqueued).await?;
     context.metrics.add(Counter::RequestsEnqueued, moved);
     for line in &enqueued {

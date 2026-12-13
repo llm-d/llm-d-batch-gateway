@@ -223,6 +223,10 @@ impl<'a> Upload<'a> {
             writer.finish().await.map_err(FileServiceError::from)
         })
         .await?;
+        // TODO(failpoint: files/after-publish): bytes exist, but the catalog
+        // still marks this upload pending. Crash before complete_upload;
+        // the file must stay invisible and abandoned-upload GC must reclaim
+        // its bytes and quota. Returning an error instead exercises discard.
         let completion = FileCompletion {
             bytes,
             purpose,

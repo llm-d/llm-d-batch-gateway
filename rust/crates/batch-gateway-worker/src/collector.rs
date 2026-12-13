@@ -87,6 +87,10 @@ pub(crate) async fn run(
                     .zip(acks)
                     .filter_map(|(delivery, ack)| ack.then_some(delivery))
                     .collect();
+                // TODO(failpoint: worker/after-checkpoint): stop before ack
+                // with durable results already recorded. Let delivery leases
+                // expire, then redeliver; counts must not advance twice and
+                // referenced spill objects must survive duplicate handling.
                 acknowledge(producer, &acked).await;
             }
             Err(error) => {

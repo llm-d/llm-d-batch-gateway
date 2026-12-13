@@ -298,6 +298,11 @@ async fn claim(
         u64::try_from(claimed.len()).unwrap_or(u64::MAX),
     );
     for owned in claimed {
+        // TODO(failpoint: worker/after-claim): pause this claimed batch until
+        // its lease expires and another worker takes over, then resume it.
+        // Lease-bound writes and finalization from the captured epoch must
+        // be rejected. Collectors can still checkpoint valid request tokens
+        // independently of batch ownership; those writes are token-fenced.
         context.metrics.queue_wait(owned.info.timestamps.created_at);
         let span = trace::batch_span(&owned, &context.worker);
         batches.spawn(
