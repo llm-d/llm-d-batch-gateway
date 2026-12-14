@@ -24,4 +24,5 @@ pub mod routing;
 pub mod spill;
 pub mod trace;
 pub mod transport;
+mod usage;
 pub mod worker;

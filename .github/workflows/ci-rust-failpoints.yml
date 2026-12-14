@@ -59,16 +59,28 @@ jobs:
         run: >-
           cargo test --locked -p batch-gateway-worker -p batch-gateway-postgres
           --features failpoints --test faults --test file_service failpoint_
+      - name: Test durable batch usage parsing and recovery
+        run: |
+          cargo test --locked -p batch-gateway-worker --lib usage
+          cargo test --locked -p batch-gateway-worker --test faults batch_usage
+          cargo test --locked -p batch-gateway-worker --test faults a_lost_spilled_body
       - name: Test cached progress metrics
         run: cargo test --locked -p batch-gateway --lib progress
       - name: Test progress clocks and migrations
-        run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations
+        run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations --test adoption --test worker_catalog
   alerts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4.3.1
+        with:
+          version: v4.2.0
+      - name: Test chart including network policies
+        run: |
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.0.3 --verify=false
+          helm lint rust/deploy/chart/batch-gateway
+          helm unittest rust/deploy/chart/batch-gateway
       - uses: astral-sh/setup-uv@v7
       - name: Test rendered alert rules
         run: uv run rust/deploy/monitoring/test-rules.py --docker

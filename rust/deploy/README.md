@@ -132,6 +132,76 @@ distinct request queue in `worker.routing`: the worker opens one pool per queue 
 `worker.transport.url`. The filesystem store needs a
 single combined replica and a volume (`extraVolumes`, `extraVolumeMounts`).
 
+## Network isolation
+
+`networkPolicy.enabled: true` creates a NetworkPolicy for each enabled gateway deployment,
+including combined roles. Selectors include the Helm release and component. Defaults deny
+all ingress and allow only TCP/UDP DNS to `kube-system` pods labelled `k8s-app: kube-dns`.
+Configure dependency egress **before enabling**: init-container migrations need PostgreSQL
+access too. API ingress applies only to deployments with the `api` role; metrics ingress
+applies to every role. Ports follow the actual configured listeners, even when the Service
+uses a different frontend port.
+
+Example overlay (replace namespaces and pod labels with those used by your installation):
+
+```yaml
+networkPolicy:
+  enabled: true
+  apiIngress:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-system
+      podSelector:
+        matchLabels:
+          app: ingress-gateway
+  metricsIngress:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+  egress:
+    # podSelector alone selects pods in the gateway's namespace.
+    - to:
+        - podSelector: {matchLabels: {app: postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector: {matchLabels: {app: seaweedfs}}
+      ports: [{protocol: TCP, port: 8333}]
+    # Needed for Redis transport; SQL transport uses PostgreSQL above.
+    - to:
+        - podSelector: {matchLabels: {app: valkey}}
+      ports: [{protocol: TCP, port: 6379}]
+```
+
+Add egress for external object storage, OIDC/JWKS, credential providers, telemetry collectors,
+and any other configured outbound services. A peer's namespace and pod selectors in the same
+list item are ANDed. `egress` contains Kubernetes egress rules: a rule with only `ports`
+permits those ports to every destination, while one with only `to` permits every port to those
+peers. The chart rejects empty peer objects and empty individual rules; an empty top-level
+`egress: []` adds no allowances. With `dns.enabled: false` too, all egress is denied.
+
+For external services use appropriate `ipBlock` CIDRs or your CNI's DNS-aware policy resources;
+standard NetworkPolicy cannot select hostnames. Adjust `dns` selectors for your cluster. For
+NodeLocal DNS, disable the default DNS rule and add TCP/UDP 53 egress to the node-local resolver
+address using your CNI's supported approach. Service address translation can affect how
+`ipBlock` rules behave, so test the actual Service path.
+
+Enforcement requires a NetworkPolicy-capable CNI. Policies are additive: another policy may
+still grant traffic, and dependency pods with ingress isolation must allow the gateway as a
+source. These policies select this chart's pods only; deploy corresponding policies for
+separately managed Praxis, Envoy and llm-d-async pods.
+
+Before rollout, render with `helm template`, validate with a server dry-run, and test both
+allowed and denied connections from labelled pods. Verify migration startup, API access,
+metrics scraping, and a complete batch. Port-forward success does not verify pod-to-pod
+policy enforcement. If an allowlist breaks connectivity, restore the previous values or set
+`networkPolicy.enabled: false` for this release while correcting the rules.
+
+See the [Kubernetes NetworkPolicy reference](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+for CNI and traffic limitations.
+
 ## Embedded in praxis
 
 The praxis filters serve only the Files and Batch HTTP APIs. Alongside them run this chart with

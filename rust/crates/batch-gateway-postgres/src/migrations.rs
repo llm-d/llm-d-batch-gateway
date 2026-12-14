@@ -35,7 +35,7 @@ use crate::{
 pub const HISTORY_TABLE: &str = "batch_gateway_migrations";
 
 /// The highest migration number this binary knows.
-pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(3);
+pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(4);
 
 /// The advisory lock key of a migration run, with the current schema as the
 /// second key.
@@ -166,7 +166,22 @@ pub const MIGRATIONS: &[Migration] = &[
         execution: Execution::Transaction,
         steps: crate::progress::migration,
     },
+    Migration {
+        number: MigrationNumber(4),
+        name: "batch_usage",
+        compatibility: Compatibility::Compatible,
+        execution: Execution::Transaction,
+        steps: batch_usage,
+    },
 ];
+
+/// Usage is nullable so historical rows and older writers remain compatible.
+fn batch_usage(tables: &SchemaTables) -> Vec<Step> {
+    vec![Step::Sql(format!(
+        "ALTER TABLE {} ADD COLUMN usage JSONB",
+        tables.batches
+    ))]
+}
 
 /// Migration 1: the files table, its store binding and usage ledger, the
 /// batches table and its worker tables, with every index but the dispatch
@@ -844,7 +859,7 @@ fn contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
             (
                 tables.batches.as_str().to_owned(),
                 ExpectedTable {
-                    columns: &["last_progress_at"],
+                    columns: &["last_progress_at", "usage"],
                     primary_key: &["id"],
                     unique_indexes: &[],
                 },
@@ -987,7 +1002,13 @@ mod tests {
         check_history(&[row(1, 1, &t), row(2, 1, &t), row(3, 1, &t)], &t).unwrap();
         assert!(matches!(
             check_history(
-                &[row(1, 1, &t), row(2, 1, &t), row(3, 1, &t), row(4, 4, &t)],
+                &[
+                    row(1, 1, &t),
+                    row(2, 1, &t),
+                    row(3, 1, &t),
+                    row(4, 1, &t),
+                    row(5, 5, &t)
+                ],
                 &t
             ),
             Err(MigrationError::TooNew { .. })

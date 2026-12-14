@@ -100,6 +100,8 @@ pub struct BatchResults {
     pub error_file_id: Option<FileId>,
     /// Final request counts.
     pub counts: RequestCounts,
+    /// Complete usage aggregate, committed atomically with files and counts.
+    pub usage: Option<crate::batches::contracts::BatchUsage>,
 }
 
 /// A lifecycle step a batch owner takes. Each names the one status it

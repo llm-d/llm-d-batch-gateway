@@ -17,12 +17,15 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use batch_gateway_core::{
     batches::{
         catalog::{BatchCatalog as _, NewBatch},
+        contracts::{BatchInputTokensDetails, BatchOutputTokensDetails, BatchUsage},
         ledger::{
             BATCH_CANCELLED, BATCH_EXPIRED, BatchLedger as _, BatchRequestId, DispatchCursor,
             DispatchToken, Enqueued, FinishedKind, LedgerProgress, LedgerSummary, LineOutcome,
             LineResult, LineSpan, NewLine, PrefixHash, RecordedLine, ResponseBody, TokenAssignment,
         },
-        model::{BatchErrorEntry, BatchId, BatchStatus, RequestCounts},
+        model::{
+            BatchErrorEntry, BatchId, BatchListLimit, BatchListQuery, BatchStatus, RequestCounts,
+        },
         ownership::{
             BatchLease, BatchOwnership as _, BatchResults, OwnedBatch, OwnershipError,
             TerminalStatus, Transition, WorkerId,
@@ -615,6 +618,7 @@ async fn every_transition_writes_its_status_and_timestamps() {
             .unwrap();
         assert!(finalizing.timestamps.finalizing_at >= started.timestamps.in_progress_at);
         let results = BatchResults {
+            usage: None,
             output_file_id: Some(fid(100 + n)),
             error_file_id: (n == 4).then(|| fid(200 + n)),
             counts: RequestCounts {
@@ -762,6 +766,7 @@ async fn finalization_attempts_are_fenced_and_swept_after_grace() {
             &Transition::Finish {
                 status: TerminalStatus::Completed,
                 results: BatchResults {
+                    usage: None,
                     output_file_id: Some(fid(9)),
                     error_file_id: None,
                     counts: RequestCounts {
@@ -1907,4 +1912,101 @@ async fn a_malformed_trace_context_is_dropped_on_claim() {
     );
     assert!(claimed[0].trace_context.is_none(), "never fails the batch");
     assert!(claimed[1].trace_context.is_some());
+}
+
+#[tokio::test]
+async fn terminal_usage_is_atomic_persistent_and_fenced() {
+    let h = Harness::new().await;
+    let usage = BatchUsage {
+        input_tokens: 10,
+        input_tokens_details: BatchInputTokensDetails { cached_tokens: 3 },
+        output_tokens: 5,
+        output_tokens_details: BatchOutputTokensDetails {
+            reasoning_tokens: 2,
+        },
+        total_tokens: 15,
+    };
+    for (n, status) in [
+        (1, BatchStatus::Completed),
+        (2, BatchStatus::Expired),
+        (3, BatchStatus::Cancelled),
+        (4, BatchStatus::Failed),
+    ] {
+        let lease = h.started(n, 1).await;
+        assert_eq!(
+            h.batches
+                .get(&h.alice, &bid(n))
+                .await
+                .unwrap()
+                .unwrap()
+                .usage,
+            None
+        );
+        let results = BatchResults {
+            counts: RequestCounts {
+                total: 1,
+                completed: 1,
+                failed: 0,
+            },
+            usage: Some(usage),
+            ..BatchResults::default()
+        };
+        let transition = match status {
+            BatchStatus::Cancelled => {
+                h.batches.request_cancel(&h.alice, &bid(n)).await.unwrap();
+                Transition::Cancel { results }
+            }
+            BatchStatus::Failed => Transition::Abort {
+                from: BatchStatus::InProgress,
+                errors: vec![],
+                results: Some(results),
+            },
+            _ => {
+                h.worker
+                    .transition(&lease, &Transition::Finalize)
+                    .await
+                    .unwrap();
+                Transition::Finish {
+                    status: if status == BatchStatus::Completed {
+                        TerminalStatus::Completed
+                    } else {
+                        TerminalStatus::Expired
+                    },
+                    results,
+                }
+            }
+        };
+        let done = h.worker.transition(&lease, &transition).await.unwrap();
+        assert_eq!((done.status, done.usage), (status, Some(usage)));
+        assert!(matches!(
+            h.worker
+                .transition(
+                    &lease,
+                    &Transition::Abort {
+                        from: BatchStatus::InProgress,
+                        errors: vec![],
+                        results: Some(BatchResults::default()),
+                    }
+                )
+                .await,
+            Err(OwnershipError::Lost)
+        ));
+        let stored = h.batches.get(&h.alice, &bid(n)).await.unwrap().unwrap();
+        assert_eq!((stored.status, stored.usage), (status, Some(usage)));
+        let page = h
+            .batches
+            .list(
+                &h.alice,
+                &BatchListQuery {
+                    limit: BatchListLimit::new(100).unwrap(),
+                    after: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.data.iter().find(|b| b.id == bid(n)).unwrap().usage,
+            Some(usage)
+        );
+    }
 }

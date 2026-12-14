@@ -49,7 +49,7 @@ impl From<BatchInfo> for Batch {
             cancelling_at: at.cancelling_at,
             cancelled_at: at.cancelled_at,
             request_counts: info.request_counts.into(),
-            usage: None,
+            usage: info.usage,
             metadata: info.metadata.map(|metadata| metadata.into_map()),
         }
     }
@@ -228,6 +228,7 @@ mod tests {
             error_file_id: None,
             errors: Vec::new(),
             request_counts: RequestCounts::default(),
+            usage: None,
             timestamps: BatchTimestamps {
                 created_at: 100,
                 expires_at: 7_300,
@@ -280,6 +281,7 @@ mod tests {
                 completed: 1,
                 failed: 2,
             },
+            usage: None,
             timestamps: BatchTimestamps {
                 created_at: 1,
                 expires_at: 2,

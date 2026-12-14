@@ -3,6 +3,30 @@
   "type": "object",
   "additionalProperties": false,
   "definitions": {
+    "networkPolicyPeer": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "podSelector": {"type": "object"},
+        "namespaceSelector": {"type": "object"},
+        "ipBlock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cidr"],
+          "properties": {
+            "cidr": {"type": "string", "minLength": 1},
+            "except": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      },
+      "not": {
+        "anyOf": [
+          {"required": ["ipBlock", "podSelector"]},
+          {"required": ["ipBlock", "namespaceSelector"]}
+        ]
+      }
+    },
     "envList": {
       "type": "array",
       "items": {"type": "object", "required": ["name"]}
@@ -367,6 +391,57 @@
             "seconds": {
               "type": "integer",
               "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "apiIngress", "metricsIngress", "dns", "egress"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "apiIngress": {"type": "array", "items": {"$ref": "#/definitions/networkPolicyPeer"}},
+        "metricsIngress": {"type": "array", "items": {"$ref": "#/definitions/networkPolicyPeer"}},
+        "dns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "namespaceSelector", "podSelector"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespaceSelector": {"type": "object"},
+            "podSelector": {"type": "object"}
+          }
+        },
+        "egress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "to": {
+                "type": "array", "minItems": 1,
+                "items": {"$ref": "#/definitions/networkPolicyPeer"}
+              },
+              "ports": {
+                "type": "array", "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "protocol": {"enum": ["TCP", "UDP", "SCTP"]},
+                    "port": {
+                      "oneOf": [
+                        {"type": "integer", "minimum": 1, "maximum": 65535},
+                        {"type": "string", "minLength": 1}
+                      ]
+                    },
+                    "endPort": {"type": "integer", "minimum": 1, "maximum": 65535}
+                  }
+                }
+              }
             }
           }
         }

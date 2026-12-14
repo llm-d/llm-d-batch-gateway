@@ -133,6 +133,7 @@ async fn a_fresh_schema_is_migrated_once_by_concurrent_runs() {
             (1, "baseline".to_owned(), 1, None),
             (2, "ledger_dispatch_order_index".to_owned(), 1, None),
             (3, "durable_progress_timestamps".to_owned(), 1, None),
+            (4, "batch_usage".to_owned(), 1, None),
         ]
     );
     let status = migrations::status(&pg.db, &tables).await.unwrap();
@@ -265,14 +266,14 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
         &pg.pool,
         &tables,
         "INSERT INTO {h} (files_table, batches_table, number, name, checksum, min_compatible) \
-         VALUES ('{f}', '{b}', 4, 'from_the_future', 'aa', 1)",
+         VALUES ('{f}', '{b}', 5, 'from_the_future', 'aa', 1)",
     )
     .await;
     let version = migrations::check(&pg.db, &tables).await.unwrap();
-    assert_eq!(version.database.get(), 4);
+    assert_eq!(version.database.get(), 5);
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
     assert!(report.applied.is_empty());
-    assert_eq!(report.status.database().map(|n| n.get()), Some(4));
+    assert_eq!(report.status.database().map(|n| n.get()), Some(5));
     assert!(
         migrations::verify(&pg.db, &tables)
             .await
@@ -283,7 +284,7 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
     exec(
         &pg.pool,
         &tables,
-        "UPDATE {h} SET min_compatible = 4 WHERE number = 4",
+        "UPDATE {h} SET min_compatible = 5 WHERE number = 5",
     )
     .await;
     let error = migrations::check(&pg.db, &tables).await.unwrap_err();
@@ -291,11 +292,11 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
         matches!(
             error,
             SchemaCheckError::TooNew { database, min_compatible, supported }
-                if database.get() == 4 && min_compatible.get() == 4 && supported == LATEST_MIGRATION
+                if database.get() == 5 && min_compatible.get() == 5 && supported == LATEST_MIGRATION
         ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("supports up to 0003"), "{error}");
+    assert!(error.to_string().contains("supports up to 0004"), "{error}");
     for error in [
         migrations::apply(&pg.db, &tables).await.unwrap_err(),
         migrations::status(&pg.db, &tables).await.unwrap_err(),
@@ -311,16 +312,14 @@ async fn a_database_behind_the_binary_is_refused_until_migrated() {
     exec(
         &pg.pool,
         &tables,
-        "DROP TRIGGER {b}_progress_trg ON {b}; DROP FUNCTION {b}_progress_fn(); \
-         DROP TRIGGER {f}_cleanup_trg ON {f}; DROP FUNCTION {f}_cleanup_fn(); \
-         ALTER TABLE {b} DROP COLUMN last_progress_at; ALTER TABLE {f} DROP COLUMN cleanup_since; \
-         DELETE FROM {h} WHERE files_table = '{f}' AND number = 3",
+        "ALTER TABLE {b} DROP COLUMN usage; \
+         DELETE FROM {h} WHERE files_table = '{f}' AND number = 4",
     )
     .await;
     let error = migrations::check(&pg.db, &tables).await.unwrap_err();
     assert!(
         matches!(error, SchemaCheckError::Behind { database, required }
-            if database.get() == 2 && required == LATEST_MIGRATION),
+            if database.get() == 3 && required == LATEST_MIGRATION),
         "{error:?}"
     );
     assert!(
@@ -335,7 +334,7 @@ async fn a_database_behind_the_binary_is_refused_until_migrated() {
             .iter()
             .map(|migration| migration.name)
             .collect::<Vec<_>>(),
-        ["durable_progress_timestamps"]
+        ["batch_usage"]
     );
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
     assert_eq!(report.applied.len(), 1);
@@ -366,7 +365,7 @@ async fn an_invalid_index_left_by_a_failed_build_is_rebuilt() {
         &format!(
             "DROP TRIGGER {{b}}_progress_trg ON {{b}}; DROP FUNCTION {{b}}_progress_fn(); \
              DROP TRIGGER {{f}}_cleanup_trg ON {{f}}; DROP FUNCTION {{f}}_cleanup_fn(); \
-             ALTER TABLE {{b}} DROP COLUMN last_progress_at; ALTER TABLE {{f}} DROP COLUMN cleanup_since; \
+             ALTER TABLE {{b}} DROP COLUMN usage; ALTER TABLE {{b}} DROP COLUMN last_progress_at; ALTER TABLE {{f}} DROP COLUMN cleanup_since; \
              DELETE FROM {{h}} WHERE files_table = '{{f}}' AND number >= 2; \
              DROP INDEX {order}; \
              INSERT INTO {{b}} (id, tenant_id, owner_issuer, owner_subject, endpoint, \
@@ -397,7 +396,7 @@ async fn an_invalid_index_left_by_a_failed_build_is_rebuilt() {
     assert!(!valid().await, "the failed build leaves an invalid index");
 
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
-    assert_eq!(report.applied.len(), 2);
+    assert_eq!(report.applied.len(), 3);
     assert!(valid().await);
     let definition: String = sqlx::query_scalar("SELECT pg_get_indexdef(to_regclass($1))")
         .bind(&order)

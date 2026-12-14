@@ -40,12 +40,23 @@ use crate::{
     output::write_line,
     results::INVALID_RESPONSE,
     spill::{SpillError, SpillStore},
+    usage::UsageTotals,
 };
 
 /// Spilled bodies fetched at a time while writing a file. Together with the
 /// output page byte budget, it bounds the memory of one file write to about
 /// one page of inline bodies plus this many spilled bodies.
 pub(crate) const SPILL_FETCH_CONCURRENCY: usize = 8;
+
+/// Stats belong to one write attempt. A takeover reconstructs them from the
+/// ledger instead of adding to values left by the interrupted owner.
+#[derive(Default)]
+struct FinalizationStats {
+    lost: AtomicU64,
+    // Spilled bodies are fetched concurrently. This short lock protects only
+    // aggregation, never storage I/O, and Tokio's mutex cannot be poisoned.
+    usage: tokio::sync::Mutex<UsageTotals>,
+}
 
 /// Name of the output file of `batch`.
 pub(crate) fn output_filename(batch: &BatchId) -> String {
@@ -65,21 +76,22 @@ pub(crate) async fn write(
     let context = run.context;
     context.ownership.begin_finalize_attempt(&run.lease).await?;
     let summary = context.ledger.summary(run.id()).await?;
-    let lost = AtomicU64::new(0);
+    let stats = FinalizationStats::default();
     let output_file_id = if summary.responses > 0 {
-        Some(create(run, FinishedKind::Responses, &lost).await?)
+        Some(create(run, FinishedKind::Responses, &stats).await?)
     } else {
         None
     };
     let error_file_id = if summary.errors > 0 {
-        Some(create(run, FinishedKind::Errors, &lost).await?)
+        Some(create(run, FinishedKind::Errors, &stats).await?)
     } else {
         None
     };
-    let lost = lost.into_inner().min(summary.completed);
+    let lost = stats.lost.into_inner().min(summary.completed);
     let results = BatchResults {
         output_file_id,
         error_file_id,
+        usage: stats.usage.into_inner().finish(),
         counts: RequestCounts {
             total: summary.total,
             completed: summary.completed.saturating_sub(lost),
@@ -89,14 +101,14 @@ pub(crate) async fn write(
     Ok((results, summary))
 }
 
-/// Create the file of `kind` for the batch owner, counting into `lost` the
+/// Create the file of `kind` for the batch owner, counting into `stats` the
 /// completed responses whose body is gone. The finalization attempt is
 /// checked after the file is created; a file created by an owner that lost
 /// the batch meanwhile is deleted again.
 async fn create(
     run: &mut BatchRun<'_>,
     kind: FinishedKind,
-    lost: &AtomicU64,
+    stats: &FinalizationStats,
 ) -> Result<FileId, StepError> {
     let context = run.context;
     let filename = match kind {
@@ -109,7 +121,7 @@ async fn create(
         run.id(),
         kind,
         (context.settings.page_size, context.settings.page_bytes),
-        lost,
+        stats,
     );
     let file = context
         .files
@@ -151,7 +163,7 @@ fn lines<'a>(
     batch: &'a BatchId,
     kind: FinishedKind,
     page: (u32, u64),
-    lost: &'a AtomicU64,
+    stats: &'a FinalizationStats,
 ) -> BoxStream<'a, Result<Bytes, io::Error>> {
     let (page_size, page_bytes) = page;
     futures::stream::try_unfold(Some(None), move |cursor: Option<Option<u64>>| async move {
@@ -169,7 +181,7 @@ fn lines<'a>(
         )))
     })
     .try_flatten()
-    .map_ok(move |line| render(spill, line, lost))
+    .map_ok(move |line| render(spill, line, stats))
     .try_buffered(SPILL_FETCH_CONCURRENCY)
     .boxed()
 }
@@ -180,7 +192,7 @@ fn lines<'a>(
 async fn render(
     spill: &SpillStore,
     mut line: FinishedLine,
-    lost: &AtomicU64,
+    stats: &FinalizationStats,
 ) -> Result<Bytes, io::Error> {
     let spilled = match &line.outcome {
         LineOutcome::Response {
@@ -194,7 +206,8 @@ async fn render(
             ) => {
                 tracing::error!(request_id = %line.request_id, "spilled response body is missing");
                 if (200..300).contains(status_code) {
-                    lost.fetch_add(1, Ordering::AcqRel);
+                    stats.lost.fetch_add(1, Ordering::AcqRel);
+                    stats.usage.lock().await.invalidate();
                 }
                 line.outcome = LineOutcome::Error {
                     code: INVALID_RESPONSE.to_owned(),
@@ -206,6 +219,19 @@ async fn render(
         },
         LineOutcome::Response { .. } | LineOutcome::Error { .. } => None,
     };
+    if let LineOutcome::Response {
+        status_code, body, ..
+    } = &line.outcome
+        && (200..300).contains(status_code)
+    {
+        let bytes = match body {
+            ResponseBody::Inline(bytes) => Some(bytes.as_ref()),
+            ResponseBody::Spilled(_) => spilled.as_deref(),
+        };
+        if let Some(bytes) = bytes {
+            stats.usage.lock().await.record(bytes);
+        }
+    }
     let mut out = Vec::new();
     write_line(&mut out, &line, spilled.as_deref()).map_err(io::Error::other)?;
     Ok(Bytes::from(out))

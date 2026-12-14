@@ -1098,7 +1098,7 @@ async fn permanent_and_lasting_failures_fail_the_batch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_spilled_body_becomes_an_error_line() {
-    let stack = stack().await;
+    let stack = regression_stack().await;
     let mut scenario = stack.gateway.scenario("lostbody", &stack.transport()).await;
     let queue = scenario.park();
     scenario.config["results"]["spill_threshold_bytes"] = 16.into();
@@ -1130,9 +1130,21 @@ async fn a_lost_spilled_body_becomes_an_error_line() {
     })
     .await;
     std::fs::remove_dir_all(stack.gateway.store_dir.path().join("spill-lostbody")).unwrap();
-    upstream.push(vec![ok(&small, &tokens[&small])]).await;
+    upstream
+        .push(vec![
+            serde_json::json!({
+                "id": small, "request_token": tokens[&small], "status_code": 200,
+                "payload": "{\"usage\":{\"prompt_tokens\":7,\"total_tokens\":7}}",
+            })
+            .to_string(),
+        ])
+        .await;
     let batch = scenario.terminal(&batch.id, WAIT).await;
     assert_eq!(batch.status, BatchStatus::Completed, "{batch:?}");
+    assert_eq!(
+        batch.usage, None,
+        "a lost response must not yield partial usage"
+    );
     assert_eq!(
         batch.request_counts,
         RequestCounts {
@@ -1696,5 +1708,140 @@ async fn queued_requests_carry_the_authenticated_tenant_for_quota_gates() {
             );
             worker.stop().await;
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batch_usage_survives_duplicate_results_and_finalization_takeover() {
+    let stack = regression_stack().await;
+    for threshold in [16, 1_048_576] {
+        let name = format!("usage_{}", random_token(&OpensslRandom).unwrap());
+        let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+        scenario.config["results"]["spill_threshold_bytes"] = threshold.into();
+        let queue = scenario.park();
+        let after_create = Gate::closed();
+        let crashing = scenario
+            .worker_with(|deps| {
+                deps.files = Box::new(GatedFiles {
+                    inner: stack.gateway.files.clone(),
+                    before_create: Gate::open(),
+                    after_create: after_create.clone(),
+                });
+            })
+            .await;
+        let batch = create(&scenario, &input(&name, 2)).await;
+        let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+        wait_for("two queued requests", async || {
+            upstream.queued().await.len() == 2
+        })
+        .await;
+        let tokens: BTreeMap<_, _> = upstream.take().await.into_iter().collect();
+        let ids: Vec<_> = (0..2)
+            .map(|i| BatchRequestId::derive(&batch.id, &format!("{name}-{i}")).to_string())
+            .collect();
+        let response = |id: &str, body: serde_json::Value| {
+            serde_json::json!({
+            "id": id, "request_token": tokens[id], "status_code": 200, "payload": body.to_string(),
+        }).to_string()
+        };
+        upstream.push(vec![response(&ids[0], serde_json::json!({"usage": {
+            "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+            "prompt_tokens_details": {"cached_tokens": 3}, "completion_tokens_details": {"reasoning_tokens": 2}
+        }}))]).await;
+        wait_for("first canonical result", async || {
+            scenario.lines_in(&batch.id, "done").await == 1
+        })
+        .await;
+        upstream
+            .push(vec![
+                response(
+                    &ids[0],
+                    serde_json::json!({"usage": {"input_tokens": 999, "output_tokens": 999}}),
+                ),
+                response(
+                    &ids[1],
+                    serde_json::json!({"usage": {"input_tokens": 2, "output_tokens": 3}}),
+                ),
+            ])
+            .await;
+        wait_for("output created before terminal commit", async || {
+            after_create.entered() == 1
+        })
+        .await;
+        assert_eq!(scenario.get(&batch.id).await.usage, None);
+        crashing.kill().await;
+        let successor = scenario.worker().await;
+        let finished = scenario.terminal(&batch.id, WAIT).await;
+        assert_eq!(finished.status, BatchStatus::Completed);
+        let usage = finished.usage.unwrap();
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+            (12, 8, 20)
+        );
+        assert_eq!(usage.input_tokens_details.cached_tokens, 3);
+        assert_eq!(usage.output_tokens_details.reasoning_tokens, 2);
+        wait_for("ledger reclaimed", async || {
+            scenario.lines_in(&batch.id, "done").await == 0
+        })
+        .await;
+        assert_eq!(scenario.get(&batch.id).await.usage, Some(usage));
+        let wire =
+            batch_gateway_core::batches::contracts::Batch::from(scenario.get(&batch.id).await);
+        assert_eq!(wire.usage, Some(usage));
+        successor.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batch_usage_distinguishes_missing_usage_from_cancelled_work() {
+    let stack = regression_stack().await;
+    for cancel in [false, true] {
+        let name = format!("upart_{}", random_token(&OpensslRandom).unwrap());
+        let mut scenario = stack.gateway.scenario(&name, &stack.transport()).await;
+        let queue = scenario.park();
+        let worker = scenario.worker().await;
+        let batch = create(&scenario, &input(&name, 2)).await;
+        let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+        wait_for("two queued requests", async || {
+            upstream.queued().await.len() == 2
+        })
+        .await;
+        let requests = upstream.take().await;
+        let (id, token) = &requests[0];
+        upstream
+            .push(vec![
+                serde_json::json!({
+                    "id": id, "request_token": token, "status_code": 200,
+                    "payload": "{\"usage\":{\"prompt_tokens\":7,\"total_tokens\":7}}",
+                })
+                .to_string(),
+            ])
+            .await;
+        wait_for("first result", async || {
+            scenario.lines_in(&batch.id, "done").await == 1
+        })
+        .await;
+        if cancel {
+            scenario
+                .service
+                .cancel(&stack.gateway.owner, &batch.id)
+                .await
+                .unwrap();
+        } else {
+            let (id, token) = &requests[1];
+            upstream.push(vec![ok(id, token)]).await;
+        }
+        let finished = scenario.terminal(&batch.id, WAIT).await;
+        if cancel {
+            assert_eq!(finished.status, BatchStatus::Cancelled);
+            assert_eq!(finished.usage.unwrap().total_tokens, 7);
+        } else {
+            assert_eq!(finished.status, BatchStatus::Completed);
+            assert_eq!(
+                finished.usage, None,
+                "one successful response has unknown usage"
+            );
+        }
+        worker.stop().await;
     }
 }

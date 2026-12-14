@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 use crate::{
     batches::{
         completion_window::CompletionWindow,
-        contracts::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, MIN_LIST_LIMIT},
+        contracts::{BatchUsage, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, MIN_LIST_LIMIT},
         endpoint::Endpoint,
         metadata::Metadata,
     },
@@ -270,6 +270,8 @@ pub struct BatchInfo {
     pub errors: Vec<BatchErrorEntry>,
     /// Request counts.
     pub request_counts: RequestCounts,
+    /// Usage of successful published responses, when every such response reported it.
+    pub usage: Option<BatchUsage>,
     /// Lifecycle timestamps.
     pub timestamps: BatchTimestamps,
     /// Client metadata; `None` when the client sent none or `null`.

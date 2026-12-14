@@ -38,9 +38,6 @@ would close some of them.
 - **HTTP/2 idle timeout.** An HTTP/2 connection whose client answers keep-alive pings stays
   open indefinitely. `connections.max_connections` bounds how many such connections a listener
   holds.
-- **Batch `usage`.** Token usage is not summed onto the Batch object; `usage` is omitted. Token
-  totals exist only as `batch_request_prompt_tokens_total` and
-  `batch_request_generation_tokens_total` per model.
 - **`process_*` metrics and queue depth.** The process collector is not enabled and the
   gateway does not export llm-d-async queue depth. Use container metrics and llm-d-async's
   own metrics. Durable progress and cleanup alerts ship with the Rust chart
@@ -98,8 +95,8 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
 - **Status codes.** A wrong method on a known path is 405 with `Allow` (Go: 404); cancelling a
   batch that cannot be cancelled is 409 (Go: 400); an `after` cursor naming no object is 404
   (Go: 400 when malformed); an unknown `purpose` filter returns an empty list (Go: 400).
-- **Object fields.** `expires_at` is set at creation, `usage` is omitted rather than `null`, an
-  uploaded file reports `processed`, `error.param` names the parameter, unknown ids are
+- **Object fields.** `expires_at` is set at creation, `usage` is omitted when unknown rather
+  than `null`, an uploaded file reports `processed`, `error.param` names the parameter, unknown ids are
   `invalid_request_error`, and `cancelling_at` is kept on a cancelled batch.
 - **File deletion.** `DELETE /v1/files/{file_id}` marks the file; the gc role deletes its bytes
   on its next pass. Go deletes the object in the request. Not an option: deleting in the request
@@ -202,7 +199,8 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   `tls_cipher_suites` and ALPN (the system OpenSSL policy applies), `auto_create_bucket`,
   `gcs.project_id`, `verify_bucket_on_start`, `terminate_on_observability_failure`, an OTel
   sampling ratio and the standard `OTEL_*` variables, and Postgres and storage spans.
-- **Chart.** No NetworkPolicy, Gateway API HTTPRoute, TLS secret or cert-manager values. Probes
+- **Chart.** No Gateway API HTTPRoute, TLS secret or cert-manager values. Opt-in NetworkPolicy
+  support is described in [the deployment guide](../deploy/README.md#network-isolation). Probes
   switch to HTTPS when `config.observability.tls` is set.
 - **No result checksums.** Go records a SHA-256 of each checkpointed result line; the Rust
   worker records none for result lines or spilled bodies.

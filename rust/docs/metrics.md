@@ -292,3 +292,32 @@ praxis a family whose type differs is not compared per scenario (its counts equa
   counts and type in a real praxis-ai binary's `/metrics`.
 - The difftest (`difftest/README.md`) records both gateways with Vector and compares families,
   per-scenario deltas and gauges on every run.
+
+## Durable batch token usage
+
+The Batch object's optional `usage` is computed from canonical successful (2xx) responses
+while finalizing output files, then committed atomically with the terminal status and file
+references. It survives process restarts and ledger cleanup; retries and ownership takeovers
+recompute the total, so duplicate results do not add tokens twice. Retrieve and list return
+this same stored value. It is absent while a batch is running and for historical batches
+that completed before this feature; migration 4 does not backfill them.
+
+Chat Completions (`prompt_tokens`/`completion_tokens`), Responses
+(`input_tokens`/`output_tokens`), and Embeddings (`prompt_tokens`/`total_tokens`) usage are
+normalized to the Batch schema's input, output, total, cached-input and reasoning-output
+counts. Missing optional detail counts default to zero. If any successful response has
+missing or invalid usage, an unavailable spilled body, or overflowing totals, the aggregate
+is omitted rather than publishing a partial total. Failed requests are excluded; batches
+with no successful responses also omit usage. Cancelled, expired and failed batches can
+report usage from the successful responses they published before termination.
+
+These totals describe recorded output, not billing or every backend execution: a request
+re-executed after an ambiguous transport failure may have consumed additional tokens.
+Prometheus per-model token counters remain operational process counters and are independent
+of the durable Batch value.
+
+A gateway policy engine such as Praxis can use this value to settle a tenant's token
+reservation after terminal completion. Admission still needs its own reservation or
+concurrency limit while usage is unknown. Settlement must be idempotent by trusted tenant
+and batch ID, must handle cancelled/expired/failed batches, and must not interpret omitted
+usage as zero. Automatic quota reservation and settlement are not implemented by this field.

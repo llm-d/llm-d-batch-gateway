@@ -1,0 +1,152 @@
+suite: network policy
+templates:
+  - templates/networkpolicy.yaml
+release:
+  name: rel
+  namespace: ns
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: isolates every component and allows only cluster DNS by default
+    set:
+      networkPolicy.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: metadata.namespace
+          value: ns
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - equal:
+          path: spec.ingress
+          value: []
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: batch-gateway
+            app.kubernetes.io/instance: rel
+            app.kubernetes.io/component: worker
+        documentIndex: 2
+      - equal:
+          path: spec.egress
+          value:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: kube-system
+                  podSelector:
+                    matchLabels:
+                      k8s-app: kube-dns
+              ports:
+                - protocol: UDP
+                  port: 53
+                - protocol: TCP
+                  port: 53
+
+  - it: keeps empty allowlists as deny-all rules
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.dns.enabled: false
+    asserts:
+      - equal:
+          path: spec.ingress
+          value: []
+      - equal:
+          path: spec.egress
+          value: []
+
+  - it: permits API traffic only on API deployments using the actual listener port
+    set:
+      networkPolicy.enabled: true
+      service.api.port: 80
+      config.api.listen: 0.0.0.0:9000
+      networkPolicy.apiIngress:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress
+          podSelector:
+            matchLabels:
+              app: gateway
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: ingress
+                  podSelector:
+                    matchLabels:
+                      app: gateway
+              ports:
+                - protocol: TCP
+                  port: 9000
+        documentIndex: 0
+      - equal:
+          path: spec.ingress
+          value: []
+        documentIndex: 1
+      - equal:
+          path: spec.ingress
+          value: []
+        documentIndex: 2
+
+  - it: permits metrics to every role on the configured listener port
+    set:
+      networkPolicy.enabled: true
+      config.observability.listen: 0.0.0.0:9099
+      networkPolicy.metricsIngress:
+        - podSelector:
+            matchLabels:
+              app: prometheus
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - podSelector:
+                    matchLabels:
+                      app: prometheus
+              ports:
+                - protocol: TCP
+                  port: 9099
+
+  - it: selects combined-role deployments and preserves dependency rules
+    set:
+      deployments.api.enabled: false
+      deployments.worker.enabled: false
+      deployments.gc.enabled: false
+      deployments.combined.enabled: true
+      networkPolicy.enabled: true
+      networkPolicy.dns.enabled: false
+      networkPolicy.apiIngress:
+        - podSelector: {matchLabels: {app: client}}
+      networkPolicy.egress:
+        - to:
+            - podSelector: {matchLabels: {app: postgres}}
+          ports: [{protocol: TCP, port: 5432}]
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: rel-batch-gateway-combined
+      - equal:
+          path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
+          value: combined
+      - lengthEqual:
+          path: spec.ingress
+          count: 1
+      - equal:
+          path: spec.egress
+          value:
+            - to:
+                - podSelector: {matchLabels: {app: postgres}}
+              ports: [{protocol: TCP, port: 5432}]

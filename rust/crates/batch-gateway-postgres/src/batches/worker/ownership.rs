@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use batch_gateway_core::{
     batches::{
+        contracts::BatchUsage,
         model::{BatchErrorEntry, BatchId, BatchInfo},
         ownership::{
             BatchLease, BatchResults, FinalizeAttempt, LeaseStatus, OwnedBatch, OwnershipError,
@@ -263,11 +264,16 @@ enum Bound {
     /// `$5` errors JSON.
     Errors(Vec<StoredError>),
     /// `$5` output file, `$6` error file, `$7` total, `$8` completed, `$9`
-    /// failed.
-    Results([Option<String>; 2], [i64; 3]),
+    /// failed, `$10` usage JSON.
+    Results([Option<String>; 2], [i64; 3], Option<BatchUsage>),
     /// `$5` errors JSON, then files and counts as [`Bound::Results`] from
     /// `$6`.
-    ErrorsAndResults(Vec<StoredError>, [Option<String>; 2], [i64; 3]),
+    ErrorsAndResults(
+        Vec<StoredError>,
+        [Option<String>; 2],
+        [i64; 3],
+        Option<BatchUsage>,
+    ),
 }
 
 /// The SET clause and bound values of a transition. `$1..$4` are the batch,
@@ -289,10 +295,10 @@ fn assignments(transition: &Transition) -> Result<(String, Bound), CatalogBacken
     };
     let results = |results: &BatchResults| -> Result<Bound, CatalogBackendError> {
         let (files, counts) = values(results)?;
-        Ok(Bound::Results(files, counts))
+        Ok(Bound::Results(files, counts, results.usage))
     };
     let files_and_counts = "output_file_id = $5, error_file_id = $6, total_requests = $7, \
-                            completed_requests = $8, failed_requests = $9";
+                            completed_requests = $8, failed_requests = $9, usage = $10";
     Ok(match transition {
         Transition::Start { total } => (
             format!("status = 'in_progress', in_progress_at = {stamp}, total_requests = $5"),
@@ -343,9 +349,9 @@ fn assignments(transition: &Transition) -> Result<(String, Bound), CatalogBacken
                 format!(
                     "status = 'failed', failed_at = {stamp}, errors = $5, output_file_id = $6, \
                      error_file_id = $7, total_requests = $8, completed_requests = $9, \
-                     failed_requests = $10, {RELEASE}"
+                     failed_requests = $10, usage = $11, {RELEASE}"
                 ),
-                Bound::ErrorsAndResults(stored_errors(errors), files, counts),
+                Bound::ErrorsAndResults(stored_errors(errors), files, counts, written.usage),
             )
         }
     })
@@ -378,19 +384,23 @@ pub(crate) async fn transition(
         Bound::Nothing => statement,
         Bound::Total(total) => statement.bind(total),
         Bound::Errors(errors) => statement.bind(Json(errors)),
-        Bound::Results([output, error], [total, completed, failed]) => statement
+        Bound::Results([output, error], [total, completed, failed], usage) => statement
             .bind(output)
             .bind(error)
             .bind(total)
             .bind(completed)
-            .bind(failed),
-        Bound::ErrorsAndResults(errors, [output, error], [total, completed, failed]) => statement
-            .bind(Json(errors))
-            .bind(output)
-            .bind(error)
-            .bind(total)
-            .bind(completed)
-            .bind(failed),
+            .bind(failed)
+            .bind(usage.map(Json)),
+        Bound::ErrorsAndResults(errors, [output, error], [total, completed, failed], usage) => {
+            statement
+                .bind(Json(errors))
+                .bind(output)
+                .bind(error)
+                .bind(total)
+                .bind(completed)
+                .bind(failed)
+                .bind(usage.map(Json))
+        }
     };
     let row = statement.fetch_optional(&mut *tx).await.map_err(backend)?;
     let Some(row) = row else {

@@ -160,7 +160,7 @@ pub fn claim_statement(batches: &TableName) -> String {
 pub(crate) const OWNED_COLUMNS: &str = "id, endpoint, input_file_id, completion_window, metadata, \
      output_expires_after, status, output_file_id, error_file_id, errors, total_requests, \
      completed_requests, failed_requests, created_at, expires_at, in_progress_at, finalizing_at, \
-     completed_at, failed_at, expired_at, cancelling_at, cancelled_at, tenant_id, owner_issuer, \
+     completed_at, failed_at, expired_at, cancelling_at, cancelled_at, usage, tenant_id, owner_issuer, \
      owner_subject, pass_through_headers, traceparent, tracestate, epoch, takeovers, \
      floor(extract(epoch FROM statement_timestamp()))::bigint AS clock";
 

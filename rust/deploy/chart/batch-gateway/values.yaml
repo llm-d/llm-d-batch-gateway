@@ -252,3 +252,26 @@ prometheusRule:
   gcSweepStalled:
     seconds: 900
     for: 5m
+
+# Opt-in isolation of this release's enabled gateway Deployments (including
+# migration initContainers). Requires a NetworkPolicy-capable CNI. Configure
+# dependencies before enabling: ingress is denied and only DNS egress is allowed
+# by these defaults. Existing policies can independently allow additional traffic.
+networkPolicy:
+  enabled: false
+  # Kubernetes NetworkPolicyPeer lists. Empty means deny, not allow everyone.
+  # A podSelector alone selects peers in this release's namespace.
+  apiIngress: []
+  metricsIngress: []
+  dns:
+    enabled: true
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  # Kubernetes NetworkPolicyEgressRule entries for Postgres, the selected
+  # transport, storage, identity providers and telemetry, as applicable.
+  # Configure actual destination ports, not the Service's frontend port.
+  egress: []

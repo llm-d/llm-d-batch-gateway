@@ -1,0 +1,59 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $policy := .Values.networkPolicy }}
+{{- range $name, $deployment := include "batch-gateway.deployments" . | fromJson }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "batch-gateway.componentName" (dict "root" $ "name" $name) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "batch-gateway.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "batch-gateway.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  {{- if or (and (has "api" $deployment.roles) $policy.apiIngress) $policy.metricsIngress }}
+  ingress:
+    {{- if and (has "api" $deployment.roles) $policy.apiIngress }}
+    - from:
+        {{- toYaml $policy.apiIngress | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "batch-gateway.apiPort" $ }}
+    {{- end }}
+    {{- with $policy.metricsIngress }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "batch-gateway.observabilityPort" $ }}
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- if or $policy.dns.enabled $policy.egress }}
+  egress:
+    {{- if $policy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $policy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $policy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- with $policy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}
+{{- end }}

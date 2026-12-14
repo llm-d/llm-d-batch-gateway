@@ -156,6 +156,7 @@ async fn create_and_get_round_trip_every_field() {
             error_file_id: None,
             errors: Vec::new(),
             request_counts: RequestCounts::default(),
+            usage: None,
             timestamps: BatchTimestamps {
                 created_at,
                 expires_at: created_at + 5_400,

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use batch_gateway_core::{
     batches::{
         catalog::NewBatch,
+        contracts::BatchUsage,
         metadata::Metadata,
         model::{
             BatchErrorEntry, BatchId, BatchInfo, BatchListQuery, BatchPage, BatchStatus,
@@ -36,7 +37,7 @@ use crate::{
 pub(crate) const RECORD_COLUMNS: &str = "id, endpoint, input_file_id, completion_window, metadata, \
      output_expires_after, status, output_file_id, error_file_id, errors, total_requests, \
      completed_requests, failed_requests, created_at, expires_at, in_progress_at, finalizing_at, \
-     completed_at, failed_at, expired_at, cancelling_at, cancelled_at";
+     completed_at, failed_at, expired_at, cancelling_at, cancelled_at, usage";
 
 /// One element of the `errors` JSON array.
 #[derive(Deserialize, Serialize)]
@@ -109,6 +110,10 @@ pub(crate) fn record_from_row(row: &PgRow) -> Result<BatchInfo, CatalogBackendEr
                 "failed_requests",
             )?,
         },
+        usage: row
+            .try_get::<Option<Json<BatchUsage>>, _>("usage")
+            .map_err(decode)?
+            .map(|Json(usage)| usage),
         timestamps: BatchTimestamps {
             created_at: row.try_get("created_at").map_err(decode)?,
             expires_at: row.try_get("expires_at").map_err(decode)?,
