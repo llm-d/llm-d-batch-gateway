@@ -317,6 +317,9 @@ type recordingFileClient struct {
 	published bool
 	aborted   bool
 	openErr   error
+	commitErr error
+	opened    string
+	deleted   string
 }
 
 func (c *recordingFileClient) Store(_ context.Context, _, _ string, _, _ int64, _ io.Reader) (*fsapi.BatchFileMetadata, error) {
@@ -328,7 +331,8 @@ func (c *recordingFileClient) Retrieve(_ context.Context, _, _ string) (io.ReadC
 	return nil, nil, errors.New("not implemented")
 }
 
-func (c *recordingFileClient) Delete(_ context.Context, _, _ string) error {
+func (c *recordingFileClient) Delete(_ context.Context, fileName, _ string) error {
+	c.deleted = fileName
 	return nil
 }
 
@@ -336,10 +340,11 @@ func (c *recordingFileClient) DeletePrefix(_ context.Context, _, _ string) (int,
 	return 0, nil
 }
 
-func (c *recordingFileClient) OpenStream(_ context.Context, _, _ string) (fsapi.StreamWriter, error) {
+func (c *recordingFileClient) OpenStream(_ context.Context, fileName, _ string) (fsapi.StreamWriter, error) {
 	if c.openErr != nil {
 		return nil, c.openErr
 	}
+	c.opened = fileName
 	return &recordingStreamWriter{client: c}, nil
 }
 
@@ -357,6 +362,9 @@ func (w *recordingStreamWriter) Write(p []byte) (int, error) {
 
 func (w *recordingStreamWriter) Commit(_ context.Context) (*fsapi.BatchFileMetadata, error) {
 	w.client.published = true
+	if w.client.commitErr != nil {
+		return nil, w.client.commitErr
+	}
 	return &fsapi.BatchFileMetadata{}, nil
 }
 
@@ -501,8 +509,10 @@ func doTestCreateFileUploadValidationErrors(t *testing.T) {
 		maxFileSize int64
 		maxLines    int64
 		openErr     error
+		commitErr   error
 		wantStatus  int
 		wantMessage string
+		wantDeleted bool
 	}{
 		{
 			name:        "file too large",
@@ -529,6 +539,25 @@ func doTestCreateFileUploadValidationErrors(t *testing.T) {
 			wantStatus:  http.StatusConflict,
 			wantMessage: "A file with this name already exists",
 		},
+		{
+			name:        "file already exists at commit",
+			content:     `{"custom_id":"req-1"}` + "\n",
+			maxFileSize: common.DefaultMaxFileSizeBytes,
+			maxLines:    10,
+			commitErr:   fsapi.ErrFileExists,
+			wantStatus:  http.StatusConflict,
+			wantMessage: "A file with this name already exists",
+			wantDeleted: true,
+		},
+		{
+			name:        "commit fails",
+			content:     `{"custom_id":"req-1"}` + "\n",
+			maxFileSize: common.DefaultMaxFileSizeBytes,
+			maxLines:    10,
+			commitErr:   errors.New("injected commit failure"),
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: "Internal Server Error",
+		},
 	}
 
 	for _, tc := range cases {
@@ -540,8 +569,9 @@ func doTestCreateFileUploadValidationErrors(t *testing.T) {
 					DefaultExpirationSeconds: 30 * 24 * 60 * 60,
 				},
 			}
+			files := &recordingFileClient{openErr: tc.openErr, commitErr: tc.commitErr}
 			clients := &clientset.Clientset{
-				File:    &recordingFileClient{openErr: tc.openErr},
+				File:    files,
 				FileDB:  dbClient,
 				BatchDB: nil,
 				Queue:   nil,
@@ -564,6 +594,13 @@ func doTestCreateFileUploadValidationErrors(t *testing.T) {
 			}
 			if errResp.Error.Message != tc.wantMessage {
 				t.Errorf("expected message %q, got %q", tc.wantMessage, errResp.Error.Message)
+			}
+			var wantDeleted string
+			if tc.wantDeleted {
+				wantDeleted = files.opened
+			}
+			if files.deleted != wantDeleted {
+				t.Errorf("deleted %q, want %q", files.deleted, wantDeleted)
 			}
 		})
 	}
