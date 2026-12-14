@@ -65,7 +65,8 @@ config:
 ```
 
 These are Go's concurrency, AIMD and HTTP retry defaults. Set `max_retries` above
-zero to enable retries. For a smaller fixed pool, set `aimd.enabled: false`; for a
+zero to enable retries. `per_endpoint_concurrency` must not exceed
+`global_concurrency`, as in Go. For a smaller fixed pool, set `aimd.enabled: false`; for a
 smaller adaptive pool, lower `aimd.min` along with `per_endpoint_concurrency`.
 For separate model destinations, replace `default_route` with an explicit map:
 
@@ -163,6 +164,12 @@ or GPU is used. Shared fixtures check both Go and Rust; integration cases cover
 HTTP retries, auth precedence, shared limits, malformed/oversized responses,
 timeouts, cancellation, deadlines, shutdown, database retries, and crashes before
 and after checkpointing.
+
+The [full differential suite](../../../difftest/direct/README.md) runs the actual
+Go and Rust APIs/workers across 91 HTTP, routing, concurrency, AIMD, TLS, validation
+and lifecycle cases, plus a live negative control. Its exact exceptions include
+server-side TTL shedding: Go completes the batch with a `batch_expired` line;
+Rust marks the batch expired. Both preserve the same line error and failed count.
 
 ## Cleanup
 

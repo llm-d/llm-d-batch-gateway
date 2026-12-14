@@ -1,0 +1,201 @@
+[
+  {
+    "case": "unknown-model",
+    "path": "/records/unknown-model/error/message",
+    "left": "model \"not-in-model-map\" is not configured in any gateway",
+    "right": "model `not-in-model-map` is not configured for batch dispatch",
+    "reason": "Rust retains its shared queued/direct routing diagnostic; error code and failed count must match."
+  },
+  {
+    "case": "ttl-429",
+    "path": "/status",
+    "left": "completed",
+    "right": "expired",
+    "reason": "Rust finalizes a batch containing batch_expired ledger lines as expired; Go's batch state reflects only its own deadline. Line errors and counts must still match."
+  },
+  {
+    "case": "ttl-503",
+    "path": "/status",
+    "left": "completed",
+    "right": "expired",
+    "reason": "Rust finalizes a batch containing batch_expired ledger lines as expired; Go's batch state reflects only its own deadline. Line errors and counts must still match."
+  },
+  {
+    "case": "ttl-500",
+    "path": "/status",
+    "left": "completed",
+    "right": "expired",
+    "reason": "Rust finalizes a batch containing batch_expired ledger lines as expired; Go's batch state reflects only its own deadline. Line errors and counts must still match."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/calls",
+    "left": [
+      {
+        "path": "/prefix/v1/chat/completions",
+        "body": {
+          "max_tokens": 4,
+          "messages": [
+            {
+              "content": "redirect-not-followed",
+              "role": "user"
+            }
+          ],
+          "model": "difftest-model"
+        },
+        "headers": {
+          "authorization": "Bearer fixture-secret",
+          "content-type": "application/json",
+          "x-test-pass": "preserved"
+        },
+        "client_cert": false
+      },
+      {
+        "path": "/prefix/redirected",
+        "body": {
+          "max_tokens": 4,
+          "messages": [
+            {
+              "content": "redirect-not-followed",
+              "role": "user"
+            }
+          ],
+          "model": "difftest-model"
+        },
+        "headers": {
+          "authorization": "Bearer fixture-secret",
+          "content-type": "application/json",
+          "x-test-pass": "preserved"
+        },
+        "client_cert": false
+      }
+    ],
+    "right": [
+      {
+        "path": "/prefix/v1/chat/completions",
+        "body": {
+          "model": "difftest-model",
+          "max_tokens": 4,
+          "messages": [
+            {
+              "role": "user",
+              "content": "redirect-not-followed"
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer fixture-secret",
+          "x-test-pass": "preserved"
+        },
+        "client_cert": false
+      }
+    ],
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/counts/completed",
+    "left": 1,
+    "right": 0,
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/counts/failed",
+    "left": 0,
+    "right": 1,
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/records/redirect-not-followed/response/status_code",
+    "left": 200,
+    "right": 307,
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/tokens/batch_request_generation_tokens_total",
+    "left": 3.0,
+    "right": 0,
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "redirect-not-followed",
+    "path": "/tokens/batch_request_prompt_tokens_total",
+    "left": 7.0,
+    "right": 0,
+    "reason": "Direct Rust HTTP deliberately refuses redirects; Go follows the 307 and records a successful inference. Exact calls, status, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/counts/completed",
+    "left": 1,
+    "right": 0,
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/counts/failed",
+    "left": 0,
+    "right": 1,
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/records/response-byte-limit/error",
+    "left": null,
+    "right": {
+      "code": "PARSE_ERROR",
+      "message": "<parse/transport diagnostic>"
+    },
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/records/response-byte-limit/file",
+    "left": "output",
+    "right": "error",
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/records/response-byte-limit/response",
+    "left": {
+      "status_code": 200,
+      "request_id": "<request-id>",
+      "body": {
+        "choices": [
+          {
+            "message": {
+              "content": "done"
+            }
+          }
+        ],
+        "id": "fixture",
+        "usage": {
+          "completion_tokens": 3,
+          "prompt_tokens": 7,
+          "total_tokens": 10
+        }
+      }
+    },
+    "right": null,
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/tokens/batch_request_generation_tokens_total",
+    "left": 3.0,
+    "right": 0,
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  },
+  {
+    "case": "response-byte-limit",
+    "path": "/tokens/batch_request_prompt_tokens_total",
+    "left": 7.0,
+    "right": 0,
+    "reason": "Rust bounds decompressed inference responses; Go has no corresponding byte cap. The resulting PARSE_ERROR, counts and token deltas are pinned."
+  }
+]

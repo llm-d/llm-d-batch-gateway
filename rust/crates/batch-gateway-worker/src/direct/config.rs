@@ -102,6 +102,11 @@ impl DirectConfig {
         if self.global_concurrency == 0 || self.per_endpoint_concurrency == 0 {
             return Err("concurrency limits must be positive".into());
         }
+        if self.per_endpoint_concurrency > self.global_concurrency {
+            return Err(
+                "per-endpoint concurrency must not exceed global concurrency, as in Go".into(),
+            );
+        }
         let a = &self.aimd;
         if a.enabled
             && (a.min == 0
@@ -183,6 +188,7 @@ mod tests {
         }
         for patch in [
             json!({"global_concurrency":0}),
+            json!({"global_concurrency":5}),
             json!({"per_endpoint_concurrency":1}),
             json!({"aimd":{"min":0}}),
             json!({"aimd":{"backoff_factor":1}}),

@@ -15,6 +15,10 @@ would close some of them.
 
 - **Redis Sentinel and Redis Cluster.** The Redis producer talks to one standalone server.
   Use a standalone Redis or Valkey, or the `sql` transport.
+- **Direct dispatch differences.** Server-side TTL shedding produces a `batch_expired`
+  line in both implementations, but Rust marks the batch expired where Go completes it.
+  Rust also refuses redirects and caps decompressed responses. These differences and
+  unknown-model wording are pinned by the [direct differential suite](../difftest/direct/README.md).
 - **Live dispatch-mode changes.** [Direct HTTP](../deploy/guides/direct/README.md) supports
   operation without EPP or an inference broker. Switching between direct and queued dispatch
   requires drained batches and a coordinated worker restart; mixed modes on active work are

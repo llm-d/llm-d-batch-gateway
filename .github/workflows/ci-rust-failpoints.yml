@@ -76,6 +76,52 @@ jobs:
         run: cargo test --locked -p batch-gateway --lib progress
       - name: Test progress clocks and migrations
         run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations --test adoption --test worker_catalog --test batch_catalog
+  direct-differential:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: astral-sh/setup-uv@v7
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Build production dispatch implementations
+        run: |
+          mkdir -p rust/target/difftest/direct
+          go build -o rust/target/difftest/direct/go-reference ./rust/difftest/direct/go-reference
+          cargo build --manifest-path rust/Cargo.toml --locked -p batch-gateway
+      - name: Test the differential oracle and fixture lifecycle
+        run: uv run --locked rust/difftest/direct/run.py --self-test
+      - name: Compare complete Go and Rust direct-mode gateways
+        run: >-
+          uv run --locked rust/difftest/direct/run.py
+          --go-bin rust/target/difftest/direct/go-reference
+          --rust-bin rust/target/debug/batch-gateway
+          --output rust/target/difftest/direct/run
+      - name: Retain differential observations and process logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: direct-differential
+          path: |
+            rust/target/difftest/direct/run/report.json
+            rust/target/difftest/direct/run/**/*.log
   go-rust-migration:
     runs-on: ubuntu-latest
     timeout-minutes: 30

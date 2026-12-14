@@ -83,6 +83,7 @@ impl Mock {
         let url = format!("http://{}/prefix", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/prefix/v1/chat/completions", post(reply))
+            .route("/prefix/other/v1/chat/completions", post(reply))
             .with_state(Arc::clone(&state));
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { url, state, task }
@@ -236,10 +237,16 @@ async fn go_limit_scopes_hold_across_batches_and_equivalent_destinations() {
         let mock = Mock::new(success(), Duration::from_millis(100), response()).await;
         let mut s = scenario(&gateway, &format!("limits_{global}_{batches}"), &mock).await;
         s.config["transport"]["global_concurrency"] = json!(global);
-        s.config["transport"]["per_endpoint_concurrency"] = json!(2);
+        s.config["transport"]["per_endpoint_concurrency"] = json!(global.min(2));
         s.config["transport"]["aimd"] = json!({"enabled":false});
         s.config["transport"]["endpoints"]["alias"] =
             s.config["transport"]["endpoints"]["inference"].clone();
+        if global == 1 && batches == 2 {
+            // Independent destinations let the two batch-local global limits run
+            // concurrently without exceeding either shared endpoint limit.
+            s.config["transport"]["endpoints"]["alias"]["url"] =
+                json!(format!("{}/other", mock.url));
+        }
         s.config["routing"] = json!({"models":{common::MODEL:{"destination":"inference"},"other":{"destination":"alias"}}});
         let a = (0..8)
             .map(|i| line(&format!("a{i}"), &chat("a", 1)))
