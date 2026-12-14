@@ -56,6 +56,10 @@ the worker role). The chart sets `compat` from its top-level `compat` value.
 | `worker.ingest.max_recorded_errors` | `100` | `1` | Ingest stops at the first invalid line instead of validating the whole file. Lost: `errors` names only that line. The batch still fails with it recorded (Go records nothing). |
 | `gc.interval` | `60` | `3600` | Fewer gc passes. Expired and deleted files, abandoned uploads and stranded ledgers are cleaned up later, and deleted bytes stay in the store and count against the quota longer. |
 
+`compat: go` does not make stored state readable by Go. A direct Rust-to-Go binary
+rollback is unsupported; see [Go rollback](runbooks/go-rollback.md) for the local test,
+observed failures and cutover requirements.
+
 `compat: go` does not change:
 
 - **Wire format.** Ids, status codes, object fields, header names, span names and the other
@@ -480,6 +484,9 @@ earlier build (below). A files or batches table belongs to one pair: using it wi
 partner table is refused the same way.
 
 ### Version check and rolling upgrades
+
+This version check applies to **Rust releases**. Go does not read the Rust migration
+history or catalogs. An additive Rust migration does not establish compatibility with Go.
 
 A binary supports migrations up to its latest, K. The database is at D, the highest applied
 migration, whose row records `min_compatible`, M: the number of the latest breaking migration at

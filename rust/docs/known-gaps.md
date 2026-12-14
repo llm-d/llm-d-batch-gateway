@@ -26,6 +26,10 @@ would close some of them.
 - **Origin authentication under `kem`.** Anyone who can write the batches table and knows the
   public key can replace sealed headers with ones that open. The worker still forwards only
   allowlisted headers. Use `symmetric` where database writers are not trusted.
+- **Rollback to Go.** Go and Rust use different database tables and stored formats. Go
+  starts against the same database but cannot list, retrieve or claim Rust-created work;
+  `compat: go` does not change this. There is no state converter. See the
+  [local rollback test and cutover requirements](runbooks/go-rollback.md).
 - **Schema migrations.** There are no down migrations: rolling back past a breaking migration
   means restoring the database. The guard against a breaking change marked compatible is a
   word-level lint plus review (`operations.md`, Writing a migration); it misses semantic
