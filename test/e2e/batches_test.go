@@ -203,6 +203,13 @@ func doTestBatchCancelBeforeProcessing(t *testing.T) {
 // trimmed output (no headers).
 func psqlExec(t *testing.T, sql string) string {
 	t.Helper()
+	return psqlExecIn(t, testDBName, sql)
+}
+
+// psqlExecIn runs sql against database db through psql in the PostgreSQL pod
+// and returns the trimmed output.
+func psqlExecIn(t *testing.T, db, sql string) string {
+	t.Helper()
 
 	podName := testDBPod
 	if podName == "" {
@@ -214,7 +221,7 @@ func psqlExec(t *testing.T, sql string) string {
 	}
 	cmd := fmt.Sprintf(
 		`PGPASSWORD="${POSTGRESQL_PASSWORD:-$(cat "$POSTGRES_PASSWORD_FILE" 2>/dev/null)}" psql -U '%s' -d '%s' -t -A -c %q`,
-		testDBUser, testDBName, sql,
+		testDBUser, db, sql,
 	)
 	out, err := exec.Command("kubectl", "exec",
 		podName,
@@ -874,6 +881,7 @@ func doTestDuplicateCustomID(t *testing.T) {
 
 	finalBatch := waitForIngestionFailure(t, batchID, 2*time.Minute)
 	t.Logf("duplicate custom_id batch reached %s", finalBatch.Status)
+	assertInputLineError(t, finalBatch, 2, "custom_id")
 }
 
 // doTestStreamingRejected submits a JSONL with stream:true in the body.
@@ -888,6 +896,7 @@ func doTestStreamingRejected(t *testing.T) {
 
 	finalBatch := waitForIngestionFailure(t, batchID, 2*time.Minute)
 	t.Logf("streaming batch reached %s", finalBatch.Status)
+	assertInputLineError(t, finalBatch, 1, "body.stream")
 }
 
 // doTestAllModelsUnregistered submits a JSONL where every request targets a

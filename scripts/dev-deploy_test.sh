@@ -350,6 +350,7 @@ done
 run_case 'async Docker daemon unavailable' 'requires running Docker' ENABLE_DISPATCHER=true DOCKER_DOWN=true
 run_case 'standalone rejects custom namespace early' 'ENABLE_DISPATCHER=false' STANDALONE=true NAMESPACE=custom
 run_case 'standalone rejects GIE early' 'make dev-deploy-gie' STANDALONE=true ENABLE_GIE=true
+run_case 'standalone rejects the SQL transport early' 'DISPATCHER_TRANSPORT=sql make dev-deploy' STANDALONE=true DISPATCHER_TRANSPORT=sql
 
 if [[ "${FAILURES}" != 0 ]]; then
     printf '%s dev-deploy test(s) failed\n' "${FAILURES}"

@@ -15,23 +15,13 @@ metrics_addr: ":9091"
 
 # Database client configuration
 db_client:
-  # Type selects the database backend: "redis" or "postgresql".
+  # Type selects the database backend: only "postgresql" is supported.
   # Connection URLs are read from the app secret (/etc/.secrets/), not from this file.
   type: "postgresql"
-
-  # Redis client settings (connection URL is read from the app secret, not here).
-  # 0 (or "0s") means go-redis library default.
-  # redis:
-  #   db: 0
-  #   enable_tls: false
-  #   insecure: false
-  #   timeout: "0s"
-  #   max_retries: 0
-  #   min_retry_backoff: "0s"
-  #   max_retry_backoff: "0s"
-  #   pool_timeout: "0s"
-  #   conn_max_idle_time: "0s"
-  #   conn_max_lifetime: "0s"
+  postgresql:
+    pool:
+      # 0 uses the pgxpool default or pool_max_conns from the URL.
+      max_connections: 0
 
 # File storage backend configuration.
 file_client:
