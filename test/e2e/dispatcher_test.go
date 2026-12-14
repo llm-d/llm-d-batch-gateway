@@ -163,6 +163,25 @@ func processorDispatchMode(data []byte) (string, error) {
 	return cfg.DispatchMode, nil
 }
 
+// deployedAsyncTransport returns the deployed processor's async transport.
+// Call it after detectDispatcherDeployed has found async dispatch.
+func deployedAsyncTransport(t *testing.T) string {
+	t.Helper()
+	out, ok := processorConfigYAML(t)
+	if !ok {
+		t.Fatal("read processor config")
+	}
+	var cfg struct {
+		AsyncDispatch struct {
+			Transport string `yaml:"transport"`
+		} `yaml:"async_dispatch"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("parse processor config: %v", err)
+	}
+	return cfg.AsyncDispatch.Transport
+}
+
 func TestProcessorDispatchMode(t *testing.T) {
 	tests := []struct {
 		name string
@@ -189,6 +208,10 @@ func TestProcessorDispatchMode(t *testing.T) {
 func TestDispatcher(t *testing.T) {
 	if !detectDispatcherDeployed(t) {
 		t.Skip("skipping: dispatcher not deployed")
+	}
+	// These subtests drive Redis keys; TestDispatcherSQL covers the SQL transport.
+	if transport := deployedAsyncTransport(t); transport != "redis-sortedset" {
+		t.Skipf("skipping: processor async transport is %q, not redis-sortedset", transport)
 	}
 	rdb := newDispatcherRedisClient(t)
 	defer rdb.Close()
@@ -439,6 +462,14 @@ func testDispatcherMultiRequestBatch(t *testing.T, rdb *redis.Client) {
 func testDispatcherMultiReplicaBatch(t *testing.T) {
 	workload := processorWorkload(t)
 	originalReplicas := processorReplicaCount(t, workload)
+
+	// A controller-owned workload has its replica count reconciled from the
+	// owning resource, so scaling the workload itself is undone before the
+	// batches run. TEST_PROCESSOR_SCALE_TARGET points at that resource and
+	// makes the scale stick; without it there is no way to reach two replicas.
+	if owner := processorWorkloadOwner(workload); owner != "" && originalReplicas != 2 && processorScaleTarget == "" {
+		t.Skipf("%s is owned by a %s; set TEST_PROCESSOR_SCALE_TARGET to that resource to run this test", workload, owner)
+	}
 
 	if originalReplicas != 2 {
 		t.Cleanup(func() {

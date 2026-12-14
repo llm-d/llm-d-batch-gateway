@@ -80,6 +80,7 @@ The system is designed to facilitate efficient processing of batch workloads in 
    - Monitors downstream inference system metrics (e.g. queue depth, latency, utilization) and dynamically adjusts dispatch flow to minimize interference with interactive requests while meeting batch job SLOs.
    - Not required for batch processing — the batch processor includes built-in AIMD-based adaptive concurrency control.
    - The Batch Processor supports Redis sorted-set (default) or experimental PostgreSQL SQL transport for async request/result queues. SQL reuses the PostgreSQL URL configured for `db_client`; it does not require Redis for those queues.
+   - On both transports a result stays leased until the processor checkpoints it, so a processor that crashes before checkpointing does not lose the result; another processor recovers it without re-running inference. The SQL transport requires dispatchers on llm-d-async v1.1.0 or later (migration `0002`), and the gateway refuses an older schema.
 
 ### Processing Flow
 

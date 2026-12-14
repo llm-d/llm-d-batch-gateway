@@ -131,3 +131,18 @@ CREATE INDEX IF NOT EXISTS idx_batch_entries_open_request
 -- creation is best-effort on upgrade; the residue check treats any open
 -- entry as "not safe to acknowledge", which is conservative under duplicates.
 CREATE INDEX IF NOT EXISTS idx_batch_entries_request_id ON batch_entries (request_id);
+
+CREATE TABLE IF NOT EXISTS file_items (
+    id         TEXT PRIMARY KEY,
+    tenant_id  TEXT NOT NULL,
+    expiry     BIGINT,
+    tags       JSONB,
+    purpose    TEXT,
+    spec       JSONB,
+    status     JSONB
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_items_tenant_id ON file_items(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_file_items_expiry ON file_items(expiry) WHERE expiry IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_file_items_purpose ON file_items(purpose) WHERE purpose IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_file_items_tags ON file_items USING GIN (tags) WHERE tags IS NOT NULL;
