@@ -35,7 +35,7 @@ use crate::{
 pub const HISTORY_TABLE: &str = "batch_gateway_migrations";
 
 /// The highest migration number this binary knows.
-pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(4);
+pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(5);
 
 /// The advisory lock key of a migration run, with the current schema as the
 /// second key.
@@ -172,6 +172,13 @@ pub const MIGRATIONS: &[Migration] = &[
         compatibility: Compatibility::Compatible,
         execution: Execution::Transaction,
         steps: batch_usage,
+    },
+    Migration {
+        number: MigrationNumber(5),
+        name: "batch_quota",
+        compatibility: Compatibility::Compatible,
+        execution: Execution::Transaction,
+        steps: crate::batches::quota::migration,
     },
 ];
 
@@ -855,6 +862,7 @@ fn baseline_contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
 fn contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
     [
         baseline_contracts(tables),
+        crate::batches::quota::contracts(tables),
         vec![
             (
                 tables.batches.as_str().to_owned(),
@@ -1007,7 +1015,8 @@ mod tests {
                     row(2, 1, &t),
                     row(3, 1, &t),
                     row(4, 1, &t),
-                    row(5, 5, &t)
+                    row(5, 1, &t),
+                    row(6, 6, &t)
                 ],
                 &t
             ),

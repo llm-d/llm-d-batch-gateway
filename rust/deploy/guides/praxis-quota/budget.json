@@ -1,0 +1,11 @@
+{
+  "policy_identity": {
+    "issuer": "https://idp.example.com",
+    "tenant_claim": "tenant_id"
+  },
+  "batch_quota": {
+    "capacity": 1000000,
+    "reserved_tokens": 100000,
+    "window_seconds": 86400
+  }
+}

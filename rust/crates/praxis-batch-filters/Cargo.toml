@@ -19,6 +19,7 @@ praxis-e2e = []
 async-trait = { workspace = true }
 batch-gateway-config = { workspace = true }
 batch-gateway-core = { workspace = true }
+batch-gateway-postgres = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
@@ -32,7 +33,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-batch-gateway-postgres = { workspace = true }
+openssl = { workspace = true }
 metrics-util = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }

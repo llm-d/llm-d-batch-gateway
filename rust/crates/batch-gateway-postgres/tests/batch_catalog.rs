@@ -1025,3 +1025,71 @@ async fn statements_use_their_indexes() {
         "the lease bound must be an index condition:\n{plan}"
     );
 }
+
+#[tokio::test]
+async fn quota_admission_is_atomic_across_replicas_and_idempotent_on_retry() {
+    use batch_gateway_postgres::batches::quota::BatchQuota;
+    let pg = Postgres::start().await;
+    let c = catalog(&pg)
+        .await
+        .with_quota(BatchQuota::new(100, 40, 60).unwrap());
+    let alice = owner("quota-tenant", "alice");
+    let bob = owner("quota-tenant", "bob");
+    let mut tasks = JoinSet::new();
+    for n in 1..=16 {
+        let replica = PostgresBatchCatalog::new(pg.db.clone(), c.table().clone())
+            .with_quota(BatchQuota::new(100, 40, 60).unwrap());
+        let batch = new_batch(n, if n % 2 == 0 { &alice } else { &bob });
+        tasks.spawn(async move {
+            let result = replica.create(&batch).await;
+            (batch, result)
+        });
+    }
+    let mut accepted = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        let (batch, result) = result.unwrap();
+        match result {
+            Ok(_) => accepted.push(batch),
+            Err(BatchCatalogError::QuotaExceeded) => {
+                assert!(
+                    c.get(&alice, &batch.id).await.unwrap().is_none(),
+                    "denial rolls back batch insertion"
+                );
+            }
+            other => panic!("unexpected admission: {other:?}"),
+        }
+    }
+    assert_eq!(
+        accepted.len(),
+        2,
+        "replicas and subjects share the tenant budget"
+    );
+    for batch in &accepted {
+        c.create(batch).await.unwrap(); // simulate a lost commit reply
+    }
+    let counts: (i64, String) = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT count(*), sum(charged_tokens)::text FROM {}_quota",
+        c.table()
+    )))
+    .fetch_one(&pg.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, "80".into()));
+    c.create(&new_batch(30, &owner("other-tenant", "alice")))
+        .await
+        .unwrap();
+
+    // Even an old reservation remains charged after the token window passes.
+    exec(&pg, &c, "UPDATE {b} SET created_at = created_at - 3600").await;
+    assert!(matches!(
+        c.create(&new_batch(31, &alice)).await,
+        Err(BatchCatalogError::QuotaExceeded)
+    ));
+    // Cancellation before execution returns the full reservation atomically.
+    c.request_cancel(&alice, &accepted.first().unwrap().id)
+        .await
+        .unwrap();
+    let restarted = PostgresBatchCatalog::new(pg.db.clone(), c.table().clone())
+        .with_quota(BatchQuota::new(100, 40, 60).unwrap());
+    restarted.create(&new_batch(32, &alice)).await.unwrap();
+}

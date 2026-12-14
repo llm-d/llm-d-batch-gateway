@@ -83,7 +83,7 @@ environment substitution, so `BATCH_GATEWAY_POSTGRES_URL`,
 `BATCH_GATEWAY_GCS_SERVICE_ACCOUNT_KEY` (or their `_FILE` forms) replace the
 matching settings, as they do in the binary.
 
-Unless `tenancy.default_tenant` is set, every request must carry the shared
+In the default header mode, unless `tenancy.default_tenant` is set, every request must carry the shared
 proxy token in `tenancy.proxy_token_header` (default `X-Gateway-Token`), the
 token the authenticating proxy adds, or it gets a 401. The token comes only
 from `BATCH_GATEWAY_PROXY_TOKEN` or `BATCH_GATEWAY_PROXY_TOKEN_FILE`; the
@@ -95,7 +95,7 @@ or the byte store cannot be reached, requests get a 503 `server_error`, and
 the next start is attempted after 5 seconds. Filters of one praxis process
 whose service settings are equal share one pool, byte store and set of
 services. These are the `postgres`, `store`, `files`, `batches` and `sealing`
-sections. A configuration reload keeps them when these sections are unchanged.
+sections, plus `batch_quota`. A configuration reload keeps them when these settings are unchanged.
 When the sections change, the reload builds new services.
 
 - Give each filter a `path_prefix` condition (`/v1/files`, `/v1/batches`).
@@ -113,9 +113,9 @@ When the sections change, the reload builds new services.
   `process-batch` span on the stored context. Because the filters answer the
   request, praxis never sends the hop upstream, and its span is in the trace
   only if praxis exports its own spans.
-- Do not use the praxis-ai `state_owner` filter with these filters. It strips
-  its identity headers before they run. The owner comes from the trusted
-  tenant header in `tenancy`.
+- In header mode, do not put the praxis-ai `state_owner` filter before these
+  filters: it strips the identity headers they need. Policy mode reads the
+  authenticated identity directly; it does not require `state_owner`.
 - Raise `body_limits.max_request_bytes` and `body_limits.max_buffer_bytes`
   to `files.max_file_bytes + files.max_form_overhead_bytes`, and raise
   `body_limits.max_response_bytes` to the largest file served. The praxis
@@ -131,8 +131,15 @@ When the sections change, the reload builds new services.
 | Unknown route | 404 OpenAI envelope | passed down the chain; the configuration picks the answer |
 | Known path, wrong method | 405 with `Allow` | same |
 | `x-request-id` | generated or echoed | stamped by the filters with the id praxis `request_id` resolved (client-supplied or generated); without that filter, the request id praxis tracks, if any |
-| Owner | trusted tenant header and proxy token | same (no praxis `StateOwner`) |
+| Owner | trusted tenant header and proxy token | same by default; optional verified policy identity |
 | Security headers | `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection` on every response | same, on every response the filters answer |
 | Stored trace parent | the API's `POST /v1/batches` span | the hop span of praxis `trace_context`, else the client's span |
 | `/health` | served | not served; praxis has `/healthy` and `/ready` on its admin address |
 | Metrics | `/metrics` on the observability listener, own registry | praxis admin `/metrics`, praxis recorder; duration is a summary; praxis 413s not counted |
+
+## Policy identity and batch quotas
+
+The optional `policy_identity` setting reads Praxis’s authenticated identity extension;
+`batch_quota` reserves a per-tenant token estimate atomically with batch creation. Terminal
+worker writes settle it in PostgreSQL, even with the API stopped. See the
+[complete deployment and recovery guide](../../deploy/guides/praxis-quota/README.md).

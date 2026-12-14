@@ -55,7 +55,7 @@ const FILES_TABLE: &str = "e2e_files";
 const DEFAULT_TENANT: &str = "anonymous";
 
 struct Postgres {
-    _container: ContainerAsync<GenericImage>,
+    _container: Option<ContainerAsync<GenericImage>>,
     url: String,
 }
 
@@ -69,6 +69,23 @@ impl Postgres {
 
     /// A container with no tables.
     async fn unmigrated() -> Self {
+        if let Ok(port) = std::env::var("BATCH_GATEWAY_TEST_POSTGRES_PORT") {
+            let port: u16 = port.parse().unwrap();
+            let root = format!("postgres://postgres:postgres@127.0.0.1:{port}");
+            let admin = sqlx::PgPool::connect(&format!("{root}/postgres"))
+                .await
+                .unwrap();
+            let name = format!("test_{}", random_token(&OpensslRandom).unwrap());
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            admin.close().await;
+            return Self {
+                _container: None,
+                url: format!("{root}/{name}"),
+            };
+        }
         let container = GenericImage::new("postgres", "17-alpine")
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
@@ -88,7 +105,7 @@ impl Postgres {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         Self {
-            _container: container,
+            _container: Some(container),
             url,
         }
     }
@@ -234,15 +251,18 @@ struct Praxis {
 
 impl Praxis {
     async fn start(dir: &Path, postgres_url: &str) -> Self {
+        Self::start_with(dir, |port, admin_port, root| {
+            praxis_config(port, admin_port, postgres_url, root)
+        })
+        .await
+    }
+
+    async fn start_with(dir: &Path, configure: impl FnOnce(u16, u16, &Path) -> String) -> Self {
         let port = free_port();
         let admin_port = free_port();
         let root = dir.join("store");
         let config = dir.join("praxis.yaml");
-        std::fs::write(
-            &config,
-            praxis_config(port, admin_port, postgres_url, &root),
-        )
-        .unwrap();
+        std::fs::write(&config, configure(port, admin_port, &root)).unwrap();
         let log = dir.join("praxis.log");
         let output = std::fs::File::create(&log).unwrap();
         let child = Command::new(praxis_ai_bin())
@@ -1272,5 +1292,269 @@ async fn invalid_filter_configuration_fails_validation() {
     assert!(
         stderr.contains("batch_gateway_files: invalid files.table"),
         "{stderr}"
+    );
+}
+
+/// Test-only JWT matching the local policy fixture; no external identity service.
+fn quota_token(subject: &str, tenant: Option<&str>) -> String {
+    let encode = |bytes: &[u8]| {
+        openssl::base64::encode_block(bytes)
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_")
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut claims = json!({"iss":"https://idp.example.com","aud":"batch-api","sub":subject,"iat":now,"exp":now+3600});
+    if let Some(tenant) = tenant {
+        claims
+            .as_object_mut()
+            .unwrap()
+            .insert("tenant_id".into(), json!(tenant));
+    }
+    let unsigned = format!(
+        "{}.{}",
+        encode(br#"{"alg":"HS256","typ":"JWT"}"#),
+        encode(&serde_json::to_vec(&claims).unwrap())
+    );
+    let key = openssl::pkey::PKey::hmac(b"quota-e2e-only-secret-with-at-least-32-bytes").unwrap();
+    let mut signer =
+        openssl::sign::Signer::new(openssl::hash::MessageDigest::sha256(), &key).unwrap();
+    signer.update(unsigned.as_bytes()).unwrap();
+    format!("{unsigned}.{}", encode(&signer.sign_to_vec().unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn policy_identity_and_durable_batch_quota_work_over_http() {
+    use batch_gateway_core::batches::{
+        contracts::{BatchInputTokensDetails, BatchOutputTokensDetails, BatchUsage},
+        model::{BatchId, RequestCounts},
+        ownership::{BatchOwnership as _, BatchResults, TerminalStatus, Transition, WorkerId},
+    };
+    use batch_gateway_postgres::batches::worker::PostgresWorkerCatalog;
+    let pg = Postgres::start().await;
+    let dir = TempDir::new();
+    // Exercise the shipped policy and budget documents. Replace only the test
+    // key material and quota size; production uses the guide's RS256/JWKS flow.
+    let mut policy: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../deploy/guides/praxis-quota/policy.yaml"
+    ))
+    .unwrap();
+    policy["plugins"][0]["config"]["trusted_issuers"][0]["algorithms"] =
+        serde_yaml::to_value(["HS256"]).unwrap();
+    policy["plugins"][0]["config"]["trusted_issuers"][0]["decoding_key"] = serde_yaml::to_value(
+        json!({"kind":"secret","secret":"quota-e2e-only-secret-with-at-least-32-bytes"}),
+    )
+    .unwrap();
+    let policy_path = dir.path().join("policy.yaml");
+    std::fs::write(&policy_path, serde_yaml::to_string(&policy).unwrap()).unwrap();
+    let configure = |port, admin_port, root: &Path| {
+        let mut config: serde_yaml::Value =
+            serde_yaml::from_str(&praxis_config(port, admin_port, &pg.url, root)).unwrap();
+        let filters = config["filter_chains"][0]["filters"]
+            .as_sequence_mut()
+            .unwrap();
+        filters.insert(
+            2,
+            serde_yaml::to_value(json!({"filter":"policy","config_path":policy_path})).unwrap(),
+        );
+        let mut budget: Value = serde_json::from_str(include_str!(
+            "../../../deploy/guides/praxis-quota/budget.json"
+        ))
+        .unwrap();
+        budget["batch_quota"] = json!({"capacity":100,"reserved_tokens":60,"window_seconds":3600});
+        for filter in filters.iter_mut() {
+            if filter["filter"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("batch_gateway_"))
+            {
+                filter
+                    .as_mapping_mut()
+                    .unwrap()
+                    .remove(serde_yaml::Value::String("tenancy".into()));
+                filter["policy_identity"] =
+                    serde_yaml::to_value(&budget["policy_identity"]).unwrap();
+                filter["batch_quota"] = serde_yaml::to_value(&budget["batch_quota"]).unwrap();
+            }
+        }
+        serde_yaml::to_string(&config).unwrap()
+    };
+    let mut praxis = Praxis::start_with(dir.path(), configure).await;
+    let alice = quota_token("alice", Some("acme"));
+    let bob = quota_token("bob", Some("acme"));
+    let other = quota_token("alice", Some("other"));
+    let request = |praxis: &Praxis, method, path: &str, token: &str| {
+        praxis
+            .client
+            .request(method, format!("{}{path}", praxis.base))
+            .bearer_auth(token)
+            .header("x-tenant-id", "forged")
+    };
+    let no_identity = praxis
+        .client
+        .get(format!("{}/v1/batches", praxis.base))
+        .header("x-tenant-id", "acme")
+        .header("x-gateway-token", PROXY_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(!no_identity.status().is_success());
+    let missing = request(
+        &praxis,
+        Method::GET,
+        "/v1/batches",
+        &quota_token("alice", None),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let upload = request(&praxis, Method::POST, "/v1/files", &alice)
+        .multipart(multipart::Form::new().text("purpose", "batch").part(
+            "file",
+            multipart::Part::bytes(INPUT).file_name("input.jsonl"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    let (status, _, file) = json_of(upload).await;
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert_eq!(
+        request(
+            &praxis,
+            Method::GET,
+            &format!("/v1/files/{}", file["id"].as_str().unwrap()),
+            &other
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let body = json!({"input_file_id":file["id"],"endpoint":"/v1/chat/completions","completion_window":"24h"});
+    let (status, _, first) = json_of(
+        request(&praxis, Method::POST, "/v1/batches", &alice)
+            .json(&body)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        request(&praxis, Method::POST, "/v1/batches", &bob)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(
+        request(&praxis, Method::GET, &format!("/v1/batches/{id}"), &other)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&praxis, Method::GET, &format!("/v1/batches/{id}"), &bob)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    // Stop the API entirely. The real worker catalog finalizes without a client
+    // poll or gateway callback, and the database trigger settles the charge.
+    praxis._child.kill().await.unwrap();
+    praxis._child.wait().await.unwrap();
+    let db = PostgresSettings {
+        ssl_mode: SslMode::Disable,
+        ..PostgresSettings::new(Secret::new(pg.url.clone()))
+    }
+    .connect()
+    .await
+    .unwrap();
+    let worker = PostgresWorkerCatalog::new(db, batches_table(DEFAULT_BATCHES_TABLE).unwrap());
+    let owned = worker
+        .claim(
+            &WorkerId::generate(&OpensslRandom).unwrap(),
+            Duration::from_secs(60),
+            1,
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(owned.info.id, id.parse::<BatchId>().unwrap());
+    worker
+        .transition(&owned.lease, &Transition::Start { total: 1 })
+        .await
+        .unwrap();
+    worker
+        .transition(&owned.lease, &Transition::Finalize)
+        .await
+        .unwrap();
+    worker
+        .transition(
+            &owned.lease,
+            &Transition::Finish {
+                status: TerminalStatus::Completed,
+                results: BatchResults {
+                    counts: RequestCounts {
+                        total: 1,
+                        completed: 1,
+                        failed: 0,
+                    },
+                    usage: Some(BatchUsage {
+                        input_tokens: 10,
+                        output_tokens: 0,
+                        total_tokens: 10,
+                        input_tokens_details: BatchInputTokensDetails { cached_tokens: 0 },
+                        output_tokens_details: BatchOutputTokensDetails {
+                            reasoning_tokens: 0,
+                        },
+                    }),
+                    ..BatchResults::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    praxis = Praxis::start_with(dir.path(), configure).await;
+    for _ in 0..3 {
+        let (status, _, batch) = json_of(
+            request(&praxis, Method::GET, &format!("/v1/batches/{id}"), &alice)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(batch["usage"]["total_tokens"], 10);
+    }
+    assert_eq!(
+        request(&praxis, Method::POST, "/v1/batches", &alice)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&praxis, Method::POST, "/v1/batches", &bob)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
     );
 }

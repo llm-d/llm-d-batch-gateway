@@ -5,14 +5,13 @@
 
 use std::time::Duration;
 
+use crate::identity::{OwnerResolver, PolicyIdentity};
 use batch_gateway_config::{
     secrets::{self, PROXY_TOKEN_VARIABLE, SHARED_SECRET_OVERRIDES, SecretError},
     sections::{ApiLimits, ServiceSettings, SharedConfig, SharedConfigError},
 };
-use batch_gateway_core::{
-    api::owner::Tenancy,
-    sealing::{SealingConfigError, sealer::EnvelopeSealer},
-};
+use batch_gateway_core::sealing::{SealingConfigError, sealer::EnvelopeSealer};
+use batch_gateway_postgres::batches::quota::BatchQuota;
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 
@@ -33,6 +32,11 @@ struct FilterConfig {
     /// Request limits.
     #[serde(default)]
     api: ApiLimits,
+    /// Durable batch token budget, enforced only at admission.
+    #[serde(default)]
+    batch_quota: Option<BatchQuota>,
+    #[serde(default)]
+    policy_identity: Option<PolicyIdentity>,
     /// The shared sections.
     #[serde(flatten)]
     shared: SharedConfig,
@@ -42,7 +46,8 @@ struct FilterConfig {
 #[derive(Debug)]
 pub(crate) struct FilterSettings {
     /// Owner resolution.
-    pub(crate) tenancy: Tenancy,
+    pub(crate) tenancy: OwnerResolver,
+    pub(crate) batch_quota: Option<BatchQuota>,
     /// Request limits.
     pub(crate) limits: RequestLimits,
     /// What the shared services are built from.
@@ -65,6 +70,8 @@ pub(crate) struct RequestLimits {
 /// The configuration of a filter entry is invalid.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigError {
+    #[error("{0}")]
+    Identity(&'static str),
     /// The YAML does not match the schema.
     #[error("parse configuration")]
     Parse(#[source] serde_yaml::Error),
@@ -153,12 +160,25 @@ impl FilterConfig {
             upload_body_limit: usize::try_from(shared.limits.upload_body_limit)
                 .map_err(|_overflow| ConfigError::SizeTooLarge("files.max_file_bytes"))?,
         };
-        let tenancy = self
-            .shared
-            .tenancy
-            .validate(&shared.pass_through_headers)
-            .map_err(ConfigError::Shared)?;
+        let tenancy = match self.policy_identity {
+            Some(identity) => {
+                identity.validate().map_err(ConfigError::Identity)?;
+                if self.shared.tenancy.default_tenant.is_some() {
+                    return Err(ConfigError::Identity(
+                        "policy_identity cannot be combined with a default tenant",
+                    ));
+                }
+                OwnerResolver::Policy(identity)
+            }
+            None => OwnerResolver::Header(
+                self.shared
+                    .tenancy
+                    .validate(&shared.pass_through_headers)
+                    .map_err(ConfigError::Shared)?,
+            ),
+        };
         Ok(FilterSettings {
+            batch_quota: self.batch_quota,
             tenancy,
             limits,
             services: shared.services,
@@ -236,6 +256,47 @@ sealing: {enabled: false}
     ) -> Result<FilterSettings, ConfigError> {
         let entry: Value = serde_yaml::from_str(yaml).unwrap();
         FilterSettings::parse(&entry, |variable| env.get(variable).cloned())
+    }
+
+    #[test]
+    fn policy_identity_and_quota_are_validated_without_a_proxy_token() {
+        for (name, extra, valid) in [
+            ("subject", "policy_identity: {issuer: issuer-a}", true),
+            (
+                "tenant",
+                "policy_identity: {issuer: issuer-a, tenant_claim: tenant_id}\nbatch_quota: {capacity: 100, reserved_tokens: 60, window_seconds: 60}",
+                true,
+            ),
+            ("empty issuer", "policy_identity: {issuer: ''}", false),
+            (
+                "empty claim",
+                "policy_identity: {issuer: issuer-a, tenant_claim: ''}",
+                false,
+            ),
+            (
+                "default tenant",
+                "policy_identity: {issuer: issuer-a}\ntenancy: {default_tenant: fallback}",
+                false,
+            ),
+            (
+                "zero reservation",
+                "policy_identity: {issuer: issuer-a}\nbatch_quota: {capacity: 100, reserved_tokens: 0, window_seconds: 60}",
+                false,
+            ),
+            (
+                "reservation above capacity",
+                "policy_identity: {issuer: issuer-a}\nbatch_quota: {capacity: 10, reserved_tokens: 60, window_seconds: 60}",
+                false,
+            ),
+            (
+                "unknown quota key",
+                "policy_identity: {issuer: issuer-a}\nbatch_quota: {capacity: 100, reserved_tokens: 60, window_seconds: 60, typo: true}",
+                false,
+            ),
+        ] {
+            let result = parse_with_exact_env(&format!("{MINIMAL}{extra}"), &HashMap::new());
+            assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
+        }
     }
 
     #[test]

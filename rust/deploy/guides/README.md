@@ -47,3 +47,6 @@ use the existing [cluster E2E runner](../README.md#end-to-end-on-a-gpu-cluster).
 That stack currently requests two GPUs for Qwen/Qwen2.5-32B-Instruct. It is separate
 from these guides, which reuse an existing inference deployment and provisioned
 backends.
+
+[Praxis batch quotas](praxis-quota/README.md) connects policy identity, durable reservations,
+worker usage settlement, network isolation and recovery.

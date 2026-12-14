@@ -281,5 +281,7 @@ Details and the configuration that limits each one are in the
   hop upstream, and whether the span is exported depends on praxis's own tracing. The worker's
   `process-batch` span then has a parent missing from the trace. Without that filter the
   client's own context is stored.
-- **No praxis `StateOwner`.** The owner comes from the trusted tenant header; the praxis
-  `state_owner` filter cannot be combined with these filters.
+- **Praxis ownership.** Header mode reads the trusted tenant header; do not place
+  `state_owner` before it because it strips those headers. Optional `policy_identity` reads
+  the authenticated policy identity directly and supports a separate durable batch budget;
+  see the [Praxis quota guide](../deploy/guides/praxis-quota/README.md).

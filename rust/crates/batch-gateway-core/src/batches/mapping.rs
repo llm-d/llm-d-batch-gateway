@@ -154,6 +154,12 @@ impl BatchServiceError {
                 ErrorType::InvalidRequestError,
                 None,
             ),
+            Self::Catalog(BatchCatalogError::QuotaExceeded) => (
+                429,
+                "Batch token quota exceeded. Retry after outstanding batches finish or the budget window advances.".to_owned(),
+                ErrorType::InvalidRequestError,
+                None,
+            ),
             Self::Catalog(BatchCatalogError::Backend(backend)) if is_transient(backend) => (
                 503,
                 "The service is temporarily unavailable. Retry the request.".to_owned(),
@@ -493,6 +499,12 @@ mod tests {
 
     #[test]
     fn catalog_errors_map_to_service_errors() {
+        assert_eq!(
+            BatchServiceError::from(BatchCatalogError::QuotaExceeded)
+                .to_http_error(None)
+                .status,
+            429
+        );
         assert!(matches!(
             BatchServiceError::from(BatchCatalogError::InvalidCursor),
             BatchServiceError::CursorNotFound

@@ -6,7 +6,6 @@ use std::{borrow::Cow, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use batch_gateway_core::{
     api::{
-        owner::{OwnerSource, Tenancy},
         response::ApiResponse,
         routes::{
             ApiFamily, MatchedRoute, Operation, RouteMatch, match_route, method_label,
@@ -20,12 +19,14 @@ use batch_gateway_core::{
 use bytes::Bytes;
 use http::{HeaderMap, header};
 use praxis_filter::{
-    BodyAccess, BodyMode, BodyRequirement, FilterAction, FilterError, HttpFilter, HttpFilterContext,
+    AuthenticatedIdentity, BodyAccess, BodyMode, BodyRequirement, FilterAction, FilterError,
+    HttpFilter, HttpFilterContext,
 };
 use tracing::Instrument as _;
 
 use crate::{
     config::{FilterSettings, RequestLimits},
+    identity::OwnerResolver,
     instrumentation::{RequestGuard, default_tenant_request},
     response::terminal,
     services::{FilterApi, Services, SharedServices},
@@ -54,7 +55,7 @@ pub(crate) struct BatchGatewayFilter {
     /// The API family served.
     family: ApiFamily,
     /// Owner resolution.
-    tenancy: Tenancy,
+    tenancy: OwnerResolver,
     /// Request limits.
     limits: RequestLimits,
     /// The services, shared with filters built from equal settings.
@@ -70,7 +71,7 @@ impl BatchGatewayFilter {
         settings: FilterSettings,
         shared: &SharedServices,
     ) -> Self {
-        let services = shared.get(settings.services, settings.sealer);
+        let services = shared.get(settings.services, settings.sealer, settings.batch_quota);
         Self {
             name,
             family,
@@ -105,9 +106,12 @@ impl BatchGatewayFilter {
     /// Answer a request of this filter's family.
     async fn answer(&self, ctx: &HttpFilterContext<'_>, route: MatchedRoute<'_>) -> ApiResponse {
         let headers = header_pairs(&ctx.request.headers);
-        let owner = match self.tenancy.resolve_with_source(&headers) {
-            Ok((owner, OwnerSource::TrustedHeader)) => owner,
-            Ok((owner, OwnerSource::DefaultTenant)) => {
+        let owner = match self
+            .tenancy
+            .resolve_with_source(&headers, ctx.extensions.get::<AuthenticatedIdentity>())
+        {
+            Ok((owner, false)) => owner,
+            Ok((owner, true)) => {
                 default_tenant_request();
                 owner
             }

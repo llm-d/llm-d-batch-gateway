@@ -320,4 +320,5 @@ A gateway policy engine such as Praxis can use this value to settle a tenant's t
 reservation after terminal completion. Admission still needs its own reservation or
 concurrency limit while usage is unknown. Settlement must be idempotent by trusted tenant
 and batch ID, must handle cancelled/expired/failed batches, and must not interpret omitted
-usage as zero. Automatic quota reservation and settlement are not implemented by this field.
+usage as zero. The [Praxis batch quota adapter](../deploy/guides/praxis-quota/README.md) implements this
+reservation/settlement path with a separate durable PostgreSQL budget.

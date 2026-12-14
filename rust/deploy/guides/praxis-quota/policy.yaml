@@ -1,0 +1,27 @@
+# Replace issuer, audience and JWKS URI with your identity provider.
+# tenant_id must be a verified organization claim, not user-editable profile data.
+engine_settings:
+  dispatch: policy
+plugins:
+  - name: batch-users
+    kind: identity/jwt
+    hooks: [identity.resolve]
+    on_error: fail
+    config:
+      header: Authorization
+      trusted_issuers:
+        - issuer: https://idp.example.com
+          audiences: [batch-api]
+          algorithms: [RS256]
+          decoding_key:
+            kind: jwks_url
+            url: https://idp.example.com/.well-known/jwks.json
+      claim_mapper: standard
+global:
+  authentication: [batch-users]
+  authorization:
+    pre_invocation:
+      - "require(authenticated)"
+  assertions:
+    request:
+      strip: [authorization, x-tenant-id, x-gateway-token]

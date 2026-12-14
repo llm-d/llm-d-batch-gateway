@@ -67,7 +67,41 @@ jobs:
       - name: Test cached progress metrics
         run: cargo test --locked -p batch-gateway --lib progress
       - name: Test progress clocks and migrations
-        run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations --test adoption --test worker_catalog
+        run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations --test adoption --test worker_catalog --test batch_catalog
+  praxis-quota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      BATCH_GATEWAY_TEST_POSTGRES_PORT: '5432'
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
+      - name: Install the repository Rust toolchain
+        run: rustup show
+      - name: Test adapter configuration and identity
+        run: cargo test --locked -p praxis-batch-filters --lib -- --test-threads=1
+      - name: Build Praxis with the batch adapter and policy engine
+        run: bash crates/praxis-batch-filters/tests/praxis-ai.sh build
+      - name: Test policy identity, quota and restart recovery through HTTP
+        run: >-
+          PRAXIS_AI_BIN="$PWD/target/praxis-ai/target/debug/praxis-ai"
+          cargo test --locked -p praxis-batch-filters --features praxis-e2e --test praxis_e2e
   alerts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -82,5 +116,7 @@ jobs:
           helm lint rust/deploy/chart/batch-gateway
           helm unittest rust/deploy/chart/batch-gateway
       - uses: astral-sh/setup-uv@v7
+      - name: Test embedded policy and budget rendering
+        run: python3 -m unittest discover -s rust/deploy/guides -p 'test_*.py'
       - name: Test rendered alert rules
         run: uv run rust/deploy/monitoring/test-rules.py --docker

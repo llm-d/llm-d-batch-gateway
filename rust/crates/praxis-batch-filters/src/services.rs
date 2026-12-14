@@ -15,6 +15,7 @@ use batch_gateway_core::{
     files::store::observed::{ObservedFileStore, StoreComponent},
     sealing::sealer::EnvelopeSealer,
 };
+use batch_gateway_postgres::batches::quota::BatchQuota;
 use tokio::sync::OnceCell;
 
 use crate::instrumentation::{self, FacadeStoreObserver};
@@ -42,6 +43,7 @@ pub(crate) type FilterApi = PostgresApi<ObservedFileStore<FacadeStoreObserver>>;
 pub(crate) struct Services {
     /// What the services are built from.
     settings: ServiceSettings,
+    quota: Option<BatchQuota>,
     /// The pass-through header sealer.
     sealer: EnvelopeSealer,
     /// The operations, once started.
@@ -52,9 +54,10 @@ pub(crate) struct Services {
 
 impl Services {
     /// Services built from `settings` once first used.
-    fn new(settings: ServiceSettings, sealer: EnvelopeSealer) -> Self {
+    fn new(settings: ServiceSettings, sealer: EnvelopeSealer, quota: Option<BatchQuota>) -> Self {
         Self {
             settings,
+            quota,
             sealer,
             api: OnceCell::new(),
             failed_at: Mutex::new(None),
@@ -99,9 +102,12 @@ impl Services {
     /// the metric families with the praxis recorder, which is installed by
     /// the time a request arrives.
     async fn start(&self) -> Result<Arc<FilterApi>, StartError> {
-        let services = ServiceSet::start(&self.settings)
+        let mut services = ServiceSet::start(&self.settings)
             .await
             .map_err(StartError::Services)?;
+        if let Some(quota) = &self.quota {
+            services.batch_catalog = services.batch_catalog.with_quota(quota.clone());
+        }
         let files = services
             .files_over(ObservedFileStore::new(
                 services.store.clone(),
@@ -133,17 +139,22 @@ pub(crate) struct SharedServices {
 impl SharedServices {
     /// The services for `settings`: the live ones built from equal settings,
     /// or new ones using `sealer`.
-    pub(crate) fn get(&self, settings: ServiceSettings, sealer: EnvelopeSealer) -> Arc<Services> {
+    pub(crate) fn get(
+        &self,
+        settings: ServiceSettings,
+        sealer: EnvelopeSealer,
+        quota: Option<BatchQuota>,
+    ) -> Arc<Services> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|services| services.strong_count() > 0);
         if let Some(services) = entries
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|services| services.settings == settings)
+            .find(|services| services.settings == settings && services.quota == quota)
         {
             return services;
         }
-        let services = Arc::new(Services::new(settings, sealer));
+        let services = Arc::new(Services::new(settings, sealer, quota));
         entries.push(Arc::downgrade(&services));
         services
     }
@@ -176,37 +187,59 @@ sealing: {enabled: false}
     fn equal_settings_share_services_until_every_holder_is_gone() {
         let shared = SharedServices::default();
         let first = settings(BASE);
-        let a = shared.get(first.services, first.sealer);
+        let a = shared.get(first.services, first.sealer, first.batch_quota);
         let second = settings(&format!(
             "{BASE}tenancy: {{header: x-other}}\napi: {{max_json_body_bytes: 7}}"
         ));
-        let b = shared.get(second.services, second.sealer);
+        let b = shared.get(second.services, second.sealer, second.batch_quota);
         assert!(
             Arc::ptr_eq(&a, &b),
             "filter-only settings must not split services"
         );
 
         let other = settings(&format!("{BASE}files: {{table: other_files}}"));
-        let c = shared.get(other.services, other.sealer);
+        let c = shared.get(other.services, other.sealer, other.batch_quota);
         assert!(!Arc::ptr_eq(&a, &c));
 
         let separate = SharedServices::default();
         let again = settings(BASE);
-        let d = separate.get(again.services, again.sealer);
+        let d = separate.get(again.services, again.sealer, again.batch_quota);
         assert!(!Arc::ptr_eq(&a, &d), "registries must not share services");
 
         drop((a, b));
         let fresh = settings(BASE);
-        let e = shared.get(fresh.services, fresh.sealer);
+        let e = shared.get(fresh.services, fresh.sealer, fresh.batch_quota);
         assert_eq!(Arc::strong_count(&e), 1);
         assert_eq!(shared.entries.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn different_quotas_do_not_share_services() {
+        let shared = SharedServices::default();
+        let plain = settings(BASE);
+        let a = shared.get(plain.services, plain.sealer, plain.batch_quota);
+        let limited = settings(&format!(
+            "{BASE}batch_quota: {{capacity: 100, reserved_tokens: 60, window_seconds: 60}}"
+        ));
+        let b = shared.get(limited.services, limited.sealer, limited.batch_quota);
+        assert!(!Arc::ptr_eq(&a, &b));
+        let same = settings(&format!(
+            "{BASE}batch_quota: {{capacity: 100, reserved_tokens: 60, window_seconds: 60}}"
+        ));
+        let c = shared.get(same.services, same.sealer, same.batch_quota);
+        assert!(Arc::ptr_eq(&b, &c));
+        let changed = settings(&format!(
+            "{BASE}batch_quota: {{capacity: 200, reserved_tokens: 60, window_seconds: 60}}"
+        ));
+        let d = shared.get(changed.services, changed.sealer, changed.batch_quota);
+        assert!(!Arc::ptr_eq(&b, &d));
     }
 
     #[tokio::test]
     async fn failed_starts_cool_down_instead_of_retrying_every_request() {
         let shared = SharedServices::default();
         let config = settings(BASE);
-        let services = shared.get(config.services, config.sealer);
+        let services = shared.get(config.services, config.sealer, config.batch_quota);
         let first = services.api().await.err().unwrap();
         assert!(
             matches!(

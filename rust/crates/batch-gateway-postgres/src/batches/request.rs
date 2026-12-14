@@ -21,7 +21,7 @@ use batch_gateway_core::{
     pagination::Page,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgExecutor, Row as _, postgres::PgRow, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, PgExecutor, Row as _, postgres::PgRow, types::Json};
 
 use crate::{
     batches::{
@@ -152,6 +152,48 @@ pub(crate) fn status(value: &str) -> Result<BatchStatus, CatalogBackendError> {
 /// randomized, and the first stored ciphertext is kept. Notifies
 /// [`CREATED_CHANNEL`] after the insert commits.
 pub(crate) async fn create_once(c: &PostgresBatchCatalog, batch: &NewBatch) -> Attempt<BatchInfo> {
+    let (record, inserted) = if let Some(quota) = &c.quota {
+        let mut tx =
+            c.db.pool()
+                .begin_with(crate::pool::BEGIN_REQUEST)
+                .await
+                .map_err(|e| c.backend_error(&e))?;
+        super::quota::lock(c, &mut tx, batch.owner.tenant_id()).await?;
+        let (record, inserted) = match create_on(c, batch, &mut tx).await? {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(error)),
+        };
+        if inserted && !super::quota::reserve(c, &mut tx, batch, quota).await? {
+            return Ok(Err(Domain::QuotaExceeded));
+        }
+        tx.commit().await.map_err(|e| c.backend_error(&e))?;
+        (record, inserted)
+    } else {
+        let mut connection =
+            c.db.pool()
+                .acquire()
+                .await
+                .map_err(|e| c.backend_error(&e))?;
+        match create_on(c, batch, &mut connection).await? {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(error)),
+        }
+    };
+    if inserted {
+        // Notification is best effort after commit; polling discovers the batch
+        // even if this connection or the client disappears here.
+        if let Ok(mut connection) = c.db.pool().acquire().await {
+            notify_committed(c, &mut *connection, CREATED_CHANNEL, &record.id).await;
+        }
+    }
+    Ok(Ok(record))
+}
+
+async fn create_on(
+    c: &PostgresBatchCatalog,
+    batch: &NewBatch,
+    connection: &mut PgConnection,
+) -> Attempt<(BatchInfo, bool)> {
     let window = to_i64(batch.completion_window.seconds(), "completion window")?;
     let metadata = batch
         .metadata
@@ -169,11 +211,6 @@ pub(crate) async fn create_once(c: &PostgresBatchCatalog, batch: &NewBatch) -> A
         .as_ref()
         .and_then(|trace| trace.tracestate())
         .map(|state| state.as_str());
-    let mut connection =
-        c.db.pool()
-            .acquire()
-            .await
-            .map_err(|e| c.backend_error(&e))?;
     let inserted = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO {} (id, tenant_id, owner_issuer, owner_subject, endpoint, input_file_id, \
                          completion_window, metadata, output_expires_after, pass_through_headers, \
@@ -201,8 +238,7 @@ pub(crate) async fn create_once(c: &PostgresBatchCatalog, batch: &NewBatch) -> A
     .map_err(|e| c.backend_error(&e))?;
     if let Some(row) = inserted {
         let record = record_from_row(&row)?;
-        notify_committed(c, &mut *connection, CREATED_CHANNEL, &record.id).await;
-        return Ok(Ok(record));
+        return Ok(Ok((record, true)));
     }
     let identical = sqlx::query(AssertSqlSafe(format!(
         "SELECT {RECORD_COLUMNS} FROM {} WHERE id = $1 AND tenant_id = $2 AND owner_issuer = $3 \
@@ -227,7 +263,7 @@ pub(crate) async fn create_once(c: &PostgresBatchCatalog, batch: &NewBatch) -> A
     .await
     .map_err(|e| c.backend_error(&e))?;
     match identical {
-        Some(row) => Ok(Ok(record_from_row(&row)?)),
+        Some(row) => Ok(Ok((record_from_row(&row)?, false))),
         None => Ok(Err(Domain::Conflict)),
     }
 }

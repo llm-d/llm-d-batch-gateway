@@ -1916,7 +1916,10 @@ async fn a_malformed_trace_context_is_dropped_on_claim() {
 
 #[tokio::test]
 async fn terminal_usage_is_atomic_persistent_and_fenced() {
-    let h = Harness::new().await;
+    let mut h = Harness::new().await;
+    h.batches = h
+        .batches
+        .with_quota(batch_gateway_postgres::batches::quota::BatchQuota::new(100, 20, 60).unwrap());
     let usage = BatchUsage {
         input_tokens: 10,
         input_tokens_details: BatchInputTokensDetails { cached_tokens: 3 },
@@ -1976,6 +1979,30 @@ async fn terminal_usage_is_atomic_persistent_and_fenced() {
                 }
             }
         };
+        if n == 1 {
+            // A failed ledger write must roll back terminal status and usage too.
+            h.exec(
+                "ALTER TABLE {b}_quota ADD CONSTRAINT reject_settlement CHECK (settled_at IS NULL)",
+            )
+            .await;
+            assert!(h.worker.transition(&lease, &transition).await.is_err());
+            let pending = h.batches.get(&h.alice, &bid(n)).await.unwrap().unwrap();
+            assert_eq!(
+                (pending.status, pending.usage),
+                (BatchStatus::Finalizing, None)
+            );
+            let charge: (String, bool) = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT charged_tokens::text, settled_at IS NULL FROM {}_quota WHERE batch_id = $1",
+                h.table()
+            )))
+            .bind(bid(n).as_str())
+            .fetch_one(&h.pg.pool)
+            .await
+            .unwrap();
+            assert_eq!(charge, ("20".into(), true));
+            h.exec("ALTER TABLE {b}_quota DROP CONSTRAINT reject_settlement")
+                .await;
+        }
         let done = h.worker.transition(&lease, &transition).await.unwrap();
         assert_eq!((done.status, done.usage), (status, Some(usage)));
         assert!(matches!(
@@ -1991,6 +2018,19 @@ async fn terminal_usage_is_atomic_persistent_and_fenced() {
                 .await,
             Err(OwnershipError::Lost)
         ));
+        let charge: (String, bool) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT charged_tokens::text, settled_at IS NOT NULL FROM {}_quota WHERE batch_id = $1",
+            h.table()
+        )))
+        .bind(bid(n).as_str())
+        .fetch_one(&h.pg.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            charge,
+            ("15".into(), true),
+            "terminal usage settles exactly once"
+        );
         let stored = h.batches.get(&h.alice, &bid(n)).await.unwrap().unwrap();
         assert_eq!((stored.status, stored.usage), (status, Some(usage)));
         let page = h
@@ -2008,5 +2048,85 @@ async fn terminal_usage_is_atomic_persistent_and_fenced() {
             page.data.iter().find(|b| b.id == bid(n)).unwrap().usage,
             Some(usage)
         );
+    }
+}
+
+#[tokio::test]
+async fn quota_unknown_usage_overage_and_window_expiry() {
+    use batch_gateway_postgres::batches::quota::BatchQuota;
+    for actual in [None, Some(150)] {
+        let mut h = Harness::new().await;
+        h.batches = h.batches.with_quota(BatchQuota::new(100, 60, 60).unwrap());
+        let lease = h.started(1, 1).await;
+        h.worker
+            .transition(&lease, &Transition::Finalize)
+            .await
+            .unwrap();
+        h.worker
+            .transition(
+                &lease,
+                &Transition::Finish {
+                    status: TerminalStatus::Completed,
+                    results: BatchResults {
+                        counts: RequestCounts {
+                            total: 1,
+                            completed: 1,
+                            failed: 0,
+                        },
+                        usage: actual.map(|total| BatchUsage {
+                            input_tokens: total,
+                            output_tokens: 0,
+                            total_tokens: total,
+                            input_tokens_details: BatchInputTokensDetails { cached_tokens: 0 },
+                            output_tokens_details: BatchOutputTokensDetails {
+                                reasoning_tokens: 0,
+                            },
+                        }),
+                        ..BatchResults::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let charged: String = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT charged_tokens::text FROM {}_quota",
+            h.table()
+        )))
+        .fetch_one(&h.pg.pool)
+        .await
+        .unwrap();
+        assert_eq!(charged, actual.unwrap_or(60).to_string());
+        let before: i64 =
+            sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {}", h.table())))
+                .fetch_one(&h.pg.pool)
+                .await
+                .unwrap();
+        // Exercise the normal service/catalog error instead of forcing another
+        // batch through the database. No usage is ever interpreted as free.
+        let mut next = NewBatch {
+            id: bid(2),
+            owner: h.alice.clone(),
+            endpoint: "/v1/chat/completions".parse().unwrap(),
+            input_file_id: fid(2),
+            completion_window: "24h".parse().unwrap(),
+            metadata: None,
+            output_expires_after: None,
+            sealed_headers: SealedBytes::from_stored(vec![]),
+            trace_context: None,
+        };
+        assert!(matches!(
+            h.batches.create(&next).await,
+            Err(batch_gateway_core::batches::catalog::BatchCatalogError::QuotaExceeded)
+        ));
+        let after: i64 =
+            sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {}", h.table())))
+                .fetch_one(&h.pg.pool)
+                .await
+                .unwrap();
+        assert_eq!(before, after);
+        h.exec("UPDATE {b}_quota SET settled_at = settled_at - 61")
+            .await;
+        next.id = bid(3);
+        h.batches.create(&next).await.unwrap();
     }
 }

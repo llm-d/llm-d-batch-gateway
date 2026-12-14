@@ -55,6 +55,9 @@ pub enum BatchCatalogError {
     /// The ID already exists with different fields.
     #[error("batch state conflict")]
     Conflict,
+    /// The gateway cannot reserve this batch's estimated token cost.
+    #[error("batch token quota exceeded")]
+    QuotaExceeded,
     /// The list cursor names no batch in the tenant scope.
     #[error("invalid batch list cursor")]
     InvalidCursor,

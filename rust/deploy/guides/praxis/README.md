@@ -170,3 +170,6 @@ first so compatible migrations are applied, then re-export Helm values, re-rende
 and apply the embedded resources. Restart the Deployment after changing Secret
 contents under the same name. For incompatible migrations, stop serving and
 follow the [schema upgrade procedure](../../../docs/operations.md#schema-migrations).
+
+For policy-authenticated tenants and durable token budgets, continue with the
+[Praxis batch quota guide](../praxis-quota/README.md).

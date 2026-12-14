@@ -7,6 +7,7 @@
 
 mod config;
 mod filter;
+mod identity;
 mod instrumentation;
 mod response;
 mod services;

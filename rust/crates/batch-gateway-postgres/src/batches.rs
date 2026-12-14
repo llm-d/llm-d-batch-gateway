@@ -6,6 +6,7 @@
 //! `request_cancel` and the reads are retried on retryable failures.
 
 pub mod notify;
+pub mod quota;
 mod request;
 pub mod schema;
 pub mod worker;
@@ -31,6 +32,7 @@ pub struct PostgresBatchCatalog {
     batches: TableName,
     /// Whether creates and cancellation requests send `NOTIFY`.
     notifications: bool,
+    quota: Option<quota::BatchQuota>,
 }
 
 impl PostgresBatchCatalog {
@@ -42,6 +44,7 @@ impl PostgresBatchCatalog {
             db,
             batches,
             notifications: true,
+            quota: None,
         }
     }
 
@@ -50,6 +53,14 @@ impl PostgresBatchCatalog {
     #[must_use]
     pub const fn with_notifications(mut self, notifications: bool) -> Self {
         self.notifications = notifications;
+        self
+    }
+
+    /// Enforce this per-tenant budget on creation. Reservations and batches
+    /// commit together; terminal worker writes settle them through migration 5.
+    #[must_use]
+    pub fn with_quota(mut self, quota: quota::BatchQuota) -> Self {
+        self.quota = Some(quota);
         self
     }
 
@@ -79,6 +90,7 @@ impl PostgresBatchCatalog {
 enum Domain {
     /// Maps to [`BatchCatalogError::Conflict`].
     Conflict,
+    QuotaExceeded,
     /// Maps to [`BatchCatalogError::InvalidCursor`].
     Cursor,
     /// Maps to [`BatchCatalogError::NotCancellable`].
@@ -93,6 +105,7 @@ type Attempt<T> = Result<Result<T, Domain>, CatalogBackendError>;
 fn finish<T>(result: Attempt<T>) -> Result<T, BatchCatalogError> {
     match result {
         Ok(Ok(value)) => Ok(value),
+        Ok(Err(Domain::QuotaExceeded)) => Err(BatchCatalogError::QuotaExceeded),
         Ok(Err(Domain::Conflict)) => Err(BatchCatalogError::Conflict),
         Ok(Err(Domain::Cursor)) => Err(BatchCatalogError::InvalidCursor),
         Ok(Err(Domain::NotCancellable(status))) => {

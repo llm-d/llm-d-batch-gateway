@@ -12,7 +12,11 @@ import json
 from pathlib import Path
 
 
-def render(values, mode, image, namespace):
+def render(values, mode, image, namespace, *, policy=None, budget=None):
+    if (policy is None) != (budget is None) or (policy is not None and mode != "praxis"):
+        raise ValueError("--policy and --budget must be used together in praxis mode")
+    if budget is not None and set(budget) != {"policy_identity", "batch_quota"}:
+        raise ValueError("budget must contain exactly policy_identity and batch_quota")
     config = values["config"]
     shared = {key: copy.deepcopy(config[key]) for key in
               ("tenancy", "postgres", "store", "files", "batches", "sealing")
@@ -22,6 +26,10 @@ def render(values, mode, image, namespace):
     name = f"batch-{mode}"
     if mode == "praxis":
         filters = [{"filter": "request_id"}, {"filter": "trace_context"}]
+        if policy is not None:
+            filters.append({"filter": "policy", "config_path": "/etc/batch-proxy/policy.yaml"})
+            shared.pop("tenancy", None)
+            shared.update(copy.deepcopy(budget))
         for kind in ("files", "batches"):
             filters.append({"filter": f"batch_gateway_{kind}",
                             "conditions": [{"when": {"path_prefix": f"/v1/{kind}"}}],
@@ -85,12 +93,13 @@ def render(values, mode, image, namespace):
                         "defaultMode": 288, "items": [{"key": ref["key"], "path": "value"}]}})
         mounts.append({"name": volume, "mountPath": path, "readOnly": True})
         env.append({"name": f"{variable}_FILE", "value": f"{path}/value"})
-    token = values["proxyToken"]
-    if not token["secretName"]:
-        raise ValueError("set proxyToken.secretName; this guide keeps tenant authentication enabled")
-    volumes.append({"name": "proxy-token", "secret": {"secretName": token["secretName"], "defaultMode": 288}})
-    mounts.append({"name": "proxy-token", "mountPath": token["mountPath"], "readOnly": True})
-    env.append({"name": "BATCH_GATEWAY_PROXY_TOKEN_FILE", "value": f"{token['mountPath']}/{token['key']}"})
+    if policy is None:
+        token = values["proxyToken"]
+        if not token["secretName"]:
+            raise ValueError("set proxyToken.secretName; this guide keeps tenant authentication enabled")
+        volumes.append({"name": "proxy-token", "secret": {"secretName": token["secretName"], "defaultMode": 288}})
+        mounts.append({"name": "proxy-token", "mountPath": token["mountPath"], "readOnly": True})
+        env.append({"name": "BATCH_GATEWAY_PROXY_TOKEN_FILE", "value": f"{token['mountPath']}/{token['key']}"})
     sealing = values["sealing"]
     volumes.append({"name": "sealing", "secret": {"secretName": sealing["secretName"], "defaultMode": 288}})
     mounts.append({"name": "sealing", "mountPath": sealing["mountPath"], "readOnly": True})
@@ -114,13 +123,16 @@ def render(values, mode, image, namespace):
     }
     if values.get("imagePullSecrets"):
         pod["imagePullSecrets"] = values["imagePullSecrets"]
+    data = {"config.json": json.dumps(proxy, indent=2)}
+    if policy is not None:
+        data["policy.yaml"] = policy
     return {"apiVersion": "v1", "kind": "List", "items": [
         {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta,
-         "data": {"config.json": json.dumps(proxy, indent=2)}},
+         "data": data},
         {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta,
          "spec": {"replicas": 1, "selector": {"matchLabels": labels},
                   "template": {"metadata": {"labels": labels, "annotations": {
-                      "checksum/config": hashlib.sha256(json.dumps(proxy, sort_keys=True).encode()).hexdigest()}},
+                      "checksum/config": hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()}},
                       "spec": pod}}},
         {"apiVersion": "v1", "kind": "Service", "metadata": meta,
          "spec": {"type": "ClusterIP", "selector": labels,
@@ -134,9 +146,13 @@ def main():
     parser.add_argument("--values", required=True, type=Path)
     parser.add_argument("--image", required=True)
     parser.add_argument("--namespace", required=True)
+    parser.add_argument("--policy", type=Path)
+    parser.add_argument("--budget", type=Path)
     args = parser.parse_args()
     values = json.loads(args.values.read_text())
-    print(json.dumps(render(values, args.mode, args.image, args.namespace), indent=2))
+    print(json.dumps(render(values, args.mode, args.image, args.namespace,
+                            policy=args.policy.read_text() if args.policy else None,
+                            budget=json.loads(args.budget.read_text()) if args.budget else None), indent=2))
 
 
 if __name__ == "__main__":
