@@ -1093,3 +1093,31 @@ async fn quota_admission_is_atomic_across_replicas_and_idempotent_on_retry() {
         .with_quota(BatchQuota::new(100, 40, 60).unwrap());
     restarted.create(&new_batch(32, &alice)).await.unwrap();
 }
+
+#[tokio::test]
+async fn archived_quota_charges_survive_deleted_batch_metadata() {
+    use batch_gateway_postgres::batches::quota::BatchQuota;
+    let pg = Postgres::start().await;
+    let c = catalog(&pg)
+        .await
+        .with_quota(BatchQuota::new(100, 60, 60).unwrap());
+    let alice = owner("quota-tenant", "alice");
+    exec(&pg, &c, "INSERT INTO {b}_quota_history VALUES ('deleted-go-batch','quota-tenant',60,60,floor(extract(epoch FROM now()))::bigint)").await;
+    assert!(matches!(
+        c.create(&new_batch(1, &alice)).await,
+        Err(BatchCatalogError::QuotaExceeded)
+    ));
+    assert!(c.get(&alice, &bid(1)).await.unwrap().is_none());
+    exec(
+        &pg,
+        &c,
+        "UPDATE {b}_quota_history SET settled_at=settled_at-61",
+    )
+    .await;
+    c.create(&new_batch(1, &alice)).await.unwrap();
+    c.create(&new_batch(1, &alice)).await.unwrap();
+    assert!(matches!(
+        c.create(&new_batch(2, &alice)).await,
+        Err(BatchCatalogError::QuotaExceeded)
+    ));
+}

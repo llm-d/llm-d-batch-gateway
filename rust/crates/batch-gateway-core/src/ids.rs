@@ -56,6 +56,20 @@ pub fn is_token(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether a public identifier suffix is a canonical lowercase UUID written by Go.
+/// Private storage and dispatch tokens continue to require [`is_token`].
+#[must_use]
+pub fn is_go_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+
 /// Lowercase hex ASCII byte for a 4-bit nibble (`0..16`).
 #[inline]
 pub(crate) const fn hex_nibble(nibble: u8) -> u8 {
@@ -85,6 +99,31 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use crate::ids::{OpensslRandom, TOKEN_HEX_LEN, hex, is_token, random_token};
+
+    #[test]
+    fn go_uuids_are_accepted_only_as_public_identifiers() {
+        for (value, valid) in [
+            ("01234567-89ab-4def-8123-456789abcdef", true),
+            ("0123456789ab4def8123456789abcdef", false),
+            ("01234567-89AB-4def-8123-456789abcdef", false),
+            ("../34567-89ab-4def-8123-456789abcdef", false),
+        ] {
+            assert_eq!(super::is_go_uuid(value), valid);
+            if valid {
+                assert!(!super::is_token(value));
+                assert!(
+                    format!("file_{value}")
+                        .parse::<crate::files::model::FileId>()
+                        .is_ok()
+                );
+                assert!(
+                    format!("batch_{value}")
+                        .parse::<crate::batches::model::BatchId>()
+                        .is_ok()
+                );
+            }
+        }
+    }
 
     #[test]
     fn tokens_are_fresh_lowercase_hex() {

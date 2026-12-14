@@ -27,6 +27,8 @@ func TestParseAfter(t *testing.T) {
 		wantErr    bool
 	}{
 		{name: "empty", after: ""},
+		{name: "migrated Rust file", after: "file-0123456789abcdef0123456789abcdef", wantID: "file-0123456789abcdef0123456789abcdef"},
+		{name: "malformed Rust file", after: "file-0123456789abcdef0123456789abcdeg", wantErr: true},
 		{name: "zero offset", after: "0"},
 		{name: "integer offset", after: "42", wantOffset: 42},
 		{name: "object id", after: "file_0a6abd39-1111-2222-3333-444455556666", wantID: "file_0a6abd39-1111-2222-3333-444455556666"},

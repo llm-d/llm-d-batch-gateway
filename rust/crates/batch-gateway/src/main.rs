@@ -9,6 +9,7 @@ use batch_gateway::{
     migrate::{self, Mode, Outcome},
     shutdown,
     telemetry::{self, Telemetry},
+    transfer::{self, Destination},
 };
 use clap::{CommandFactory as _, Parser, Subcommand, error::ErrorKind};
 
@@ -35,6 +36,21 @@ struct Args {
 /// Commands besides serving.
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Transfer drained state between Go and Rust; validates without writing unless --apply.
+    Transfer {
+        /// Destination implementation.
+        #[arg(long, value_enum)]
+        to: Destination,
+        /// Commit after validation. Stop every API, worker and GC first.
+        #[arg(long)]
+        apply: bool,
+        /// Acknowledge that Go will run without batch token-budget enforcement.
+        #[arg(long)]
+        disable_batch_quota: bool,
+        /// Charge per Go-period batch with missing usage when restoring Rust quotas.
+        #[arg(long)]
+        unknown_usage_tokens: Option<u64>,
+    },
     /// Apply pending schema migrations to the configured tables and exit.
     /// Exits 0 when the schema is current, 1 on error, and 3 when
     /// `--dry-run`, `--verify` or `--status` find migrations pending.
@@ -78,6 +94,25 @@ fn main() -> anyhow::Result<ExitCode> {
         .enable_all()
         .build()
         .context("start the Tokio runtime")?;
+    if let Some(Command::Transfer {
+        to,
+        apply,
+        disable_batch_quota,
+        unknown_usage_tokens,
+    }) = &args.command
+    {
+        let options = transfer::Options {
+            to: *to,
+            apply: *apply,
+            disable_batch_quota: *disable_batch_quota,
+            unknown_usage_tokens: *unknown_usage_tokens,
+        };
+        let report = runtime
+            .block_on(transfer::run(&config, &options))
+            .context("transfer state")?;
+        serde_json::to_writer_pretty(std::io::stdout().lock(), &report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(Command::Migrate {
         dry_run,
         verify,

@@ -35,7 +35,7 @@ use crate::{
 pub const HISTORY_TABLE: &str = "batch_gateway_migrations";
 
 /// The highest migration number this binary knows.
-pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(5);
+pub const LATEST_MIGRATION: MigrationNumber = MigrationNumber(6);
 
 /// The advisory lock key of a migration run, with the current schema as the
 /// second key.
@@ -179,6 +179,14 @@ pub const MIGRATIONS: &[Migration] = &[
         compatibility: Compatibility::Compatible,
         execution: Execution::Transaction,
         steps: crate::batches::quota::migration,
+    },
+    Migration {
+        number: MigrationNumber(6),
+        name: "batch_quota_history",
+        // Older quota readers would omit preserved Go-period charges.
+        compatibility: Compatibility::Breaking,
+        execution: Execution::Transaction,
+        steps: crate::batches::quota::history_migration,
     },
 ];
 
@@ -432,6 +440,9 @@ pub struct SchemaVersion {
 /// The schema does not suit this binary.
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaCheckError {
+    /// A completed handoff made the Go catalogs authoritative.
+    #[error("Rust catalogs are inactive after handoff to Go")]
+    HandoffToGo,
     /// No migration is recorded for the tables.
     #[error(
         "no migration is recorded for tables `{files}` and `{batches}`; run `batch-gateway migrate`"
@@ -516,6 +527,19 @@ pub async fn check(
     db: &Database,
     tables: &SchemaTables,
 ) -> Result<SchemaVersion, SchemaCheckError> {
+    let journal: bool =
+        sqlx::query_scalar("SELECT to_regclass('batch_gateway_handoff') IS NOT NULL")
+            .fetch_one(db.pool())
+            .await
+            .map_err(SchemaCheckError::Database)?;
+    if journal {
+        let inactive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM batch_gateway_handoff WHERE active_side = 'go' AND files_table = $1 AND batches_table = $2)")
+            .bind(tables.files.as_str()).bind(tables.batches.as_str())
+            .fetch_one(db.pool()).await.map_err(SchemaCheckError::Database)?;
+        if inactive {
+            return Err(SchemaCheckError::HandoffToGo);
+        }
+    }
     let sql = format!(
         "SELECT number, min_compatible FROM {HISTORY_TABLE} \
          WHERE files_table = '{files}' AND batches_table = '{batches}' \
@@ -1016,7 +1040,8 @@ mod tests {
                     row(3, 1, &t),
                     row(4, 1, &t),
                     row(5, 1, &t),
-                    row(6, 6, &t)
+                    row(6, 6, &t),
+                    row(7, 7, &t)
                 ],
                 &t
             ),

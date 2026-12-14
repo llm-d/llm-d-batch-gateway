@@ -417,7 +417,8 @@ async fn assert_adopted(pg: &Postgres, tables: &SchemaTables, legacy: LegacySche
             (2, None),
             (3, None),
             (4, None),
-            (5, None)
+            (5, None),
+            (6, None)
         ]
     );
     migrations::check(&pg.db, tables).await.unwrap();
@@ -533,7 +534,8 @@ async fn every_earlier_schema_is_adopted_without_losing_rows() {
                 MIGRATIONS[1].number,
                 MIGRATIONS[2].number,
                 MIGRATIONS[3].number,
-                MIGRATIONS[4].number
+                MIGRATIONS[4].number,
+                MIGRATIONS[5].number
             ],
             "{legacy}: the baseline is recorded, not run"
         );

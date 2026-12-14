@@ -57,8 +57,8 @@ the worker role). The chart sets `compat` from its top-level `compat` value.
 | `gc.interval` | `60` | `3600` | Fewer gc passes. Expired and deleted files, abandoned uploads and stranded ledgers are cleaned up later, and deleted bytes stay in the store and count against the quota longer. |
 
 `compat: go` does not make stored state readable by Go. A direct Rust-to-Go binary
-rollback is unsupported; see [Go rollback](runbooks/go-rollback.md) for the local test,
-observed failures and cutover requirements.
+rollback is unsupported; use the [drained Go/Rust transfer](runbooks/go-rollback.md)
+for bidirectional state migration and quota handling.
 
 `compat: go` does not change:
 
@@ -490,7 +490,7 @@ history or catalogs. An additive Rust migration does not establish compatibility
 
 A binary supports migrations up to its latest, K. The database is at D, the highest applied
 migration, whose row records `min_compatible`, M: the number of the latest breaking migration at
-or below D. A serving process reads D and M in one query at start and on each `/ready`:
+or below D. A serving process checks the handoff marker and reads D and M at start and on each `/ready`:
 
 - D = K: serves.
 - D > K and M ≤ K: every migration it lacks is compatible; it serves (a `debug` log line notes
@@ -504,6 +504,10 @@ So the previous release keeps serving while every migration of the new one is co
 A release with a breaking migration needs every pod of the previous release stopped first. There
 are no down migrations; roll back the binary alone only while every migration it lacks is
 compatible, otherwise restore the database.
+
+Migration 6 (`batch_quota_history`) is breaking even though its DDL adds a table: older
+quota readers would omit charges preserved through a Go period. Stop all older Rust processes
+before applying it. Use current binaries for the [Go/Rust transfer](runbooks/go-rollback.md).
 
 ### Credentials and grants
 

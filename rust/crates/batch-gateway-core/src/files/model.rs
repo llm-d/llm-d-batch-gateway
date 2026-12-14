@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     files::contracts::{FilePurpose, InvalidField, UploadPurpose},
-    ids::{RandomError, RandomSource, is_token, random_token},
+    ids::{RandomError, RandomSource, is_go_uuid, is_token, random_token},
     pagination::{Page, SortOrder},
 };
 
@@ -22,7 +22,7 @@ pub type FileStream<E> = BoxStream<'static, Result<Bytes, E>>;
 /// Prefix of every public file identifier.
 const FILE_ID_PREFIX: &str = "file-";
 
-/// Public file identifier: `file-` followed by 32 lowercase hex characters.
+/// Public file identifier: a native `file-` token or a preserved Go `file_` UUID.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct FileId(String);
@@ -48,9 +48,10 @@ impl FromStr for FileId {
     type Err = InvalidFileId;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.strip_prefix(FILE_ID_PREFIX) {
-            Some(token) if is_token(token) => Ok(Self(value.to_owned())),
-            _ => Err(InvalidFileId),
+        if valid_id(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(InvalidFileId)
         }
     }
 }
@@ -59,11 +60,17 @@ impl TryFrom<String> for FileId {
     type Error = InvalidFileId;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.strip_prefix(FILE_ID_PREFIX) {
-            Some(token) if is_token(token) => Ok(Self(value)),
-            _ => Err(InvalidFileId),
+        if valid_id(&value) {
+            Ok(Self(value))
+        } else {
+            Err(InvalidFileId)
         }
     }
+}
+
+fn valid_id(value: &str) -> bool {
+    value.strip_prefix(FILE_ID_PREFIX).is_some_and(is_token)
+        || value.strip_prefix("file_").is_some_and(is_go_uuid)
 }
 
 impl From<FileId> for String {

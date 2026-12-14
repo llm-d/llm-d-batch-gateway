@@ -2,10 +2,10 @@ name: Rust recovery failpoints
 
 on:
   pull_request:
-    paths: ['rust/**', '.github/workflows/ci-rust-failpoints.yml']
+    paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
   push:
     branches: [rust-rewrite]
-    paths: ['rust/**', '.github/workflows/ci-rust-failpoints.yml']
+    paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
   workflow_dispatch:
 
 permissions:
@@ -68,6 +68,37 @@ jobs:
         run: cargo test --locked -p batch-gateway --lib progress
       - name: Test progress clocks and migrations
         run: cargo test --locked -p batch-gateway-postgres --test progress --test migrations --test adoption --test worker_catalog --test batch_catalog
+  go-rust-migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Build the Rust migration binary
+        working-directory: rust
+        run: cargo build --locked -p batch-gateway --bin batch-gateway
+      - name: Test drained Go and Rust round trips
+        run: >-
+          BATCH_GATEWAY_RUST_BIN="$PWD/rust/target/debug/batch-gateway"
+          go test ./internal/apiserver/common ./internal/apiserver/server
+          -run 'TestGoRustStateMigration|TestParseAfter' -count=1 -v
   praxis-quota:
     runs-on: ubuntu-latest
     timeout-minutes: 45

@@ -1,5 +1,11 @@
 # Batch token quotas with Praxis policy
 
+For a Go downgrade, explicitly disable budget enforcement using the
+[Go/Rust migration runbook](../../../docs/runbooks/go-rollback.md). Prior charges and Go-period
+usage survive the return to Rust. Schema migration 6 requires stopping older Rust adapters
+before upgrading, because their quota readers do not include retained history.
+
+
 This guide connects the Praxis Policy Engine's authenticated identity to a separate,
 durable batch token budget. It builds on the [Praxis deployment guide](../praxis/README.md).
 The budget is held in PostgreSQL and survives gateway restarts, worker takeovers and repeated
@@ -114,10 +120,12 @@ Follow the [standalone prerequisites](../batch-serving/README.md#deploy), then b
 from this revision. The pinned Praxis standard build includes the policy engine. Stock
 Praxis images lack the batch filters.
 
-1. Upgrade the worker/GC image from this revision and run the chart's migration init
-   containers. Migration **5 (`batch_quota`)** adds the reservation ledger and settlement
-   trigger. The migration is additive; older workers settle unknown usage at the original
-   estimate. For exact totals, run workers containing migration 4's usage support or later.
+1. Stop older Rust API, adapter, worker and GC processes before upgrading to this revision
+   and running the chart's migration init containers. Migration **5 (`batch_quota`)** adds
+   reservations and settlement; migration **6 (`batch_quota_history`)** preserves charges
+   across Go cutovers and raises the minimum compatible Rust schema to 6. Upgrade all Rust
+   processes before restarting them. Current workers record exact usage when available;
+   unknown usage retains its reservation.
 2. Disable the chart's standalone API and close alternate unmetered API paths. Quota policy
    is configured in the Praxis adapter, so an independently exposed API without that policy
    would bypass admission. Keep worker and GC running against the same database and byte store.

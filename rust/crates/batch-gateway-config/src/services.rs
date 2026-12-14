@@ -179,8 +179,11 @@ impl ServiceSet {
     }
 }
 
-/// Open the configured byte store.
-fn open_store(settings: &ServiceSettings) -> Result<ObjectStoreFileStore, ServiceSetError> {
+/// Open the configured byte store without connecting to the catalogs.
+///
+/// # Errors
+/// Returns a configuration or storage initialization error.
+pub fn open_store(settings: &ServiceSettings) -> Result<ObjectStoreFileStore, ServiceSetError> {
     match &settings.store {
         StoreConfig::Filesystem(local) => {
             let stale_after = settings

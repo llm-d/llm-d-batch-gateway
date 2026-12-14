@@ -40,6 +40,19 @@ func ParseAfter(after, idPrefix string) (offset int, afterID string, err error) 
 		}
 		return offset, "", nil
 	}
+	// Migrated Rust files retain their original file- identifiers.
+	if idPrefix == "file_" && strings.HasPrefix(after, "file-") && len(after) == 37 {
+		valid := true
+		for _, b := range after[5:] {
+			if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return 0, after, nil
+		}
+	}
 	if strings.HasPrefix(after, idPrefix) && len(after) > len(idPrefix) {
 		return 0, after, nil
 	}

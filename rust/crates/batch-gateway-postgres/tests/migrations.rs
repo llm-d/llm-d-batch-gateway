@@ -135,6 +135,7 @@ async fn a_fresh_schema_is_migrated_once_by_concurrent_runs() {
             (3, "durable_progress_timestamps".to_owned(), 1, None),
             (4, "batch_usage".to_owned(), 1, None),
             (5, "batch_quota".to_owned(), 1, None),
+            (6, "batch_quota_history".to_owned(), 6, None),
         ]
     );
     let status = migrations::status(&pg.db, &tables).await.unwrap();
@@ -188,7 +189,7 @@ async fn a_fresh_schema_is_migrated_once_by_concurrent_runs() {
         migrations::check(&pg.db, &tables).await.unwrap(),
         SchemaVersion {
             database: LATEST_MIGRATION,
-            min_compatible: MIGRATIONS[0].number,
+            min_compatible: LATEST_MIGRATION,
         }
     );
     assert!(
@@ -267,14 +268,14 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
         &pg.pool,
         &tables,
         "INSERT INTO {h} (files_table, batches_table, number, name, checksum, min_compatible) \
-         VALUES ('{f}', '{b}', 6, 'from_the_future', 'aa', 1)",
+         VALUES ('{f}', '{b}', 7, 'from_the_future', 'aa', 6)",
     )
     .await;
     let version = migrations::check(&pg.db, &tables).await.unwrap();
-    assert_eq!(version.database.get(), 6);
+    assert_eq!(version.database.get(), 7);
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
     assert!(report.applied.is_empty());
-    assert_eq!(report.status.database().map(|n| n.get()), Some(6));
+    assert_eq!(report.status.database().map(|n| n.get()), Some(7));
     assert!(
         migrations::verify(&pg.db, &tables)
             .await
@@ -285,7 +286,7 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
     exec(
         &pg.pool,
         &tables,
-        "UPDATE {h} SET min_compatible = 6 WHERE number = 6",
+        "UPDATE {h} SET min_compatible = 7 WHERE number = 7",
     )
     .await;
     let error = migrations::check(&pg.db, &tables).await.unwrap_err();
@@ -293,11 +294,11 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
         matches!(
             error,
             SchemaCheckError::TooNew { database, min_compatible, supported }
-                if database.get() == 6 && min_compatible.get() == 6 && supported == LATEST_MIGRATION
+                if database.get() == 7 && min_compatible.get() == 7 && supported == LATEST_MIGRATION
         ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("supports up to 0005"), "{error}");
+    assert!(error.to_string().contains("supports up to 0006"), "{error}");
     for error in [
         migrations::apply(&pg.db, &tables).await.unwrap_err(),
         migrations::status(&pg.db, &tables).await.unwrap_err(),
@@ -313,8 +314,8 @@ async fn a_database_behind_the_binary_is_refused_until_migrated() {
     exec(
         &pg.pool,
         &tables,
-        "DROP TRIGGER {b}_quota_trg ON {b}; DROP FUNCTION {b}_quota_fn(); DROP TABLE {b}_quota; \
-         DELETE FROM {h} WHERE files_table = '{f}' AND number = 5",
+        "DROP TRIGGER {b}_quota_trg ON {b}; DROP FUNCTION {b}_quota_fn(); DROP TABLE {b}_quota; DROP TABLE {b}_quota_history; \
+         DELETE FROM {h} WHERE files_table = '{f}' AND number >= 5",
     )
     .await;
     let error = migrations::check(&pg.db, &tables).await.unwrap_err();
@@ -335,10 +336,10 @@ async fn a_database_behind_the_binary_is_refused_until_migrated() {
             .iter()
             .map(|migration| migration.name)
             .collect::<Vec<_>>(),
-        ["batch_quota"]
+        ["batch_quota", "batch_quota_history"]
     );
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
-    assert_eq!(report.applied.len(), 1);
+    assert_eq!(report.applied.len(), 2);
     migrations::check(&pg.db, &tables).await.unwrap();
 
     exec(
@@ -364,7 +365,7 @@ async fn an_invalid_index_left_by_a_failed_build_is_rebuilt() {
         &pg.pool,
         &tables,
         &format!(
-            "DROP TRIGGER {{b}}_quota_trg ON {{b}}; DROP FUNCTION {{b}}_quota_fn(); DROP TABLE {{b}}_quota; \
+            "DROP TRIGGER {{b}}_quota_trg ON {{b}}; DROP FUNCTION {{b}}_quota_fn(); DROP TABLE {{b}}_quota; DROP TABLE {{b}}_quota_history; \
              DROP TRIGGER {{b}}_progress_trg ON {{b}}; DROP FUNCTION {{b}}_progress_fn(); \
              DROP TRIGGER {{f}}_cleanup_trg ON {{f}}; DROP FUNCTION {{f}}_cleanup_fn(); \
              ALTER TABLE {{b}} DROP COLUMN usage; ALTER TABLE {{b}} DROP COLUMN last_progress_at; ALTER TABLE {{f}} DROP COLUMN cleanup_since; \
@@ -398,7 +399,7 @@ async fn an_invalid_index_left_by_a_failed_build_is_rebuilt() {
     assert!(!valid().await, "the failed build leaves an invalid index");
 
     let report = migrations::apply(&pg.db, &tables).await.unwrap();
-    assert_eq!(report.applied.len(), 4);
+    assert_eq!(report.applied.len(), 5);
     assert!(valid().await);
     let definition: String = sqlx::query_scalar("SELECT pg_get_indexdef(to_regclass($1))")
         .bind(&order)

@@ -13,3 +13,6 @@ pub mod observability;
 pub mod progress;
 pub mod shutdown;
 pub mod telemetry;
+
+/// Offline Go/Rust state handoff.
+pub mod transfer;

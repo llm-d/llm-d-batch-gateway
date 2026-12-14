@@ -13,14 +13,14 @@ use crate::{
         metadata::Metadata,
     },
     files::model::{FileExpiration, FileId},
-    ids::{RandomError, RandomSource, is_token, random_token},
+    ids::{RandomError, RandomSource, is_go_uuid, is_token, random_token},
     pagination::Page,
 };
 
 /// Prefix of every public batch identifier.
 const BATCH_ID_PREFIX: &str = "batch_";
 
-/// Public batch identifier: `batch_` followed by 32 lowercase hex characters.
+/// Public batch identifier: `batch_` followed by a native token or preserved Go UUID.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct BatchId(String);
@@ -47,7 +47,7 @@ impl FromStr for BatchId {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.strip_prefix(BATCH_ID_PREFIX) {
-            Some(token) if is_token(token) => Ok(Self(value.to_owned())),
+            Some(token) if is_token(token) || is_go_uuid(token) => Ok(Self(value.to_owned())),
             _ => Err(InvalidBatchId),
         }
     }
@@ -58,7 +58,7 @@ impl TryFrom<String> for BatchId {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.strip_prefix(BATCH_ID_PREFIX) {
-            Some(token) if is_token(token) => Ok(Self(value)),
+            Some(token) if is_token(token) || is_go_uuid(token) => Ok(Self(value)),
             _ => Err(InvalidBatchId),
         }
     }
@@ -370,7 +370,6 @@ mod tests {
             "batch_0123456789abcdef0123456789abcde",
             "batch_0123456789abcdef0123456789abcdef0",
             "file-0123456789abcdef0123456789abcdef",
-            "batch_00000000-0000-0000-0000-000000000000",
             "batch_abc123",
             "Batch_0123456789abcdef0123456789abcdef",
         ] {

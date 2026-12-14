@@ -94,7 +94,7 @@ pub(crate) async fn reserve(
     // Unknown terminal usage keeps the original reservation; it is never free.
     let allowed: bool = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COALESCE(sum(charged_tokens), 0) + $2::bigint::numeric <= $3::bigint::numeric \
-         FROM {}_quota WHERE tenant_id = $1 AND (settled_at IS NULL OR settled_at > {CLOCK} - $4)",
+         FROM (SELECT tenant_id, charged_tokens, settled_at FROM {0}_quota UNION ALL SELECT tenant_id, charged_tokens, settled_at FROM {0}_quota_history) charges WHERE tenant_id = $1 AND (settled_at IS NULL OR settled_at > {CLOCK} - $4)",
         c.batches
     )))
     .bind(batch.owner.tenant_id())
@@ -149,21 +149,33 @@ CREATE TRIGGER {b}_quota_trg AFTER UPDATE OF status ON {b}
     ))]
 }
 
+pub(crate) fn history_migration(tables: &SchemaTables) -> Vec<Step> {
+    let b = &tables.batches;
+    vec![Step::Sql(format!(
+        "CREATE TABLE {b}_quota_history (batch_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, reserved_tokens BIGINT NOT NULL CHECK (reserved_tokens > 0), charged_tokens NUMERIC NOT NULL CHECK (charged_tokens >= 0), settled_at BIGINT NOT NULL); CREATE INDEX {b}_qhist_ix ON {b}_quota_history (tenant_id, settled_at)"
+    ))]
+}
+
 pub(crate) fn contracts(tables: &SchemaTables) -> Vec<(String, ExpectedTable)> {
-    vec![(
-        format!("{}_quota", tables.batches),
-        ExpectedTable {
-            columns: &[
-                "batch_id",
-                "tenant_id",
-                "reserved_tokens",
-                "charged_tokens",
-                "settled_at",
-            ],
-            primary_key: &["batch_id"],
-            unique_indexes: &[],
-        },
-    )]
+    ["quota", "quota_history"]
+        .into_iter()
+        .map(|suffix| {
+            (
+                format!("{}_{suffix}", tables.batches),
+                ExpectedTable {
+                    columns: &[
+                        "batch_id",
+                        "tenant_id",
+                        "reserved_tokens",
+                        "charged_tokens",
+                        "settled_at",
+                    ],
+                    primary_key: &["batch_id"],
+                    unique_indexes: &[],
+                },
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
