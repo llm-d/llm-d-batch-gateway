@@ -131,6 +131,7 @@ An `s3://` reference into the gateway's files bucket must sit under the batch te
 | Key | Default | Description |
 | --- | ------- | ----------- |
 | `processor.config.resumable.leaseDuration` | `"5m"` | Ownership lease an activated batch holds in PostgreSQL; the owning processor renews it at half this interval. |
+| `processor.config.resumable.recoveryWindow` | `"5m"` | How long a resumed batch waits for a claimed in-flight result on the previous processor’s route before resubmitting that request. |
 | `processor.config.resumable.checkpointConcurrency` | `64` | Bounds the parallel result checkpoints (one object-store PUT plus entry commits each) within one batch; a processor can hold `numWorkers` times this many. Tune it to the object store and the database: lower it when the object store throttles, and note that the resumable PostgreSQL pool caps the entry commits. |
 | `processor.config.resumable.finalizeConcurrency` | `16` | Bounds the parallel result-object fetches during resumable finalization. |
 | `processor.config.resumable.finalizeTimeout` | `"30m"` | Budget for one resumable finalization attempt. |
@@ -234,8 +235,7 @@ Redis; for SQL transport, use `sql-quota` instead of `redis-quota` when a
 database-backed quota is needed. See the [llm-d-async dispatch gate reference](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-gates.md)
 for the supported gate types and parameters.
 
-Quota gates (`redis-quota`, and `sql-quota`, which is on llm-d-async `main`
-but not yet in a release) identify the tenant from request metadata
+Quota gates (`redis-quota` and `sql-quota`) identify the tenant from request metadata
 (`attribute`, default `userid`), and a request without it is not limited. Set
 `processor.config.tenantMetadataKey` to the same key (for example `userid`) so
 the processor adds the job's tenant ID to each async request. Every Batch API
@@ -250,13 +250,11 @@ Prefer an opaque tenant ID over personally identifying values such as email
 addresses, or set the merge policy's `fairness_header` to `""` to disable it.
 
 The SQL transport is experimental and requires Batch Gateway and llm-d-async
-images built with compatible upstream SQL producer support. SQL result reads
-are destructive in the current upstream producer and do not provide Redis-style
-result acknowledgement. On Processor restart, unresolved entries are
-re-submitted immediately; a result consumed before its Batch Gateway
-checkpoint may therefore cause inference to run again. SQL does not preserve
-completed results across the crash window and should not be treated as
-Redis-equivalent recovery.
+images built with compatible upstream SQL producer support. On both transports,
+a result stays leased until the Processor checkpoints it. If a Processor crashes
+before checkpointing, the lease lapses and another Processor recovers the result
+without re-running inference. SQL requires llm-d-async v1.1.0 or later
+(migration `0002`); the gateway rejects an older schema.
 
 ### Signed GCS audio media
 
