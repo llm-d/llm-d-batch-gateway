@@ -1462,6 +1462,7 @@ tracing:
         let redis = format!("{MINIMAL}{WORKER}");
         let sql = redis.replace("kind: redis", "kind: sql");
         let url = |config: Config| match config.worker.unwrap().transport {
+            TransportConfig::Direct(_) => panic!("expected queued transport"),
             TransportConfig::Redis(redis) => ("redis", redis.url.expose().to_owned()),
             TransportConfig::Sql(sql) => ("sql", sql.url.expose().to_owned()),
         };

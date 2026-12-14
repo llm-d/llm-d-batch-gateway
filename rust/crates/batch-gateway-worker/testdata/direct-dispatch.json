@@ -1,0 +1,24 @@
+{
+  "http": [
+    {"name":"success","statuses":[200],"calls":1,"final":200,"capacity":false},
+    {"name":"rate_limit_then_success","statuses":[429,200],"calls":2,"final":200,"capacity":true},
+    {"name":"unavailable_then_success","statuses":[503,200],"calls":2,"final":200,"capacity":true},
+    {"name":"server_error_then_success","statuses":[500,200],"calls":2,"final":200,"capacity":true},
+    {"name":"permanent_client_error","statuses":[400],"calls":1,"final":400,"capacity":false},
+    {"name":"exhausted","statuses":[503],"calls":3,"final":503,"capacity":true},
+    {"name":"ttl_429","statuses":[429],"dropped":"rejected-ttl-expired","calls":1,"final":429,"capacity":false},
+    {"name":"ttl_503","statuses":[503],"dropped":"rejected-ttl-expired","calls":1,"final":503,"capacity":false},
+    {"name":"other_shedding","statuses":[429,200],"dropped":"rejected-saturated","calls":2,"final":200,"capacity":true},
+    {"name":"retry_after_zero","statuses":[503,200],"retry_after":"0","calls":2,"final":200,"capacity":true}
+  ],
+  "aimd": [
+    {"capacity":true,"limit":5},
+    {"capacity":false,"limit":5},
+    {"capacity":null,"limit":5},
+    {"capacity":false,"limit":5},
+    {"capacity":false,"limit":5},
+    {"capacity":false,"limit":5},
+    {"capacity":false,"limit":6},
+    {"capacity":true,"limit":5}
+  ]
+}

@@ -200,7 +200,8 @@ pub struct RoutingConfig {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RouteConfig {
-    /// llm-d-async request queue.
+    /// llm-d-async request queue, or direct HTTP destination alias.
+    #[serde(alias = "destination")]
     pub queue: String,
     /// Inference objective sent with every request.
     #[serde(default)]
@@ -211,6 +212,8 @@ pub struct RouteConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TransportConfig {
+    /// Direct HTTP with Go-compatible retry and concurrency control.
+    Direct(crate::direct::DirectConfig),
     /// The Redis sorted-set transport.
     Redis(RedisTransportConfig),
     /// The Postgres transport.
@@ -295,6 +298,9 @@ const fn default_max_connections() -> u32 {
 /// A configuration value is unusable.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    /// Direct HTTP settings are invalid.
+    #[error("invalid direct dispatch: {0}")]
+    Direct(String),
     /// The tenant metadata key is empty, invalid or reserved for tracing.
     #[error(
         "dispatch.tenant_metadata_key must use ASCII letters, digits, '.', '_' or '-', and must not be traceparent, tracestate or baggage"
@@ -572,9 +578,15 @@ impl WorkerConfig {
         {
             return Err(ConfigError::EmptyQueue);
         }
+        if let TransportConfig::Direct(direct) = &self.transport {
+            direct
+                .validate(&self.routing)
+                .map_err(ConfigError::Direct)?;
+        }
         let (result_queue, result_lease_ms) = match &self.transport {
-            TransportConfig::Redis(redis) => (&redis.result_queue, redis.result_lease_ms),
-            TransportConfig::Sql(sql) => (&sql.result_queue, sql.result_lease_ms),
+            TransportConfig::Direct(_) => ("direct", default_result_lease_ms()),
+            TransportConfig::Redis(redis) => (redis.result_queue.as_str(), redis.result_lease_ms),
+            TransportConfig::Sql(sql) => (sql.result_queue.as_str(), sql.result_lease_ms),
         };
         if result_queue.is_empty() {
             return Err(ConfigError::EmptyQueue);

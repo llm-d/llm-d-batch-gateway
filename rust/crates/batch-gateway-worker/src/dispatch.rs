@@ -65,6 +65,8 @@ use crate::{
 /// What one owner remembers about a batch's dispatch between passes.
 #[derive(Debug, Default)]
 pub(crate) struct DispatchState {
+    /// Completed direct responses awaiting a confirmed database checkpoint.
+    completed: Vec<batch_gateway_core::batches::ledger::LineResult>,
     /// Tokens this owner assigned and may submit again, by ordinal.
     reusable: HashMap<u64, DispatchToken>,
     /// Bodies of lines to submit again, by ordinal.
@@ -233,6 +235,10 @@ enum Next {
 /// when the batch is cancelled or past its deadline, or after a chunk with
 /// an unknown outcome; does nothing while paused after one.
 pub(crate) async fn pass(run: &mut BatchRun<'_>) -> Result<(), StepError> {
+    if !run.dispatch.completed.is_empty() {
+        crate::collector::record_direct(run.context, &mut run.dispatch.completed, run.executions)
+            .await?;
+    }
     if run.dispatch.resume_at.is_some_and(|at| Instant::now() < at) {
         return Ok(());
     }
@@ -424,7 +430,7 @@ async fn chunk(
     context
         .router
         .apply_tenant_header(run.owner.tenant_id(), &mut base_headers);
-    if settings.trace_context_headers {
+    if settings.trace_context_headers || context.transports.direct.is_some() {
         base_headers.extend(fields.clone());
     }
     if let Some(key) = &settings.tenant_metadata_key {
@@ -544,6 +550,9 @@ async fn submit(
     last: DispatchCursor,
 ) -> Result<Next, StepError> {
     let context = run.context;
+    if context.transports.direct.is_some() {
+        return submit_direct(run, ready, last).await;
+    }
     let mut queues: BTreeMap<usize, QueueChunk> = BTreeMap::new();
     for line in ready {
         let queue = queues.entry(line.queue).or_default();
@@ -647,4 +656,107 @@ async fn submit(
         Some(error) => Err(error),
         None => Ok(next),
     }
+}
+
+/// Direct requests remain `assigned` until their result commits. No in-memory
+/// HTTP operation is ever marked `enqueued`: after a crash the next owner replaces
+/// its token and retries, while checkpointed lines are excluded from dispatch.
+async fn submit_direct(
+    run: &mut BatchRun<'_>,
+    ready: Vec<Ready>,
+    last: DispatchCursor,
+) -> Result<Next, StepError> {
+    use batch_gateway_core::batches::ledger::LineResult;
+    use futures::{StreamExt as _, stream::FuturesUnordered};
+    let context = run.context;
+    let Some(direct) = &context.transports.direct else {
+        return Ok(Next::Stop);
+    };
+    let mut observed = run.observed.clone();
+    // Bound the HTTP operation by the absolute batch deadline, rather than
+    // extending it by the age of the last database lease observation.
+    let expires = std::time::UNIX_EPOCH
+        + Duration::from_secs(u64::try_from(run.info.timestamps.expires_at).unwrap_or(0));
+    let remaining = expires
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    if remaining.is_zero() {
+        return Ok(Next::Stop);
+    }
+    let deadline = tokio::time::sleep(remaining);
+    tokio::pin!(deadline);
+    let executions = run.executions;
+    let batch_id = run.id().clone();
+    let global = direct.batch_limit();
+    let mut in_flight = FuturesUnordered::new();
+    for line in ready {
+        let batch_id = &batch_id;
+        let global = &global;
+        in_flight.push(async move {
+            let outcome = direct
+                .execute(global, line.queue, &line.request, || {
+                    executions.submitted(
+                        batch_id,
+                        line.request_id.clone(),
+                        line.request.model.clone(),
+                        std::time::Instant::now(),
+                    );
+                })
+                .await;
+            (
+                line.ordinal,
+                LineResult {
+                    request_id: line.request_id,
+                    token: line.token,
+                    outcome,
+                },
+            )
+        });
+    }
+    while !in_flight.is_empty() {
+        let finished = tokio::select! {
+            biased;
+            () = &mut deadline => return Ok(Next::Stop),
+            _ = observed.changed() => { if run.interrupted() { return Ok(Next::Stop) } continue; },
+            finished = in_flight.next() => finished,
+        };
+        let Some((ordinal, result)) = finished else {
+            break;
+        };
+        run.dispatch.completed.push(result);
+        // Failpoint worker/direct-after-response: crash after HTTP completed but
+        // before checkpoint. A replacement may repeat inference, never output.
+        #[cfg(feature = "failpoints")]
+        context
+            .failpoints
+            .hit("worker/direct-after-response")
+            .await
+            .map_err(|e| {
+                batch_gateway_core::batches::ledger::LedgerError::Backend(
+                    batch_gateway_core::files::catalog::CatalogBackendError::new(
+                        batch_gateway_core::files::catalog::BackendFailure::Retryable,
+                        e.to_string(),
+                    ),
+                )
+            })?;
+        crate::collector::record_direct(context, &mut run.dispatch.completed, run.executions)
+            .await?;
+        // Failpoint worker/direct-after-checkpoint: committed results must not
+        // be sent to inference again when a new owner resumes this batch.
+        #[cfg(feature = "failpoints")]
+        context
+            .failpoints
+            .hit("worker/direct-after-checkpoint")
+            .await
+            .map_err(|e| {
+                batch_gateway_core::batches::ledger::LedgerError::Backend(
+                    batch_gateway_core::files::catalog::CatalogBackendError::new(
+                        batch_gateway_core::files::catalog::BackendFailure::Retryable,
+                        e.to_string(),
+                    ),
+                )
+            })?;
+        run.dispatch.forget(ordinal);
+    }
+    Ok(Next::After(last))
 }

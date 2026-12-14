@@ -5,7 +5,8 @@
 Deploy OpenAI-compatible `/v1/files` and `/v1/batches` alongside an existing llm-d
 inference stack. Clients upload JSONL, create a batch, poll its status and download
 its results. This guide uses Redis transport, S3 storage, and separate API, worker
-and garbage-collector deployments.
+and garbage-collector deployments. For an inference endpoint without EPP or an
+llm-d-async broker, use the [direct HTTP variation](../direct/README.md).
 
 This is an experimental cluster-evaluation recipe. Its configuration is checked
 against the repository's chart; a real-cluster run of this recipe is still needed.
@@ -27,7 +28,7 @@ flowchart LR
 ```
 
 Postgres coordinates workers and stores batch metadata. All API, worker and GC
-replicas use the same database, tables and object-store identity. The worker sends
+replicas use the same database, tables and object-store identity. In this recipe, the worker sends
 every inference request through llm-d-async; the API never invokes a model server.
 
 ## Prerequisites

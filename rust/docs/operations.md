@@ -28,9 +28,17 @@ What each section needs decided. Everything not named here has a usable default.
 | `files` | `max_file_bytes`, `tenant_quota_bytes`, `upload_timeout`, `default_expires_after` (default 90 days; 0 or less never expires). The abandon and cleanup settings rarely need changing. |
 | `batches` | `extra_endpoints`, the completion window range, `pass_through_headers`. |
 | `gc` | `interval`, `orphaned_output_grace` (see [Garbage collection](#garbage-collection)). |
-| `worker` | `routing` (a queue for every model served), `transport` (kind, URL, `result_queue`), `max_concurrent_batches`, `ingest.max_lines`, `results.spill_threshold_bytes`, `output.default_expires_after_seconds` (default 90 days; 0 or less never expires). `batch_notifications` (default on) and, on `sql`, `transport.result_notifications` (default off) add Postgres `LISTEN` sessions that cut claim, cancel and result latency below the poll intervals. |
+| `worker` | `routing` (a queue for every model served), `transport` (`redis`/`sql` queues or `direct` HTTP destinations), `max_concurrent_batches`, `ingest.max_lines`, `results.spill_threshold_bytes`, `output.default_expires_after_seconds` (default 90 days; 0 or less never expires). `batch_notifications` (default on) and, on `sql`, `transport.result_notifications` (default off) add Postgres `LISTEN` sessions that cut claim, cancel and result latency below the poll intervals. |
 | `logging`, `tracing` | `format` (`json` or `text`), `level` (`RUST_LOG` replaces it); `otlp_endpoint`, `service_name`, `sampler` (see [Tracing](#tracing)). |
 | `sealing` | Scheme and keys (see [Sealing keys](#sealing-keys)). |
+
+## Direct dispatch
+
+`worker.transport.kind: direct` sends batch lines to HTTP endpoints without EPP,
+llm-d-async or an inference broker. API, PostgreSQL, storage, GC, usage and budget
+settlement are unchanged. See the [deployment and algorithm guide](../deploy/guides/direct/README.md)
+for Go defaults, model routing, retry/AIMD behavior, credentials and a drained
+mode-switch procedure. `compat: go` does not select a transport automatically.
 
 ## Go compatibility
 

@@ -62,7 +62,7 @@ pub enum WorkerError {
     #[error("invalid worker configuration")]
     Config(#[from] ConfigError),
     /// A producer could not be opened.
-    #[error("could not open the llm-d-async transport")]
+    #[error("could not open the dispatch backend")]
     Transport(#[from] TransportError),
     /// The worker ID could not be drawn.
     #[error("could not generate worker identifier")]
@@ -129,7 +129,8 @@ impl Worker {
         let settings = worker.settings().clone();
         let router = Router::new(&config.routing, settings.fairness_id_from_tenant);
         let spill = SpillStore::new(deps.spill_store, &config.results.spill_prefix)?;
-        let transports = Transports::open(&config.transport, router.queues()).await?;
+        let transports =
+            Transports::open(&config.transport, router.queues(), deps.metrics.clone()).await?;
         let random = OpensslRandom;
         let worker = WorkerId::generate(&random)?;
         tracing::info!(worker_id = %worker, queues = router.queues().len(), "batch worker started");

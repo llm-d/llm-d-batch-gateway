@@ -1,6 +1,6 @@
 # Recovery failpoints
 
-The `failpoints` Cargo feature enables four named async gates. It is off by
+The `failpoints` Cargo feature enables six named async gates. It is off by
 default. Normal builds contain neither the gates nor their call sites. There
 is no environment variable, HTTP endpoint, or production configuration toggle.
 
@@ -13,6 +13,8 @@ when tests run concurrently. A paused operation yields its executor thread.
 | `files/after-publish` | Object bytes exist; catalog row is pending | File stays invisible; abandoned-upload GC removes bytes and releases quota |
 | `worker/after-submit` | Transport accepted requests; ledger still says assigned | Retry/takeover preserves work and produces one output per input, including when stale results arrive |
 | `worker/after-checkpoint` | Result rows and spills are committed; deliveries are unacknowledged | Redelivery preserves spill objects and does not increment counts twice |
+| `worker/direct-after-response` | HTTP response is retained in memory; ledger still says assigned | Retry persistence without repeating HTTP; a crash may repeat inference but never output or usage |
+| `worker/direct-after-checkpoint` | Direct result and usage are committed | Restart does not call inference again |
 | `worker/after-claim` | Worker holds a durable ownership epoch; processing has not started | A resumed expired owner cannot advance/dispatch the batch, release the new owner's lease, or finalize it |
 
 The inline comments at each call site describe why its exact placement matters.
@@ -49,7 +51,7 @@ real cluster. Injecting an error exercises ordinary error cleanup instead.
 The [cluster qualification harness](../deploy/qualification/README.md) supplies
 the process-crash complement: it SIGKILLs active workloads, verifies exit code
 137 for their original container IDs, then verifies Kubernetes restarted them.
-It samples active batch progress rather than pausing at these four exact gates.
+It samples active batch progress rather than pausing at these exact gates.
 
 ## Running the tests
 
@@ -59,16 +61,17 @@ From `rust/`, with Docker available:
 cargo test -p batch-gateway-core --features failpoints --lib failpoints
 cargo test -p batch-gateway-worker -p batch-gateway-postgres \
   --features failpoints --test faults --test file_service failpoint_
+cargo test -p batch-gateway-worker --features failpoints --test direct
 ```
 
 To use disposable external servers, set `BATCH_GATEWAY_TEST_POSTGRES_PORT` and
 `BATCH_GATEWAY_TEST_REDIS_PORT`. Both must be reachable on `127.0.0.1`;
 PostgreSQL uses `postgres:postgres` and Redis uses no authentication. Each test
 creates an isolated database, and queue names are unique. The caller owns server
-cleanup. Never point these settings at shared or production services.
+cleanup. Direct tests require only PostgreSQL. Never point these settings at shared or production services.
 
 The [CI workflow](../../.github/workflows/ci-rust-failpoints.yml) starts disposable
 PostgreSQL and Redis services, checks normal builds and feature-enabled code,
-then runs gate lifecycle tests and all four recovery cases. The existing lost
+then runs gate lifecycle tests and queued and direct recovery cases. The existing lost
 checkpoint-reply regressions remain separate: a known committed-but-unacked
 result and an unknown commit outcome are different failure boundaries.

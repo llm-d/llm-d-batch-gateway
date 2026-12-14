@@ -47,7 +47,9 @@ pub(crate) async fn run(
     executions: Executions,
     mut stopped: watch::Receiver<bool>,
 ) {
-    let producer = context.transports.results();
+    let Some(producer) = context.transports.results() else {
+        return;
+    };
     loop {
         let received = tokio::select! {
             biased;
@@ -507,4 +509,38 @@ async fn acknowledge(producer: &dyn Producer, deliveries: &[&Delivery]) {
             }
         })
         .await;
+}
+
+/// Checkpoint direct HTTP results through the same spill, validation and metrics path.
+/// Keep the caller's inline responses until commit is confirmed, so a database outage
+/// retries persistence instead of repeating inference in this worker incarnation.
+pub(crate) async fn record_direct(
+    context: &Context,
+    pending: &mut Vec<LineResult>,
+    executions: &Executions,
+) -> Result<(), StepError> {
+    let mut results = pending.clone();
+    let mut meta: Vec<_> = results
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ParsedMeta::new(i, r))
+        .collect();
+    let arrival = Arrival {
+        at: Instant::now(),
+        executions,
+    };
+    spill(context, &mut results, &mut meta).await?;
+    match context.ledger.checkpoint(&results).await {
+        Ok(recorded) => settle(context, &results, &meta, &recorded, arrival).await,
+        Err(error) if deterministic(&error) => {
+            for (result, meta) in results.into_iter().zip(meta) {
+                if !record_substitute(context, result, meta, &error, arrival).await {
+                    return Err(error.into());
+                }
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    pending.clear();
+    Ok(())
 }

@@ -12,6 +12,7 @@ mod batch;
 mod codes;
 mod collector;
 pub mod config;
+pub mod direct;
 mod dispatch;
 mod finalize;
 pub mod gc;

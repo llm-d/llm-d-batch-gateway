@@ -2,10 +2,10 @@ name: Rust recovery failpoints
 
 on:
   pull_request:
-    paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
+    paths: ['rust/**', 'internal/**', 'pkg/clients/**', '.github/workflows/ci-rust-failpoints.yml']
   push:
     branches: [rust-rewrite]
-    paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
+    paths: ['rust/**', 'internal/**', 'pkg/clients/**', '.github/workflows/ci-rust-failpoints.yml']
   workflow_dispatch:
 
 permissions:
@@ -59,6 +59,14 @@ jobs:
         run: >-
           cargo test --locked -p batch-gateway-worker -p batch-gateway-postgres
           --features failpoints --test faults --test file_service failpoint_
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check direct-dispatch algorithms against Go
+        working-directory: .
+        run: go test ./pkg/clients/http ./internal/util/semaphore -run TestDirectDispatchParity -count=1
+      - name: Test direct HTTP dispatch and checkpoint recovery
+        run: cargo test --locked -p batch-gateway-worker --features failpoints --lib --test direct
       - name: Test durable batch usage parsing and recovery
         run: |
           cargo test --locked -p batch-gateway-worker --lib usage

@@ -172,7 +172,7 @@ pub(crate) struct BatchRun<'a> {
     /// not exported.
     pub(crate) trace_context: Option<TraceContext>,
     /// Status and clock reported by the latest lease renewal.
-    observed: watch::Receiver<LeaseStatus>,
+    pub(crate) observed: watch::Receiver<LeaseStatus>,
     /// Output and error files created under this lease.
     pub(crate) created_files: Vec<FileId>,
     /// This owner moved the batch to its terminal status.
@@ -702,7 +702,9 @@ impl BatchRun<'_> {
                 .iter()
                 .filter_map(|(_, id)| RequestId::new(id.as_str()).ok())
                 .collect();
-            self.context.transports.results().cancel(&ids).await?;
+            if let Some(producer) = self.context.transports.results() {
+                producer.cancel(&ids).await?;
+            }
             cancelled = cancelled.saturating_add(ids.len());
         }
         tracing::info!(failed, cancelled, code, "unfinished lines stopped");
