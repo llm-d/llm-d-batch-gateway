@@ -4,8 +4,8 @@
     "tenant_claim": "tenant_id"
   },
   "batch_quota": {
-    "capacity": 1000000,
-    "reserved_tokens": 100000,
+    "capacity": 1000000000,
+    "reserved_tokens": 100000000,
     "window_seconds": 86400
   }
 }

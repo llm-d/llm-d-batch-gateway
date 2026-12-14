@@ -37,9 +37,13 @@ additional attempt to settle this budget.
 
 ## Budget semantics
 
-The [budget overlay](budget.json) gives each trusted tenant a rolling budget of 1,000,000
-tokens and reserves 100,000 tokens per accepted batch. These are example limits; set them
-for your workload. Admission rejects with an OpenAI-shaped HTTP 429 when:
+The [budget overlay](budget.json) gives each trusted tenant a rolling 24-hour budget of
+1 billion tokens and reserves 100 million tokens per accepted batch. For sizing, 50,000
+requests averaging 2,000 total tokens each consume 100 million tokens. An otherwise unused
+budget admits ten such reservations. These are example limits; size the reservation for
+your expected batch size and token cost, and capacity for tenant throughput. Longer contexts
+or larger outputs need larger reservations. Admission rejects with an OpenAI-shaped HTTP
+429 when:
 
 ```text
 pending reservations + charges settled within window_seconds + new reservation > capacity
@@ -84,8 +88,8 @@ policy_identity:
   issuer: https://idp.example.com
   tenant_claim: tenant_id
 batch_quota:
-  capacity: 1000000
-  reserved_tokens: 100000
+  capacity: 1000000000
+  reserved_tokens: 100000000
   window_seconds: 86400
 ```
 
