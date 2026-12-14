@@ -1,4 +1,4 @@
-.PHONY: help build build-apiserver build-processor build-gc run-apiserver run-processor run-gc run-apiserver-dev run-processor-dev run-gc-dev build-release package-release publish-helm-chart generate-release test test-coverage test-coverage-func clean lint fmt vet tidy install-tools deps-get deps-verify bench check check-container-tool ci image-build image-build-apiserver image-build-processor image-build-gc test-regression test-integration test-integration-gcs test-postgres test-postgres-local test-all test-e2e test-helm test-scripts dev-deploy dev-clean dev-rm-cluster pre-commit benchmark-local benchmark-local-teardown benchmark-gpu benchmark-gpu-teardown
+.PHONY: help build build-apiserver build-processor build-gc run-apiserver run-processor run-gc run-apiserver-dev run-processor-dev run-gc-dev build-release package-release publish-helm-chart generate-release test test-coverage test-coverage-func clean lint fmt vet tidy install-tools deps-get deps-verify bench check check-container-tool ci image-build image-build-apiserver image-build-processor image-build-gc test-regression test-integration test-integration-gcs test-postgres test-postgres-local test-all test-e2e test-helm test-scripts dev-deploy dev-clean dev-rm-cluster pre-commit benchmark-local benchmark-local-teardown benchmark-gpu benchmark-gpu-async-comparison benchmark-gpu-teardown
 
 SHELL := /usr/bin/env bash
 
@@ -440,6 +440,7 @@ benchmark-local-teardown:
 BENCHMARK_GPU_CONTEXT ?= $(BENCHMARK_CONTEXT)
 BENCHMARK_GPU_NAMESPACE ?= batch-bench-gpu
 BENCHMARK_GPU_SCENARIOS ?= 0 1 2 3 4
+BENCHMARK_GPU_TRIALS ?= 1
 BENCHMARK_GPU_RESULTS_DIR ?= benchmarks/results/gpu-run
 BENCHMARK_GPU_MODEL ?= Qwen/Qwen3-8B
 BENCHMARK_GPU_BATCH_SIZE ?= 3000
@@ -452,7 +453,7 @@ BENCHMARK_GPU_WARMUP ?= 2
 ## benchmark-gpu: Run benchmark e2e on a GPU cluster (single command, unified report)
 ##                Uses --managed mode: setup → benchmark → teardown per scenario in one process.
 ##                Required: BENCHMARK_GPU_CONTEXT (or BENCHMARK_CONTEXT)
-##                Optional: ROUTER_REPO, PROMETHEUS_URL, BENCHMARK_GPU_SCENARIOS, BENCHMARK_GPU_NAMESPACE
+##                Optional: ROUTER_REPO, PROMETHEUS_URL, BENCHMARK_GPU_SCENARIOS, BENCHMARK_GPU_TRIALS, BENCHMARK_GPU_NAMESPACE
 ##
 ##                Example:
 ##                  make benchmark-gpu BENCHMARK_GPU_CONTEXT=coreweave-waldorf BENCHMARK_GPU_NAMESPACE=my-ns
@@ -482,12 +483,27 @@ benchmark-gpu:
 		--prompt-tokens $(BENCHMARK_GPU_PROMPT_TOKENS) \
 		--cycles $(BENCHMARK_GPU_CYCLES) \
 		--warmup $(BENCHMARK_GPU_WARMUP) \
+		--trials $(BENCHMARK_GPU_TRIALS) \
 		--results-dir $(BENCHMARK_GPU_RESULTS_DIR)
 	@echo ""
 	@echo "=== GPU Benchmark complete ==="
 	@echo "Report:  $(BENCHMARK_GPU_RESULTS_DIR)/report.html"
 	@echo "Results: $(BENCHMARK_GPU_RESULTS_DIR)/results.json"
 	@echo "Run 'make benchmark-gpu-teardown' to delete the namespace."
+
+BENCHMARK_ASYNC_COMPARISON_SCENARIOS ?= 0 3 4 5
+BENCHMARK_ASYNC_COMPARISON_TRIALS ?= 3
+BENCHMARK_ASYNC_COMPARISON_RESULTS_DIR ?= benchmarks/results/async-comparison
+
+## benchmark-gpu-async-comparison: Compare async dispatch with admission control and flow control
+##                                 This is the evidence path for removing sync dispatch in issue #672.
+##                                 It runs the interactive baseline (0), admission control (3),
+##                                 flow control (4), and async dispatch (5), with 3 trials by default.
+benchmark-gpu-async-comparison:
+	@$(MAKE) benchmark-gpu \
+		BENCHMARK_GPU_SCENARIOS="$(BENCHMARK_ASYNC_COMPARISON_SCENARIOS)" \
+		BENCHMARK_GPU_TRIALS=$(BENCHMARK_ASYNC_COMPARISON_TRIALS) \
+		BENCHMARK_GPU_RESULTS_DIR=$(BENCHMARK_ASYNC_COMPARISON_RESULTS_DIR)
 
 ## benchmark-gpu-teardown: Teardown GPU benchmark resources (keeps namespace for RBAC preservation)
 benchmark-gpu-teardown:

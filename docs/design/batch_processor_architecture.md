@@ -1,7 +1,7 @@
 # Batch Processor Design
 
--   **Revision**: 10
--   **Last Updated**: 2026-10-14
+-   **Revision**: 11
+-   **Last Updated**: 2026-12-14
 
 -------------------------------------------------------------------
 
@@ -395,7 +395,7 @@ Execution is a pipeline of concurrent actors connected by channels and orchestra
   - **`AIMDDispatcher`** (optional; sync mode) — the concurrency gate. This is the **only** stage that holds semaphores. It pairs a per-endpoint adaptive semaphore with a global semaphore, acquires a slot before forwarding each request downstream, and releases the slot when the corresponding result returns (also feeding the 429/5xx/capacity-retry signals into the AIMD controller).
   - **`DirectDispatcher`** (leaf; sync mode) — spawns one goroutine per request that calls `client.Generate()` over HTTP and emits the result. It performs no throttling of its own; back-pressure comes entirely from the `AIMDDispatcher` in front of it. (In production the executor always wraps `DirectDispatcher` in an `AIMDDispatcher`, even when adaptive limits are disabled, so fixed per-endpoint + global limits still apply — otherwise dispatch would be unbounded.)
   - **`AsyncDispatcher`** (leaf; async mode) — submits each request to the llm-d-async request queue (fire-and-forget) and records it in a `PendingRequests` map. Results are not read inline: they arrive out-of-band via **`ResultBroadcaster`s** — a separate, long-lived component (one per model/pool, started by the `Processor` and **shared across all jobs**) that continuously watches each pool's result queue via the shared client's `GetResult()` loop and fans every result to all subscribed jobs' `resultCh`. Each job's `AsyncDispatcher` subscribes its `resultCh` while it runs; the collector matches incoming results back to its own pending entries by request ID and drops the rest. This stage holds **no semaphores** — flow control is delegated entirely to the dispatcher's dispatch budget. See [Batch Dispatcher Queue Design — Consumer](batch-dispatcher-queue-design.md#consumer-batch-processor) for the full result-collection mechanics.
-- **Endpoint load** is bounded by the `AIMDDispatcher`: each endpoint is independently bounded by its own AIMD-controlled semaphore, and the shared global semaphore caps total in-flight requests. Models sharing an endpoint share that endpoint semaphore; this is endpoint protection, not model fairness.
+- **Endpoint load** is not bounded by local Processor request semaphores. llm-d-async dispatch gates and llm-d-router flow control protect the endpoint.
 
 ##### Downstream-aware ordering
 - Plan entries are sorted by `PrefixHash` **during ingestion**, when the plan files are written — not during execution. The execution pipeline reads and dispatches entries in that pre-sorted order without re-sorting.

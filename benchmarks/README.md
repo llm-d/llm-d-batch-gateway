@@ -25,6 +25,35 @@ The benchmark compares dispatch strategies under a realistic traffic pattern: in
 - **Scenario 3 vs 4** = incremental value of Router flow control on top of AIMD
 - **Scenario 5** = async dispatch path — batch goes through Redis queues + async-processor instead of sync HTTP
 
+## Issue #672 readiness comparison
+
+Before issue [#672](https://github.com/llm-d/llm-d-batch-gateway/issues/672) can remove synchronous HTTP dispatch, async dispatch must be compared with admission control and flow control at multiple scale levels. The readiness run is:
+
+```bash
+make benchmark-gpu-async-comparison BENCHMARK_GPU_CONTEXT=my-context
+```
+
+The default scenarios are:
+
+| Scenario | Purpose |
+|---|---|
+| 0 | Interactive-only baseline |
+| 3 | Sync admission control + AIMD |
+| 4 | Sync flow control + AIMD |
+| 5 | Async dispatch + llm-d-async gate |
+
+Each scenario runs three trials by default. For issue #672 evidence, repeat the run at low, medium, and high interactive rates by overriding `BENCHMARK_GPU_BURST_RATE`; also vary `BENCHMARK_GPU_BATCH_SIZE` so batch work remains backlogged. Keep the model, GPU count, images, and other settings fixed within one scale level and record them in `run-metadata.json`.
+
+A result can support sync removal only when scenario 5:
+
+- completes all configured batch SLO windows or documents the failed SLOs;
+- keeps interactive burst p95 latency at or below scenarios 3 and 4, or explains the accepted tradeoff;
+- preserves batch throughput at the tested scale levels;
+- reports no async queue instability, unexplained duplicate inference, or lost results;
+- has gate telemetry available for the entire measurement window.
+
+Until those conditions are met, keep `dispatchMode: "sync"` as the chart default and retain the sync path.
+
 ## Prerequisites
 
 - Kubernetes cluster with GPU node(s) (e.g., 1x NVIDIA A100)
