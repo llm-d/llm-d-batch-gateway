@@ -236,7 +236,13 @@ func (p *Processor) finalizeResumableStatus(
 	outputFileID, errorFileID string,
 	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
-	modifiers = append([]func(*openai.BatchStatusInfo){withFileIDs(outputFileID, errorFileID)}, modifiers...)
+	defaults := []func(*openai.BatchStatusInfo){withFileIDs(outputFileID, errorFileID)}
+	if terminal == openai.BatchStatusFailed {
+		// Same generic entry as UpdateFailedStatus; a caller's modifier can
+		// replace it with one that names the input line.
+		defaults = append(defaults, withBatchErrors(nil))
+	}
+	modifiers = append(defaults, modifiers...)
 	doc, err := updater.BuildStatus(dbJob, terminal, counts, nil, modifiers...)
 	if err != nil {
 		return err

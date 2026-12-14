@@ -452,7 +452,7 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 			// as the legacy pipeline.
 			logger.V(logging.INFO).Info("SIGTERM received, leaving resumable job for the reconciler")
 		default:
-			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed, openai.BatchStatusInProgress, withInputLineError(err)); finErr != nil {
+			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed, openai.BatchStatusInProgress, withBatchErrors(err)); finErr != nil {
 				logger.Error(finErr, "Failed to finalize failed resumable job")
 			}
 		}
@@ -551,7 +551,8 @@ func (p *Processor) handleExpired(
 // handleFailed finalizes a failed job by transitioning it to failed status.
 //
 // cause is the error that failed the job, or nil. An input line that failed
-// validation is reported in the batch's errors list; any other cause leaves it unset.
+// validation is reported in the batch's errors list with its line and field;
+// any other cause, or nil, is reported as one generic batch_failed entry.
 //
 // Records E2E latency as failed when jobInfo is available (nil-safe).
 // Uses a detached context so that a concurrent SIGTERM cannot abort the DB write.
@@ -578,7 +579,7 @@ func (p *Processor) handleFailed(
 
 	logger := logr.FromContextOrDiscard(ctx)
 
-	if err := updater.UpdateFailedStatus(ioCtx, jobItem, requestCounts, "", "", withInputLineError(cause)); err != nil {
+	if err := updater.UpdateFailedStatus(ioCtx, jobItem, requestCounts, "", "", withBatchErrors(cause)); err != nil {
 		logger.Error(err, "Failed to update status to failed")
 		return err
 	}

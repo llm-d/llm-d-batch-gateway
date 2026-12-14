@@ -311,9 +311,23 @@ func TestHandleFailed_Errors(t *testing.T) {
 		{
 			name:  "internal error",
 			cause: errors.New("open input file stream: connection refused"),
+			want: &openai.BatchErrors{
+				Object: "list",
+				Data: []openai.BatchError{{
+					Code:    "batch_failed",
+					Message: "The batch failed because of a system error.",
+				}},
+			},
 		},
 		{
 			name: "no cause",
+			want: &openai.BatchErrors{
+				Object: "list",
+				Data: []openai.BatchError{{
+					Code:    "batch_failed",
+					Message: "The batch failed because of a system error.",
+				}},
+			},
 		},
 	}
 	for _, tt := range tests {
