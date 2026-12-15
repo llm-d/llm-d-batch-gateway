@@ -231,7 +231,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 
 		if err := p.validateGCSFileForDispatch(requestMeta, dispatchDeadline); err != nil {
 			if !errors.Is(err, errGCSURLExpiry) {
-				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, &inputLineError{line: lineCount, err: err})
 			}
 			requestID := stableBatchRequestID(jobID, requestMeta.CustomID)
 			errLine := &outputLine{
