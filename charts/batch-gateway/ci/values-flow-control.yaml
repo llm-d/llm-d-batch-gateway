@@ -1,5 +1,5 @@
-# Exercises: inferenceObjective conditional (processor-configmap.yaml:47-49),
-# sendFairnessHeader conditional (line 103-104),
+# Exercises: async inferenceObjective conditional,
+# sendFairnessHeader conditional,
 # and OTel env var block (apiserver-deployment.yaml, processor-statefulset.yaml)
 global:
   fileClient:
@@ -10,12 +10,9 @@ global:
 
 processor:
   config:
-    dispatchMode: sync
-    globalInferenceGateway:
-      url: "http://inference-gateway:8000"
-      inferenceObjective: "batch-sheddable"
-      requestTimeout: "5m"
-      maxRetries: 3
-      initialBackoff: "1s"
-      maxBackoff: "60s"
+    asyncDispatch:
+      models:
+        llama-3:
+          inferencePoolName: "inference-pool"
+          inferenceObjective: "batch-sheddable"
     sendFairnessHeader: true

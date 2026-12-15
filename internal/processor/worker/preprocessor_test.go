@@ -1225,7 +1225,6 @@ func TestValidateGCSFileForDispatch(t *testing.T) {
 
 	newProcessor := func() *Processor {
 		cfg := config.NewConfig()
-		cfg.DispatchMode = config.DispatchModeAsync
 		cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 			"whisper": {InferencePoolName: "whisper-pool", Provider: "whisper"},
 		}
@@ -1976,23 +1975,26 @@ func TestPreProcess_UnregisteredModel_RejectedToErrorFile(t *testing.T) {
 	}
 
 	// Per-model resolver with only "model-a" registered.
-	resolver, err := inference.NewPerModelResolver(
-		map[string]inference.GatewayClientConfig{
-			"model-a": {URL: "http://fake:8000"},
+	asyncResolver := inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+		"model-a": func() inference.AsyncInferenceClient {
+			return &fakeAsyncInferenceClient{results: make(chan *inference.GenerateResponse, 64)}
 		},
-		testLogger(t),
-	)
-	if err != nil {
-		t.Fatalf("NewPerModelResolver: %v", err)
-	}
+	})
 
 	clients := &clientset.Clientset{
-		BatchDB:   dbClient,
-		FileDB:    fileDBClient,
-		File:      filesClient,
-		Inference: resolver,
+		BatchDB:        dbClient,
+		FileDB:         fileDBClient,
+		File:           filesClient,
+		AsyncInference: asyncResolver,
 	}
 	p := mustNewProcessor(t, cfg, clients)
+	broadcasterCtx, cancelBroadcasters := context.WithCancel(ctx)
+	p.broadcasters = newBroadcasterRegistry(asyncResolver, testLogger(t), nil)
+	p.broadcasters.Run(broadcasterCtx)
+	defer func() {
+		cancelBroadcasters()
+		p.broadcasters.Wait()
+	}()
 
 	jobID := "job-unregistered"
 	jobInfo := &batch_types.JobInfo{
@@ -2065,7 +2067,6 @@ func TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected(t *testing.T) {
 
 	cfg := config.NewConfig()
 	cfg.WorkDir = t.TempDir()
-	cfg.DispatchMode = config.DispatchModeAsync
 	cfg.ExtraEndpoints = []string{openai.EndpointAudioTranscriptions.String()}
 	cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 		"model-a": {InferencePoolName: "pool-a", Provider: "whisper-file"},
@@ -2184,7 +2185,6 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 
 	cfg := config.NewConfig()
 	cfg.WorkDir = t.TempDir()
-	cfg.DispatchMode = config.DispatchModeAsync
 	cfg.ExtraEndpoints = []string{openai.EndpointAudioTranscriptions.String()}
 	cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 		"model-a": {InferencePoolName: "pool-a", Provider: "whisper-file"},
@@ -2341,23 +2341,24 @@ func TestPreProcess_AllRequestsUnregistered_ExecuteJobCounts(t *testing.T) {
 		t.Fatalf("DBStore file item: %v", err)
 	}
 
-	resolver, err := inference.NewPerModelResolver(
-		map[string]inference.GatewayClientConfig{
-			"model-a": {URL: "http://fake:8000"},
-		},
-		testLogger(t),
-	)
-	if err != nil {
-		t.Fatalf("NewPerModelResolver: %v", err)
-	}
-
 	clients := &clientset.Clientset{
-		BatchDB:   dbClient,
-		FileDB:    fileDBClient,
-		File:      filesClient,
-		Inference: resolver,
+		BatchDB: dbClient,
+		FileDB:  fileDBClient,
+		File:    filesClient,
+		AsyncInference: inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+			"model-a": func() inference.AsyncInferenceClient {
+				return &fakeAsyncInferenceClient{results: make(chan *inference.GenerateResponse, 64)}
+			},
+		}),
 	}
 	p := mustNewProcessor(t, cfg, clients)
+	broadcasterCtx, cancelBroadcasters := context.WithCancel(ctx)
+	p.broadcasters = newBroadcasterRegistry(clients.AsyncInference, testLogger(t), nil)
+	p.broadcasters.Run(broadcasterCtx)
+	defer func() {
+		cancelBroadcasters()
+		p.broadcasters.Wait()
+	}()
 
 	jobID := "job-all-unregistered"
 	jobInfo := &batch_types.JobInfo{

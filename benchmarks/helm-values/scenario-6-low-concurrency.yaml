@@ -4,7 +4,6 @@
 # Baseline for measuring the value of smarter protection (S3, S4).
 processor:
   config:
-    dispatchMode: sync
     concurrency:
       global: 60
       perEndpoint: 20

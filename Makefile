@@ -386,13 +386,13 @@ test-all: test test-regression test-integration test-scripts
 
 KIND_CLUSTER_NAME ?= batch-gateway-dev
 
-## dev-deploy: Deploy batch-gateway in sync mode (set ENABLE_DISPATCHER=true for async fixtures)
+## dev-deploy: Deploy batch-gateway with llm-d-async dispatch
 dev-deploy:
 	@bash scripts/dev-deploy.sh
 
-## dev-deploy-gie: Deploy with sync Router EPP integration (legacy target name)
+## dev-deploy-gie: Deploy with Router EPP integration (legacy target name)
 dev-deploy-gie:
-	@ENABLE_DISPATCHER=false ENABLE_GIE=true bash scripts/dev-deploy.sh
+	@ENABLE_GIE=true bash scripts/dev-deploy.sh
 
 ## dev-clean: Clean up dev deployment (removes all resources but keeps the kind cluster)
 dev-clean:
@@ -405,7 +405,7 @@ dev-rm-cluster:
 	@echo "✅ Kind cluster deleted"
 
 BENCHMARK_CONTEXT ?= kind-$(KIND_CLUSTER_NAME)
-BENCHMARK_SCENARIO ?= 3
+BENCHMARK_SCENARIO ?= 5
 BENCHMARK_RESULTS_DIR ?= benchmarks/results/local-run
 
 ## benchmark-local: Run benchmark e2e on local Kind cluster with inference-sim (no GPU required)
@@ -439,7 +439,7 @@ benchmark-local-teardown:
 # GPU benchmark variables
 BENCHMARK_GPU_CONTEXT ?= $(BENCHMARK_CONTEXT)
 BENCHMARK_GPU_NAMESPACE ?= batch-bench-gpu
-BENCHMARK_GPU_SCENARIOS ?= 0 1 2 3 4
+BENCHMARK_GPU_SCENARIOS ?= 0 1 5
 BENCHMARK_GPU_TRIALS ?= 1
 BENCHMARK_GPU_RESULTS_DIR ?= benchmarks/results/gpu-run
 BENCHMARK_GPU_MODEL ?= Qwen/Qwen3-8B
@@ -491,14 +491,14 @@ benchmark-gpu:
 	@echo "Results: $(BENCHMARK_GPU_RESULTS_DIR)/results.json"
 	@echo "Run 'make benchmark-gpu-teardown' to delete the namespace."
 
-BENCHMARK_ASYNC_COMPARISON_SCENARIOS ?= 0 3 4 5
+BENCHMARK_ASYNC_COMPARISON_SCENARIOS ?= 0 5
 BENCHMARK_ASYNC_COMPARISON_TRIALS ?= 3
 BENCHMARK_ASYNC_COMPARISON_RESULTS_DIR ?= benchmarks/results/async-comparison
 
 ## benchmark-gpu-async-comparison: Compare async dispatch with admission control and flow control
 ##                                 This is the evidence path for removing sync dispatch in issue #672.
-##                                 It runs the interactive baseline (0), admission control (3),
-##                                 flow control (4), and async dispatch (5), with 3 trials by default.
+##                                 It runs the interactive baseline (0) and async dispatch (5),
+##                                 with 3 trials by default.
 benchmark-gpu-async-comparison:
 	@$(MAKE) benchmark-gpu \
 		BENCHMARK_GPU_SCENARIOS="$(BENCHMARK_ASYNC_COMPARISON_SCENARIOS)" \

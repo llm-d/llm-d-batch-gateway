@@ -147,71 +147,69 @@ Batch Gateway sets the following flow-control headers on each inference request:
 The following `batch-processor` configuration settings interact with flow control:
 
 ```yaml
-# Processor concurrency settings
-concurrency:
-  global: 100              # Fixed ceiling for total in-flight requests
-  per_endpoint: 20         # Initial and max in-flight requests per endpoint
-  recovery: 5              # Max concurrent job recoveries during startup
-  aimd:
-    enabled: true          # Set to false to use fixed per_endpoint concurrency
-    min: 5                 # AIMD floor per endpoint
-    backoff_factor: 0.5    # AIMD multiplicative decrease on 429/5xx
-    additive_increase: 1   # AIMD additive increase on sustained success
+# Batch Processor queue settings
+async_dispatch:
+  models:
+    model-a:
+      inference_pool_name: pool-a
+      inference_objective: batch-sheddable
+    model-b:
+      inference_pool_name: pool-b
+      inference_objective: batch-sheddable
 
-# Gateway client settings (per gateway or global)
-request_timeout: "5m"          # Generous timeout; flow control may queue or reject requests
-max_retries: 3                 # Retry on 429 (rate limit) and 5xx
-initial_backoff: "2s"          # Initial retry backoff
-max_backoff: "30s"             # Max retry backoff
+# Recovery work concurrency
+concurrency:
+  recovery: 5              # Max concurrent job recoveries during startup
 ```
 
 #### InferenceObjective Configuration
 
-The `inference_objective` setting controls which `InferenceObjective` CRD name is sent in the `x-llm-d-inference-objective` header. Set it directly on each gateway entry — `global_inference_gateway.inference_objective` or `model_gateways.<model>.inference_objective`. When empty, the header is not sent.
+The `inference_objective` setting controls which `InferenceObjective` CRD name is sent in the `x-llm-d-inference-objective` header. Set it on each `async_dispatch.models.<model>` entry. When empty, the header is not sent.
 
 **Single-pool example** (all models share one InferencePool):
 
 ```yaml
-global_inference_gateway:
-  url: "http://epp:8081"
-  inference_objective: "batch-sheddable"
+async_dispatch:
+  models:
+    model-a:
+      inference_pool_name: pool-a
+      inference_objective: batch-sheddable
 ```
 
 **Multi-pool example** (each model has its own InferencePool):
 
 ```yaml
-model_gateways:
-  "model-a":
-    url: "http://epp-a:8081"
-    inference_objective: "batch-sheddable-a"  # references pool-a
-  "model-b":
-    url: "http://epp-b:8081"
-    inference_objective: "batch-sheddable-b"  # references pool-b
+async_dispatch:
+  models:
+    model-a:
+      inference_pool_name: pool-a
+      inference_objective: batch-sheddable-a
+    model-b:
+      inference_pool_name: pool-b
+      inference_objective: batch-sheddable-b
 ```
 
 **Mixed example** (most models share one pool, one model has its own):
 
 ```yaml
-model_gateways:
-  "model-a":
-    url: "http://shared-epp:8081"
-    inference_objective: "batch-sheddable"
-  "model-b":
-    url: "http://shared-epp:8081"
-    inference_objective: "batch-sheddable"
-  "model-c":
-    url: "http://epp-c:8081"
-    inference_objective: "batch-sheddable-c"
+async_dispatch:
+  models:
+    "model-a":
+      inference_pool_name: pool-a
+      inference_objective: "batch-sheddable"
+    "model-b":
+      inference_pool_name: pool-b
+      inference_objective: "batch-sheddable"
+    "model-c":
+      inference_pool_name: pool-c
+      inference_objective: "batch-sheddable-c"
 ```
 
 #### Key Considerations
 
-- **`request_timeout`**: With flow control enabled, requests may spend time in the Router EPP queue before reaching the backend. Set this high enough to accommodate queuing time plus inference time. 5 minutes is a reasonable starting point.
-- **`max_retries` and `max_backoff`**: When the system is saturated, the Router EPP sheds batch requests: a queued request whose TTL expires gets HTTP 503 ("request timed out in queue"), and a request that finds its priority band's byte budget full gets HTTP 429. Retry backoff slows resubmission pressure, while AIMD separately lowers per-endpoint concurrency (`aimd.backoff_factor`) and later raises it gradually (`aimd.additive_increase`) as successes accumulate.
-- **AIMD with flow control**: Flow control decides queueing/shedding priority in the Router EPP, and AIMD controls how aggressively the processor feeds each endpoint. Together they provide two layers of backpressure response: Router-side admission/shedding plus processor-side concurrency adaptation. Set `aimd.enabled: false` to use fixed concurrency without adaptive behavior.
-- **`concurrency.global`**: A hard ceiling across all endpoints. When AIMD is enabled, per-endpoint limits self-regulate via backpressure, so the global limit mostly acts as a burst ceiling. Size it high enough to avoid being the first bottleneck (e.g., `perEndpoint × expected_endpoint_count × 2`).
-- **`concurrency.perEndpoint`**: Sizing depends on backend topology. For a single vLLM instance, 10–20 is reasonable. For a Router EPP pool routing to N replicas, set it higher (e.g., `20 × N`) since the pool absorbs more concurrency. With AIMD enabled, starting high is safer — AIMD backs off quickly on 429s but recovers slowly at `+additiveIncrease` per window. Starting too low means underutilizing the backend until AIMD crawls up.
-- **`aimd.min`**: The minimum concurrency sustained per endpoint under heavy backpressure — AIMD will never reduce below this value, even under sustained 429s. Too high and AIMD cannot back off enough when the backend is genuinely overloaded. Too low and a few 429s starve the endpoint, with recovery very slow at `+additiveIncrease` per window. The default of 5 ensures the processor always keeps a baseline level of requests in flight per endpoint.
+- **Async dispatch budget**: llm-d-async controls how many requests each pool sends to the inference gateway.
+- **InferenceObjective**: Router EPP flow control assigns the batch priority and fairness policy.
+- **SLO headers**: Batch Gateway forwards the remaining SLO time so the Router can order queued requests.
 
 #### Helm Values
 
@@ -220,16 +218,11 @@ Single-pool deployment:
 ```yaml
 processor:
   config:
-    concurrency:
-      global: 100
-      perEndpoint: 20
-    globalInferenceGateway:
-      url: "http://epp:8081"
-      inferenceObjective: "batch-sheddable"
-      requestTimeout: "5m"
-      maxRetries: 3
-      initialBackoff: "2s"
-      maxBackoff: "30s"
+    asyncDispatch:
+      models:
+        model-a:
+          inferencePoolName: pool-a
+          inferenceObjective: batch-sheddable
 ```
 
 Multi-pool deployment (per-model InferenceObjective):
@@ -237,24 +230,14 @@ Multi-pool deployment (per-model InferenceObjective):
 ```yaml
 processor:
   config:
-    concurrency:
-      global: 100
-      perEndpoint: 20
-    modelGateways:
-      "model-a":
-        url: "http://epp-a:8081"
-        inferenceObjective: "batch-sheddable-a"
-        requestTimeout: "5m"
-        maxRetries: 3
-        initialBackoff: "2s"
-        maxBackoff: "30s"
-      "model-b":
-        url: "http://epp-b:8081"
-        inferenceObjective: "batch-sheddable-b"
-        requestTimeout: "5m"
-        maxRetries: 3
-        initialBackoff: "2s"
-        maxBackoff: "30s"
+    asyncDispatch:
+      models:
+        model-a:
+          inferencePoolName: pool-a
+          inferenceObjective: "batch-sheddable-a"
+        model-b:
+          inferencePoolName: pool-b
+          inferenceObjective: "batch-sheddable-b"
 ```
 
 ## How the System Behaves Under Load
@@ -263,7 +246,7 @@ processor:
 
 1. Saturation detector reports low utilization.
 2. Flow control dispatches from the interactive band (empty) then the batch band.
-3. Batch requests flow at full capacity, limited only by the processor's `concurrency.global`.
+3. Batch requests flow at the async dispatch budget.
 4. Batch jobs make maximum progress toward their SLO deadlines.
 
 ### Scenario 2: Interactive Traffic Arrives

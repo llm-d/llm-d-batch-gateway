@@ -126,6 +126,9 @@ func (r *AsyncGatewayResolver) SharedClientFor(modelID string) AsyncInferenceCli
 		if factory, ok := r.clientFactories[modelID]; ok {
 			return factory()
 		}
+		if factory, ok := r.clientFactories["*"]; ok {
+			return factory()
+		}
 		return nil
 	}
 	if c, ok := r.sharedClients.Load(modelID); ok {

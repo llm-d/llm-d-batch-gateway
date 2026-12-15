@@ -1,6 +1,5 @@
 processor:
   config:
-    dispatchMode: async
     asyncDispatch:
       resultPollTimeout: "30s"
       models:

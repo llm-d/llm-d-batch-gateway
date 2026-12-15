@@ -119,9 +119,8 @@ func dispatcherRequestPayload(t *testing.T, prompt string) json.RawMessage {
 	return payload
 }
 
-// detectDispatcherDeployed checks the processor's active dispatch mode. This
-// avoids treating stale llm-d-async deployments as evidence that the processor
-// is still configured for async dispatch.
+// detectDispatcherDeployed checks whether the deployed processor has async
+// model mappings and an async result transport.
 func detectDispatcherDeployed(t *testing.T) bool {
 	t.Helper()
 
@@ -129,12 +128,16 @@ func detectDispatcherDeployed(t *testing.T) bool {
 	if !ok {
 		return false
 	}
-	dispatchMode, err := processorDispatchMode(out)
-	if err != nil {
+	var cfg struct {
+		AsyncDispatch struct {
+			Models map[string]any `yaml:"models"`
+		} `yaml:"async_dispatch"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
 		t.Logf("parse processor config failed: %v", err)
 		return false
 	}
-	return dispatchMode == "async"
+	return len(cfg.AsyncDispatch.Models) > 0
 }
 
 // processorConfigYAML returns the deployed processor's config.yaml.
@@ -151,16 +154,6 @@ func processorConfigYAML(t *testing.T) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
-}
-
-func processorDispatchMode(data []byte) (string, error) {
-	var cfg struct {
-		DispatchMode string `yaml:"dispatch_mode"`
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return "", err
-	}
-	return cfg.DispatchMode, nil
 }
 
 // deployedAsyncTransport returns the deployed processor's async transport.
@@ -180,29 +173,6 @@ func deployedAsyncTransport(t *testing.T) string {
 		t.Fatalf("parse processor config: %v", err)
 	}
 	return cfg.AsyncDispatch.Transport
-}
-
-func TestProcessorDispatchMode(t *testing.T) {
-	tests := []struct {
-		name string
-		data string
-		want string
-	}{
-		{name: "async", data: `dispatch_mode: "async"`, want: "async"},
-		{name: "sync", data: `dispatch_mode: "sync"`, want: "sync"},
-		{name: "omitted", data: `poll_interval: "5s"`, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := processorDispatchMode([]byte(tt.data))
-			if err != nil {
-				t.Fatalf("processorDispatchMode() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("processorDispatchMode() = %q, want %q", got, tt.want)
-			}
-		})
-	}
 }
 
 func TestDispatcher(t *testing.T) {

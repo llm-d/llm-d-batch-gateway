@@ -253,26 +253,16 @@ func (p *Processor) buildRequestDispatcher(ctx context.Context, modelMap *modelM
 	// remaining requests into inference.
 	fence := p.markEntryInFlightHook(ctx, params)
 
-	if p.asyncInference != nil {
-		// Besides this processor's own per-model routes, the group consumes
-		// each previous submitter's route so in-flight entries' stranded
-		// deliveries are recovered (refcounted; released after execution).
-		broadcasters, release := p.broadcasters.forModels(modelMap, submitters)
-		async := pipeline.NewAsyncDispatcher(p.asyncInference, broadcasters, pending, logger)
-		return pipeline.NewPreDispatcher(async).WithBeforeSubmit(fence), release, nil
+	if p.asyncInference == nil {
+		return nil, nil, fmt.Errorf("async inference client is required; synchronous dispatch was removed")
 	}
 
-	// AIMD is used even when adaptive limits are disabled: with AIMD.Enabled=false,
-	// EndpointAIMD.AIMD is nil so recordAIMDSignal is a no-op, but the semaphores
-	// still enforce fixed concurrency limits (global + per-endpoint). Without this,
-	// DirectDispatcher would dispatch all requests as unbounded goroutines.
-	models := buildAIMDModels(modelMap, p.inference, p.endpointLimits, p.cfg.RouteKeyMethod, params.jobInfo.TenantID)
-	direct := pipeline.NewDirectDispatcher(p.inference, logger)
-	aimd, err := pipeline.NewAIMDDispatcher(direct, models, p.cfg.Concurrency.Global, logger)
-	if err != nil {
-		return nil, nil, err
-	}
-	return pipeline.NewPreDispatcher(aimd).WithBeforeSubmit(fence), func() {}, nil
+	// Besides this processor's own per-model routes, the group consumes
+	// each previous submitter's route so in-flight entries' stranded
+	// deliveries are recovered (refcounted; released after execution).
+	broadcasters, release := p.broadcasters.forModels(modelMap, submitters)
+	async := pipeline.NewAsyncDispatcher(p.asyncInference, broadcasters, pending, logger)
+	return pipeline.NewPreDispatcher(async).WithBeforeSubmit(fence), release, nil
 }
 
 // recoveryPlan splits a resume seed's in-flight entries into the recovering
@@ -326,11 +316,8 @@ func (p *Processor) openInputFile(params *jobExecutionParams) (*os.File, error) 
 	return inputFile, nil
 }
 
-// buildAIMDModels keys per-endpoint concurrency state by route key: dispatch
-// items carry the route key as their ModelID, so the lookup key, the resolver
-// key and the map key must all be derived the same way. Keying by the bare
-// model ID would leave the map empty under tenant-scoped routing and silently
-// disable per-endpoint limiting and AIMD backoff.
+// buildAIMDModels is retained for the legacy synchronous resolver path. Async
+// dispatch uses llm-d-async pool gates instead of local endpoint AIMD state.
 func buildAIMDModels(modelMap *modelMapFile, resolver *inference.GatewayResolver, endpointLimits map[inference.InferenceClient]*endpointLimit, method config.RouteKeyMethod, tenantID string) map[string]*pipeline.EndpointAIMD {
 	models := make(map[string]*pipeline.EndpointAIMD)
 	for _, modelID := range modelMap.SafeToModel {

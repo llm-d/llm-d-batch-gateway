@@ -19,18 +19,16 @@ DISPATCHER_REDIS_NODE_PORT="${DISPATCHER_REDIS_NODE_PORT:-${REDIS_NODE_PORT:-304
 PID_FILE="${REPO_ROOT}/.dispatcher-port-forward.pid"
 # Set DISPATCHER_SOURCE to a local llm-d-async checkout to build from source
 # instead of pulling a released image. The local chart is used automatically.
-# Example: DISPATCHER_SOURCE=~/src/llm-d-async ENABLE_DISPATCHER=true make dev-deploy
+# Example: DISPATCHER_SOURCE=~/src/llm-d-async make dev-deploy
 DISPATCHER_SOURCE="${DISPATCHER_SOURCE:-}"
 
 # ── Prerequisites (standalone only — dev-deploy.sh already checks these) ─────
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    # Standalone execution is an explicit request to enable async dispatch.
-    ENABLE_DISPATCHER=true
     if [[ "${ENABLE_DISPATCHER_MEDIA}" == "true" ]]; then
-        die "The media fixtures need the full deploy: ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true make dev-deploy"
+        die "The media fixtures need the full deploy: ENABLE_DISPATCHER_MEDIA=true make dev-deploy"
     fi
     if [[ "${DISPATCHER_TRANSPORT}" == "sql" ]]; then
-        die "The SQL transport needs the full deploy: ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy"
+        die "The SQL transport needs the full deploy: DISPATCHER_TRANSPORT=sql make dev-deploy"
     fi
     check_prerequisites
 
@@ -333,13 +331,13 @@ log ""
 log "Dispatcher is ready."
 log ""
 log "Usage:"
-log "  ENABLE_DISPATCHER=true make test-e2e"
-log "  ENABLE_DISPATCHER=true TEST_REDIS_URL=redis://localhost:${DISPATCHER_REDIS_PORT} go test ./test/e2e/ -run TestDispatcher -v -count=1"
+log "  make test-e2e TEST_RUN=TestDispatcher"
+log "  TEST_REDIS_URL=redis://localhost:${DISPATCHER_REDIS_PORT} go test ./test/e2e/ -run TestDispatcher -v -count=1"
 log ""
 log "Jaeger UI: http://localhost:${JAEGER_PORT}  (traces from both batch-gateway and llm-d-async)"
 log "To stop port-forwards: make dev-clean"
 log ""
 if [[ -n "${DISPATCHER_SOURCE}" ]]; then
     log "Built from local source: ${DISPATCHER_SOURCE}"
-    log "To rebuild after changes: DISPATCHER_SOURCE=${DISPATCHER_SOURCE} ENABLE_DISPATCHER=true make dev-deploy"
+    log "To rebuild after changes: DISPATCHER_SOURCE=${DISPATCHER_SOURCE} make dev-deploy"
 fi

@@ -125,6 +125,13 @@ func (r *broadcasterRegistry) forModels(modelMap *modelMapFile, submitters []str
 	for _, modelID := range modelMap.SafeToModel {
 		if b, ok := r.broadcasters[modelID]; ok {
 			group = append(group, b)
+			continue
+		}
+		// Test resolvers may provide a wildcard client for model-agnostic
+		// processor fixtures. Production resolvers always register concrete
+		// model IDs from async_dispatch.models.
+		if b, ok := r.broadcasters["*"]; ok {
+			group = append(group, b)
 		}
 	}
 

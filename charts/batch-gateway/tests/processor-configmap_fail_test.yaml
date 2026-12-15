@@ -4,7 +4,17 @@ templates:
 tests:
   - it: should fail when async model mappings are empty
     set:
-      processor.config.dispatchMode: async
+      processor.config.asyncDispatch.models: {}
     asserts:
       - failedTemplate:
-          errorMessage: "processor.config.asyncDispatch.models must be configured when dispatchMode is async"
+          errorMessage: "processor.config.asyncDispatch.models must be configured because async dispatch is the only supported mode"
+
+  - it: should fail when tenant route keys are configured
+    set:
+      processor.config.asyncDispatch.models:
+        test-model:
+          inferencePoolName: test-pool
+      processor.config.routeKeyMethod: tenant
+    asserts:
+      - failedTemplate:
+          errorMessage: "processor.config.routeKeyMethod is not supported with async-only dispatch; async model pools are keyed by model ID"

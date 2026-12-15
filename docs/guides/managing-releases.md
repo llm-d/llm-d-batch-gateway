@@ -46,7 +46,7 @@ This guide describes how to create a new release of Batch Gateway and manage rel
 
 5. **Optional: edit the release** — GitHub **Releases** → open the new release → **Edit**. Paste content from `.github/RELEASE_TEMPLATE.md` (Docker image section, Helm install command, upgrade notes) and adjust generated notes if needed.
 
-6. **Point the upgrade test at the new release** — after a final release, once its chart is published, set `PREVIOUS_RELEASE` in `.github/workflows/ci-integration-tests.yml` on `main` to the new version (e.g. `0.4.0`), so the cross-version upgrade e2e starts from it.
+6. **Follow the upgrade guidance** — before upgrading an existing synchronous deployment, drain its active batches as described in the [async dispatch migration guide](async-dispatch-migration.md).
 
 ## Tagging policy
 

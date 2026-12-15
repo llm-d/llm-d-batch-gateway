@@ -77,7 +77,7 @@ jobs:
 
       - name: Lint Helm chart
         run: |
-          helm lint charts/batch-gateway
+          helm lint charts/batch-gateway -f charts/batch-gateway/ci/values-minimal.yaml
           for f in charts/batch-gateway/ci/values-*.yaml; do
-            helm lint charts/batch-gateway -f "$f"
+            helm lint charts/batch-gateway -f charts/batch-gateway/ci/values-minimal.yaml -f "$f"
           done

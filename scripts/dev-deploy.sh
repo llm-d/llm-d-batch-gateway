@@ -66,27 +66,18 @@ USE_KIND="${USE_KIND:-true}"
 ENABLE_GIE="${ENABLE_GIE:-false}"
 
 # ── Async dispatcher (llm-d-async) support ──────────────────────────────────
-# Use sync dispatch by default. Set ENABLE_DISPATCHER=true to deploy the
-# llm-d-async dev fixtures; sync dispatch is required for per-model EPPs and custom layouts.
+# Batch Gateway uses llm-d-async for dispatch.
 # Set DISPATCHER_SOURCE to a local llm-d-async checkout to build from source.
-ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
-# Set ENABLE_DISPATCHER_MEDIA=true (with ENABLE_DISPATCHER=true) to also deploy the
+# Set ENABLE_DISPATCHER_MEDIA=true to also deploy the
 # multipart media fixtures: the media-echo test backend and the dispatcher-media release.
 # Its s3_multipart request transform needs an llm-d-async with llm-d/llm-d-async#548.
 ENABLE_DISPATCHER_MEDIA="${ENABLE_DISPATCHER_MEDIA:-false}"
-# Set DISPATCHER_TRANSPORT=sql (with ENABLE_DISPATCHER=true) to move the processor to
+# Set DISPATCHER_TRANSPORT=sql to move the processor to
 # llm-d-async's SQL transport on the gateway's PostgreSQL and add the dispatcher-sql
 # release that consumes it (test/e2e/dispatcher/helm-values-sql.yaml).
 DISPATCHER_TRANSPORT="${DISPATCHER_TRANSPORT:-redis-sortedset}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:main}"
 
-# ── Cross-version upgrade e2e ───────────────────────────────────────────────
-# Set UPGRADE_FROM_VERSION to a released chart version (e.g. 1.1.0) to install
-# that release (chart from oci://ghcr.io/llm-d/charts, images v<version> pulled
-# by the cluster from GHCR) instead of the local chart. The local images are
-# still built and loaded, so `make test-e2e TEST_RUN=TestUpgrade` can upgrade
-# the release to them and roll it back.
-UPGRADE_FROM_VERSION="${UPGRADE_FROM_VERSION:-}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
@@ -123,40 +114,32 @@ detect_container_tool() {
 
 check_prerequisites() {
     step "Checking prerequisites..."
-    case "${ENABLE_DISPATCHER}" in
-        true|false) ;;
-        *) die "ENABLE_DISPATCHER must be true or false." ;;
+    # These restrictions belong to the fixed dev/E2E fixtures, not the chart.
+    local setting
+    for setting in USE_KIND=true NAMESPACE=default \
+        REDIS_RELEASE=redis VLLM_SIM_NAME=vllm-sim VLLM_SIM_B_NAME=vllm-sim-b \
+        VLLM_SIM_MODEL=sim-model VLLM_SIM_B_MODEL=sim-model-b \
+        JAEGER_NAME=jaeger PROMETHEUS_NAME=prometheus; do
+        local name="${setting%%=*}" expected="${setting#*=}"
+        if [ "${!name}" != "${expected}" ]; then
+            die "Async dev fixtures require ${setting} (got ${!name})."
+        fi
+    done
+    case "${EXCHANGE_CLIENT_TYPE}" in
+        redis|valkey) ;;
+        *) die "Async dev fixtures require EXCHANGE_CLIENT_TYPE=redis or valkey (got ${EXCHANGE_CLIENT_TYPE})." ;;
     esac
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        if [ "${ENABLE_GIE}" = "true" ]; then
-            die "ENABLE_GIE=true cannot be combined with ENABLE_DISPATCHER=true. Use 'make dev-deploy-gie' or ENABLE_DISPATCHER=false ENABLE_GIE=true make dev-deploy for sync Router EPP."
-        fi
-        # These restrictions belong to the fixed dev/E2E fixtures, not the chart.
-        local setting
-        for setting in USE_KIND=true NAMESPACE=default EXCHANGE_CLIENT_TYPE=redis \
-            REDIS_RELEASE=redis VLLM_SIM_NAME=vllm-sim VLLM_SIM_B_NAME=vllm-sim-b \
-            VLLM_SIM_MODEL=sim-model VLLM_SIM_B_MODEL=sim-model-b \
-            JAEGER_NAME=jaeger PROMETHEUS_NAME=prometheus; do
-            local name="${setting%%=*}" expected="${setting#*=}"
-            if [ "${!name}" != "${expected}" ]; then
-                die "Async dev fixtures require ${setting} (got ${!name}). Set ENABLE_DISPATCHER=false for explicit sync deployment with custom settings."
-            fi
-        done
-        if [ "${KIND_EXPERIMENTAL_PROVIDER:-docker}" != "docker" ]; then
-            die "Async dev image loading requires Docker-backed kind. Set ENABLE_DISPATCHER=false for sync deployment with another provider."
-        fi
-        if [ -n "${DISPATCHER_SOURCE:-}" ] && [ ! -f "${DISPATCHER_SOURCE}/charts/llm-d-async/Chart.yaml" ]; then
-            die "DISPATCHER_SOURCE must contain charts/llm-d-async/Chart.yaml. Fix the checkout path or set ENABLE_DISPATCHER=false for sync deployment."
-        fi
+    if [ "${KIND_EXPERIMENTAL_PROVIDER:-docker}" != "docker" ]; then
+        die "Async dev image loading requires Docker-backed kind."
+    fi
+    if [ -n "${DISPATCHER_SOURCE:-}" ] && [ ! -f "${DISPATCHER_SOURCE}/charts/llm-d-async/Chart.yaml" ]; then
+        die "DISPATCHER_SOURCE must contain charts/llm-d-async/Chart.yaml."
     fi
     case "${ENABLE_DISPATCHER_MEDIA}" in
         true|false) ;;
         *) die "ENABLE_DISPATCHER_MEDIA must be true or false." ;;
     esac
     if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
-        if [ "${ENABLE_DISPATCHER}" != "true" ]; then
-            die "ENABLE_DISPATCHER_MEDIA=true requires ENABLE_DISPATCHER=true: the media endpoints only work through async dispatch."
-        fi
         # test/e2e/dispatcher/helm-values-media.yaml reads the gateway's files store.
         local media_setting
         for media_setting in FILE_CLIENT_TYPE=s3 S3_ACCESS_KEY=s3admin S3_REGION=us-east-1 \
@@ -171,8 +154,8 @@ check_prerequisites() {
     case "${DISPATCHER_TRANSPORT}" in
         redis-sortedset) ;;
         sql)
-            if [ "${ENABLE_DISPATCHER}" != "true" ] || [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
-                die "DISPATCHER_TRANSPORT=sql requires ENABLE_DISPATCHER=true and ENABLE_DISPATCHER_MEDIA=false."
+            if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
+                die "DISPATCHER_TRANSPORT=sql requires ENABLE_DISPATCHER_MEDIA=false."
             fi
             if [ "${DB_CLIENT_TYPE}" != "postgresql" ]; then
                 die "DISPATCHER_TRANSPORT=sql requires DB_CLIENT_TYPE=postgresql: the SQL transport shares the gateway database."
@@ -182,20 +165,18 @@ check_prerequisites() {
     esac
     local missing=()
     local required=(kubectl helm kind make)
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        required+=(jq nc docker)
-    fi
+    required+=(jq nc docker)
     for cmd in "${required[@]}"; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")
     done
     if [ ${#missing[@]} -gt 0 ]; then
-        die "Missing required tools: ${missing[*]}. Please install them first. Async dev additionally checks jq, nc, and docker; opt out with ENABLE_DISPATCHER=false for sync."
+        die "Missing required tools: ${missing[*]}. Please install them first. Async dev also checks jq, nc, and docker."
     fi
     CONTAINER_TOOL="$(detect_container_tool)"
-    if [ "${ENABLE_DISPATCHER}" = "true" ] && [ "${CONTAINER_TOOL}" != "docker" ]; then
-        die "Async dev image loading requires running Docker. Start Docker or set ENABLE_DISPATCHER=false for sync deployment."
+    if [ "${CONTAINER_TOOL}" != "docker" ]; then
+        die "Async dev image loading requires running Docker. Start Docker before deployment."
     fi
-    if [ "${ENABLE_DISPATCHER}" = "true" ] && [ -z "${DISPATCHER_SOURCE:-}" ]; then
+    if [ -z "${DISPATCHER_SOURCE:-}" ]; then
         split_image_ref DISPATCHER_IMAGE DISPATCHER_IMAGE
         if [ -z "${DISPATCHER_IMAGE_DIGEST}" ]; then
             local digest
@@ -921,7 +902,7 @@ install_vllm_sim() {
     local served_model_name="${sim_model}"
     local vllm_extra_args="--reasoning-parser none --tool-call-parser none"
 
-    if [[ "${ENABLE_DISPATCHER}" == "true" && "${sim_model}" == "${VLLM_SIM_MODEL}" ]]; then
+    if [[ "${sim_model}" == "${VLLM_SIM_MODEL}" ]]; then
         # The composed dispatch-gate and quota E2Es route these dedicated model
         # aliases to sim-pool-gate and sim-pool-quota.
         served_model_name=""
@@ -1247,24 +1228,8 @@ install_sql_dispatcher() {
 
 install_batch_gateway() {
     local chart_ref=./charts/batch-gateway release_tag="${IMAGE_TAG}"
-    local chart_args=()
-    if [ -n "${UPGRADE_FROM_VERSION}" ]; then
-        chart_ref=oci://ghcr.io/llm-d/charts/batch-gateway
-        chart_args=(--version "${UPGRADE_FROM_VERSION}")
-        release_tag="v${UPGRADE_FROM_VERSION}"
-    fi
-    step "Installing batch-gateway via Helm (chart=${chart_ref} ${UPGRADE_FROM_VERSION}, images=${release_tag})..."
+    step "Installing batch-gateway via Helm (chart=${chart_ref}, images=${release_tag})..."
     cd "${REPO_ROOT}"
-
-    local vllm_sim_url vllm_sim_b_url
-    if [ "${ENABLE_GIE}" = "true" ]; then
-        vllm_sim_url="http://${GIE_EPP_RELEASE}-${VLLM_SIM_MODEL}-epp.${NAMESPACE}.svc.cluster.local:8081"
-        vllm_sim_b_url="http://${GIE_EPP_RELEASE}-${VLLM_SIM_B_MODEL}-epp.${NAMESPACE}.svc.cluster.local:8081"
-        log "Router EPP mode enabled: routing both models through per-model EPP instances"
-    else
-        vllm_sim_url="http://${VLLM_SIM_NAME}.${NAMESPACE}.svc.cluster.local:8000"
-        vllm_sim_b_url="http://${VLLM_SIM_B_NAME}.${NAMESPACE}.svc.cluster.local:8000"
-    fi
 
     local helm_args=(
         --set "apiserver.image.repository=${APISERVER_IMG%:*}"
@@ -1298,31 +1263,12 @@ install_batch_gateway() {
         --namespace "${NAMESPACE}"
     )
 
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-async-values.yaml")
-        if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
-            helm_args+=(--set-string processor.config.asyncDispatch.transport=sql)
-        fi
-        if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
-            helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-media-values.yaml")
-        fi
-    else
-        helm_args+=(
-            --set processor.config.dispatchMode=sync
-            --set processor.config.asyncDispatch=null
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.url=${vllm_sim_url}"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.requestTimeout=5m"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.maxRetries=3"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.initialBackoff=1s"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.maxBackoff=60s"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.url=${vllm_sim_b_url}"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.requestTimeout=5m"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.maxRetries=3"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.initialBackoff=1s"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.maxBackoff=60s"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}"
-        )
+    helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-async-values.yaml")
+    if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
+        helm_args+=(--set-string processor.config.asyncDispatch.transport=sql)
+    fi
+    if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
+        helm_args+=(--values "${REPO_ROOT}/test/e2e/dispatcher/processor-media-values.yaml")
     fi
 
     # Add file client specific helm args
@@ -1344,19 +1290,14 @@ install_batch_gateway() {
 
     if [ "${ENABLE_GIE}" = "true" ]; then
         helm_args+=(
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}-${VLLM_SIM_MODEL}"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}-${VLLM_SIM_B_MODEL}"
-            --set "processor.config.concurrency.perEndpoint=20"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.initialBackoff=2s"
-            --set "processor.config.modelGateways.${VLLM_SIM_MODEL}.maxBackoff=30s"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.initialBackoff=2s"
-            --set "processor.config.modelGateways.${VLLM_SIM_B_MODEL}.maxBackoff=30s"
+            --set "processor.config.asyncDispatch.models.${VLLM_SIM_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}-${VLLM_SIM_MODEL}"
+            --set "processor.config.asyncDispatch.models.${VLLM_SIM_B_MODEL}.inferenceObjective=${GIE_OBJECTIVE_PREFIX}-${VLLM_SIM_B_MODEL}"
         )
     fi
 
     if helm status "${HELM_RELEASE}" -n "${NAMESPACE}" &>/dev/null; then
         log "Release '${HELM_RELEASE}' already exists. Upgrading..."
-        helm upgrade "${HELM_RELEASE}" "${chart_ref}" ${chart_args[@]+"${chart_args[@]}"} --reset-values "${helm_args[@]}"
+        helm upgrade "${HELM_RELEASE}" "${chart_ref}" --reset-values "${helm_args[@]}"
         # Force pod restart so the newly-loaded container images are picked up.
         # helm upgrade alone won't recreate pods when only the image contents
         # changed but the tag (e.g. 0.0.1) stayed the same.
@@ -1373,7 +1314,7 @@ install_batch_gateway() {
         wait_for_rollout "${HELM_RELEASE}-processor" "${NAMESPACE}" 120s
         wait_for_rollout "${HELM_RELEASE}-gc" "${NAMESPACE}" 120s
     else
-        helm install "${HELM_RELEASE}" "${chart_ref}" ${chart_args[@]+"${chart_args[@]}"} "${helm_args[@]}"
+        helm install "${HELM_RELEASE}" "${chart_ref}" "${helm_args[@]}"
         wait_for_deployment "${HELM_RELEASE}-apiserver" "${NAMESPACE}" 120s
         wait_for_deployment "${HELM_RELEASE}-processor" "${NAMESPACE}" 120s
         wait_for_deployment "${HELM_RELEASE}-gc" "${NAMESPACE}" 120s
@@ -1596,16 +1537,10 @@ print_usage() {
     echo "       - Each model has its own InferencePool and InferenceObjective"
     echo "       - InferenceObjectives: interactive-default (priority 100), ${GIE_OBJECTIVE_PREFIX} (priority -1)"
     fi
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
     echo ""
     echo "     Async dispatcher is enabled:"
     echo "       - Processor is configured for async dispatch via llm-d-async"
-    echo "       - Run dispatcher tests: ENABLE_DISPATCHER=true make test-e2e"
-    else
-    echo ""
-    echo "     Sync dispatch is enabled (default)."
-    echo "       - Deploy async fixtures with: ENABLE_DISPATCHER=true make dev-deploy"
-    fi
+    echo "       - Run dispatcher tests: make test-e2e TEST_RUN=TestDispatcher"
     echo ""
     echo "  3. Create a batch (replace FILE_ID with the id from step 2):"
     echo ""
@@ -1702,11 +1637,9 @@ main() {
     if [ "${ENABLE_DISPATCHER_MEDIA}" = "true" ]; then
         install_media_echo
     fi
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        source "${SCRIPT_DIR}/dev-deploy-dispatcher.sh"
-        if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
-            install_sql_dispatcher
-        fi
+    source "${SCRIPT_DIR}/dev-deploy-dispatcher.sh"
+    if [ "${DISPATCHER_TRANSPORT}" = "sql" ]; then
+        install_sql_dispatcher
     fi
     install_batch_gateway
     verify_deployment

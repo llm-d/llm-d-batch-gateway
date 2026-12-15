@@ -72,14 +72,15 @@ TLS is disabled by default. When enabled, the API server enforces TLS 1.2 as the
 
 See [Networking](networking.md) for configuration details.
 
-### 3.2 Processor (Outbound to llm-d Router)
+### 3.2 Async Processor (Outbound to llm-d Router)
 
-The processor supports per-gateway TLS configuration:
+The separately deployed `llm-d-async` processor owns downstream gateway TLS:
 
 - Custom CA certificates for private PKI.
 - mTLS with client certificate and key.
 - cert-manager-managed Secrets for automated rotation.
-- Configurable via `globalInferenceGateway` (shared) or `modelGateways` (per-model).
+
+Batch Gateway configures only the async model-to-pool mapping.
 
 See [Processor Inference TLS](processor-inference-tls.md) for scenario-by-scenario setup.
 

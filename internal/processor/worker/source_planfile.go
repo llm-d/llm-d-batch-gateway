@@ -357,12 +357,11 @@ func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.R
 		requestID = stableBatchRequestID(s.batchID, req.CustomID)
 	}
 
-	// When route_key_method is "tenant", scope the gateway lookup key by
-	// tenant so identically-named models of different tenants route to their
-	// own backends (model_gateways entries keyed "<tenantID>/<modelID>").
-	// The body is forwarded verbatim except for signed GCS audio, which is
-	// rewritten to gcs_uri for llm-d-async.
-	lookupID := routeKey(s.cfg.RouteKeyMethod, s.tenantID, modelID)
+	// Async model mappings are keyed by the original model ID, which must remain
+	// unchanged for both pool lookup and objective selection. The body is
+	// forwarded verbatim except for signed GCS audio, which is rewritten to
+	// gcs_uri for llm-d-async.
+	lookupID := modelID
 
 	headers := maps.Clone(s.passThroughHeaders)
 	headers = s.mergeHeaders(headers, lookupID)

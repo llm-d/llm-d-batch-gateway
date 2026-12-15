@@ -28,6 +28,8 @@ import (
 )
 
 // validPerModelConfig returns a minimal valid per-model gateway config for tests.
+//
+//nolint:unused // legacy synchronous configuration tests
 func validPerModelConfig() map[string]ModelGatewayConfig {
 	return map[string]ModelGatewayConfig{
 		"llama-3": {
@@ -41,6 +43,8 @@ func validPerModelConfig() map[string]ModelGatewayConfig {
 }
 
 // validGlobalConfig returns a minimal valid global gateway config for tests.
+//
+//nolint:unused // legacy synchronous configuration tests
 func validGlobalConfig() *ModelGatewayConfig {
 	return &ModelGatewayConfig{
 		URL:            "http://global-gw:8000",
@@ -111,9 +115,6 @@ func TestNewConfig_Defaults(t *testing.T) {
 	if c.DefaultOutputExpirationSeconds != want90Days {
 		t.Fatalf("DefaultOutputExpirationSeconds = %d, want %d", c.DefaultOutputExpirationSeconds, want90Days)
 	}
-	if c.DispatchMode != DispatchModeSync {
-		t.Fatalf("DispatchMode = %q, want %q", c.DispatchMode, DispatchModeSync)
-	}
 	if c.AsyncDispatchConfig.ResultPollTimeout != 5*time.Second {
 		t.Fatalf("AsyncDispatchConfig.ResultPollTimeout = %v, want %v", c.AsyncDispatchConfig.ResultPollTimeout, 5*time.Second)
 	}
@@ -154,7 +155,6 @@ func TestProcessorConfig_Validate_Resumable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := NewConfig()
-			c.DispatchMode = DispatchModeAsync
 			c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{
 				"model-a": {InferencePoolName: "pool-a"},
 				"model-b": {InferencePoolName: "pool-b"},
@@ -175,7 +175,7 @@ func TestProcessorConfig_Validate_Resumable(t *testing.T) {
 
 func TestProcessorConfig_Validate_ExtraEndpoints(t *testing.T) {
 	c := NewConfig()
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.ExtraEndpoints = []string{"/v1/classify", "/v1/pooling"}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("Validate() unexpected error: %v", err)
@@ -191,30 +191,18 @@ func TestProcessorConfig_Validate_MediaEndpointsNeedAsync(t *testing.T) {
 	media := []string{"/v1/audio/transcriptions", "/v1/audio/translations", "/v1/images/edits"}
 	tests := []struct {
 		name    string
-		async   bool
 		extra   []string
 		wantErr bool
 	}{
-		{name: "async with media endpoints", async: true, extra: media},
-		{name: "sync without media endpoints", extra: []string{"/v1/classify"}},
-		{name: "sync with transcriptions", extra: []string{"/v1/classify", media[0]}, wantErr: true},
-		{name: "sync with image edits", extra: []string{media[2]}, wantErr: true},
-		{name: "sync with a prefixed media endpoint", extra: []string{"/api/v1/audio/transcriptions"}, wantErr: true},
+		{name: "async with media endpoints", extra: media},
+		{name: "async with a prefixed media endpoint", extra: []string{"/api/v1/audio/transcriptions"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := NewConfig()
 			c.ExtraEndpoints = tt.extra
-			if tt.async {
-				c.DispatchMode = DispatchModeAsync
-				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"whisper": {InferencePoolName: "pool-a"}}
-			} else {
-				c.ModelGateways = validPerModelConfig()
-			}
+			c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"whisper": {InferencePoolName: "pool-a"}}
 			err := c.Validate()
-			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "requires dispatch_mode")) {
-				t.Fatalf("Validate() error = %v, want a dispatch_mode error", err)
-			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("Validate() unexpected error: %v", err)
 			}
@@ -237,7 +225,7 @@ func TestProcessorConfig_Validate_FileClientType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("type="+tt.ftype, func(t *testing.T) {
 			c := NewConfig()
-			c.ModelGateways = validPerModelConfig()
+			c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 			c.FileClientCfg.Type = tt.ftype
 
 			err := c.Validate()
@@ -264,7 +252,7 @@ func TestProcessorConfig_Validate_PostgreSQLPoolMaxConnections(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := NewConfig()
-			c.ModelGateways = validPerModelConfig()
+			c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 			c.DBClientCfg.PostgreSQLCfg.Pool.MaxConnections = tt.maxConnections
 
 			err := c.Validate()
@@ -329,8 +317,7 @@ func TestProcessorConfig_EffectiveNumWorkers(t *testing.T) {
 
 func TestProcessorConfig_Validate_WorkDirEmpty(t *testing.T) {
 	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.WorkDir = ""
 	if err := c.Validate(); err == nil {
 		t.Fatalf("Validate() expected error for empty WorkDir, got nil")
@@ -339,8 +326,7 @@ func TestProcessorConfig_Validate_WorkDirEmpty(t *testing.T) {
 
 func TestProcessorConfig_Validate_TaskWaitTimeMustBeShorterThanPollInterval(t *testing.T) {
 	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.DBClientCfg.Type = "mock"
 	c.PollInterval = 1 * time.Second
 	c.TaskWaitTime = 1 * time.Second
@@ -354,557 +340,52 @@ func TestProcessorConfig_Validate_TaskWaitTimeMustBeShorterThanPollInterval(t *t
 	}
 }
 
-func TestProcessorConfig_LoadFromYAML_ExplicitZeroMaxRetries(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "cfg.yaml")
-
-	yamlData := []byte(`
-dispatch_mode: sync
-poll_interval: 5s
-task_wait_time: 1s
-num_workers: 1
-concurrency:
-  global: 100
-  per_endpoint: 10
-  recovery: 5
-  aimd:
-    enabled: true
-    min: 5
-    backoff_factor: 0.5
-    additive_increase: 1
-work_dir: "` + dir + `/work"
-addr: ":9090"
-shutdown_timeout: 30s
-queue_time_bucket:
-  start: 0.1
-  factor: 2
-  count: 10
-process_time_bucket:
-  start: 0.1
-  factor: 2
-  count: 15
-e2e_latency_bucket:
-  start: 1
-  factor: 3
-  count: 12
-model_gateways:
-  "llama-3":
-    url: "http://llama-gw:8000"
-    inference_objective: "batch-sheddable-a"
-    request_timeout: 5m
-    max_retries: 3
-    initial_backoff: 1s
-    max_backoff: 60s
-  "no-retry-model":
-    url: "http://no-retry-gw:8000"
-    request_timeout: 5m
-    max_retries: 0
-    initial_backoff: 1s
-    max_backoff: 60s
-`)
-
-	if err := os.WriteFile(path, yamlData, 0o600); err != nil {
-		t.Fatalf("failed to write yaml: %v", err)
-	}
-
-	c := NewConfig()
-	if err := c.LoadFromYAML(path); err != nil {
-		t.Fatalf("LoadFromYAML() error: %v", err)
-	}
-
-	noRetry, ok := c.ModelGateways["no-retry-model"]
-	if !ok {
-		t.Fatal("ModelGateways missing no-retry-model")
-	}
-	if noRetry.MaxRetries == nil {
-		t.Fatal("no-retry-model MaxRetries should not be nil after YAML parse")
-	}
-	if *noRetry.MaxRetries != 0 {
-		t.Fatalf("no-retry-model MaxRetries = %d, want 0 (explicit zero must not be overwritten by default)", *noRetry.MaxRetries)
-	}
-
-	llama, ok := c.ModelGateways["llama-3"]
-	if !ok {
-		t.Fatal("ModelGateways missing llama-3")
-	}
-	if llama.InferenceObjective != "batch-sheddable-a" {
-		t.Fatalf("llama-3 InferenceObjective = %q, want %q", llama.InferenceObjective, "batch-sheddable-a")
-	}
-	if noRetry.InferenceObjective != "" {
-		t.Fatalf("no-retry-model InferenceObjective = %q, want empty", noRetry.InferenceObjective)
-	}
-
-	if c.InferenceObjectiveFor("llama-3") != "batch-sheddable-a" {
-		t.Fatalf("InferenceObjectiveFor(llama-3) = %q, want per-model override", c.InferenceObjectiveFor("llama-3"))
-	}
-	if c.InferenceObjectiveFor("no-retry-model") != "" {
-		t.Fatalf("InferenceObjectiveFor(no-retry-model) = %q, want empty", c.InferenceObjectiveFor("no-retry-model"))
-	}
-
-	if err := c.Validate(); err != nil {
-		t.Fatalf("Validate() should pass with explicit max_retries=0: %v", err)
-	}
-}
-
-func TestProcessorConfig_Validate_NeitherGlobalNorPerModel(t *testing.T) {
-	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	if err := c.Validate(); err == nil {
-		t.Fatal("Validate() expected error when neither global nor per-model is configured")
-	}
-}
-
-func TestProcessorConfig_Validate_GlobalOnly(t *testing.T) {
-	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.GlobalInferenceGateway = validGlobalConfig()
-	if err := c.Validate(); err != nil {
-		t.Fatalf("Validate() unexpected error with global-only config: %v", err)
-	}
-}
-
-func TestProcessorConfig_Validate_PerModelWithoutDefault(t *testing.T) {
-	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
-	if err := c.Validate(); err != nil {
-		t.Fatalf("Validate() unexpected error with per-model-only config: %v", err)
-	}
-}
-
-func TestProcessorConfig_Validate_GlobalAndPerModelMutuallyExclusive(t *testing.T) {
-	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.GlobalInferenceGateway = validGlobalConfig()
-	c.ModelGateways = validPerModelConfig()
-	if err := c.Validate(); err == nil {
-		t.Fatal("Validate() expected error when both global and per-model are set")
-	}
-}
-
-func TestProcessorConfig_Validate_APIKeyFile(t *testing.T) {
-	t.Run("name_and_file_mutually_exclusive", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = map[string]ModelGatewayConfig{
-			"llama-3": {
-				URL:            "http://gw:8000",
-				RequestTimeout: ptr.To(5 * time.Minute),
-				MaxRetries:     ptr.To(3),
-				InitialBackoff: ptr.To(1 * time.Second),
-				MaxBackoff:     ptr.To(60 * time.Second),
-				APIKeyName:     "my-key",
-				APIKeyFile:     "/some/file",
-			},
-		}
-		if err := c.Validate(); err == nil {
-			t.Fatal("Validate() expected error when both api_key_name and api_key_file are set, got nil")
-		}
-	})
-
-	t.Run("file_not_found", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = map[string]ModelGatewayConfig{
-			"llama-3": {
-				URL:            "http://gw:8000",
-				RequestTimeout: ptr.To(5 * time.Minute),
-				MaxRetries:     ptr.To(3),
-				InitialBackoff: ptr.To(1 * time.Second),
-				MaxBackoff:     ptr.To(60 * time.Second),
-				APIKeyFile:     "/nonexistent/path/to/key",
-			},
-		}
-		if err := c.Validate(); err == nil {
-			t.Fatal("Validate() expected error when api_key_file does not exist, got nil")
-		}
-	})
-
-	t.Run("valid_file", func(t *testing.T) {
-		dir := t.TempDir()
-		keyFile := filepath.Join(dir, "token")
-		if err := os.WriteFile(keyFile, []byte("my-secret-token"), 0o600); err != nil {
-			t.Fatalf("failed to write key file: %v", err)
-		}
-
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = map[string]ModelGatewayConfig{
-			"llama-3": {
-				URL:            "http://gw:8000",
-				RequestTimeout: ptr.To(5 * time.Minute),
-				MaxRetries:     ptr.To(3),
-				InitialBackoff: ptr.To(1 * time.Second),
-				MaxBackoff:     ptr.To(60 * time.Second),
-				APIKeyFile:     keyFile,
-			},
-		}
-		if err := c.Validate(); err != nil {
-			t.Fatalf("Validate() unexpected error with valid api_key_file: %v", err)
-		}
-	})
-
-	t.Run("resolve_reads_and_trims_file", func(t *testing.T) {
-		dir := t.TempDir()
-		keyFile := filepath.Join(dir, "token")
-		if err := os.WriteFile(keyFile, []byte("  file-based-token  \n"), 0o600); err != nil {
-			t.Fatalf("failed to write key file: %v", err)
-		}
-
-		cfg := NewConfig()
-		cfg.DispatchMode = DispatchModeSync
-		cfg.ModelGateways = map[string]ModelGatewayConfig{
-			"llama-3": {
-				URL:            "http://gateway:8000",
-				APIKeyFile:     keyFile,
-				RequestTimeout: ptr.To(5 * time.Minute),
-				MaxRetries:     ptr.To(3),
-				InitialBackoff: ptr.To(1 * time.Second),
-				MaxBackoff:     ptr.To(60 * time.Second),
-			},
-		}
-
-		resolved, err := ResolveModelGateways(cfg)
-		if err != nil {
-			t.Fatalf("ResolveModelGateways() error: %v", err)
-		}
-
-		got := resolved.PerModel["llama-3"].APIKey
-		if got != "file-based-token" {
-			t.Fatalf("APIKey = %q, want %q", got, "file-based-token")
-		}
-	})
-}
-
-func TestProcessorConfig_Validate_GatewayTLSPartialConfigRejected(t *testing.T) {
-	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = map[string]ModelGatewayConfig{
-		"llama-3": {
-			URL:               "http://gw:8000",
-			RequestTimeout:    ptr.To(5 * time.Minute),
-			MaxRetries:        ptr.To(3),
-			InitialBackoff:    ptr.To(1 * time.Second),
-			MaxBackoff:        ptr.To(60 * time.Second),
-			TLSClientCertFile: "/tmp/client-cert.pem",
-		},
-	}
-	if err := c.Validate(); err == nil {
-		t.Fatalf("Validate() expected error when only tls_client_cert_file is set, got nil")
-	}
-
-	c.ModelGateways = map[string]ModelGatewayConfig{
-		"llama-3": {
-			URL:              "http://gw:8000",
-			RequestTimeout:   ptr.To(5 * time.Minute),
-			MaxRetries:       ptr.To(3),
-			InitialBackoff:   ptr.To(1 * time.Second),
-			MaxBackoff:       ptr.To(60 * time.Second),
-			TLSClientKeyFile: "/tmp/client-key.pem",
-		},
-	}
-	if err := c.Validate(); err == nil {
-		t.Fatalf("Validate() expected error when only tls_client_key_file is set, got nil")
-	}
-}
-
 func TestProcessorConfig_Validate_MinimumValueChecks(t *testing.T) {
 	c := NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.NumWorkers = 0
 	if err := c.Validate(); err == nil {
 		t.Fatalf("Validate() expected error for num_workers <= 0, got nil")
 	}
 
 	c = NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.Concurrency.Global = 0
-	if err := c.Validate(); err == nil {
-		t.Fatalf("Validate() expected error for concurrency.global <= 0, got nil")
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate() should ignore legacy concurrency.global: %v", err)
 	}
 
 	c = NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.Concurrency.PerEndpoint = 0
-	if err := c.Validate(); err == nil {
-		t.Fatalf("Validate() expected error for concurrency.per_endpoint <= 0, got nil")
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate() should ignore legacy concurrency.per_endpoint: %v", err)
 	}
 
 	c = NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.ShutdownTimeout = 0
 	if err := c.Validate(); err == nil {
 		t.Fatalf("Validate() expected error for shutdown_timeout <= 0, got nil")
 	}
 
 	c = NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = validPerModelConfig()
+	c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 	c.Concurrency.Recovery = 0
 	if err := c.Validate(); err == nil {
 		t.Fatalf("Validate() expected error for concurrency.recovery <= 0, got nil")
 	}
 
 	c = NewConfig()
-	c.DispatchMode = DispatchModeSync
-	c.ModelGateways = map[string]ModelGatewayConfig{
-		"llama-3": {
-			URL:            "http://gw:8000",
-			RequestTimeout: nil,
-			MaxRetries:     ptr.To(3),
-			InitialBackoff: ptr.To(1 * time.Second),
-			MaxBackoff:     ptr.To(60 * time.Second),
-		},
-	}
+	c.AsyncDispatchConfig.Models = nil
 	if err := c.Validate(); err == nil {
-		t.Fatalf("Validate() expected error for nil request_timeout, got nil")
-	}
-}
-
-func TestProcessorConfig_Validate_ConcurrencyAIMD(t *testing.T) {
-	t.Run("default config passes", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		if err := c.Validate(); err != nil {
-			t.Fatalf("Validate() error: %v", err)
-		}
-	})
-
-	t.Run("backoff factor out of range", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		c.Concurrency.AIMD.BackoffFactor = 1.5
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for backoff_factor >= 1")
-		}
-	})
-
-	t.Run("min > per_endpoint", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.Concurrency.Global = 10
-		c.Concurrency.PerEndpoint = 5
-		c.Concurrency.AIMD.Min = 20
-		c.ModelGateways = validPerModelConfig()
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for aimd.min > per_endpoint")
-		}
-	})
-
-	t.Run("min > per_endpoint second case", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.Concurrency.Global = 100
-		c.Concurrency.PerEndpoint = 5
-		c.Concurrency.AIMD.Min = 10
-		c.ModelGateways = validPerModelConfig()
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for aimd.min > per_endpoint")
-		}
-	})
-
-	t.Run("fixed limit when min equals per_endpoint", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.Concurrency.Global = 50
-		c.Concurrency.PerEndpoint = 10
-		c.Concurrency.AIMD.Min = 10
-		c.ModelGateways = validPerModelConfig()
-		if err := c.Validate(); err != nil {
-			t.Fatalf("Validate() error: %v", err)
-		}
-	})
-
-	t.Run("NewConfig provides AIMD defaults", func(t *testing.T) {
-		c := NewConfig()
-		if c.Concurrency.AIMD.Min != 5 {
-			t.Fatalf("AIMD.Min = %d, want 5", c.Concurrency.AIMD.Min)
-		}
-		if c.Concurrency.AIMD.BackoffFactor != 0.5 {
-			t.Fatalf("AIMD.BackoffFactor = %f, want 0.5", c.Concurrency.AIMD.BackoffFactor)
-		}
-		if c.Concurrency.AIMD.AdditiveIncrease != 1 {
-			t.Fatalf("AIMD.AdditiveIncrease = %d, want 1", c.Concurrency.AIMD.AdditiveIncrease)
-		}
-		if !c.Concurrency.AIMD.Enabled {
-			t.Fatal("AIMD.Enabled should be true by default")
-		}
-	})
-
-	t.Run("zero backoff_factor rejected by Validate", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		c.Concurrency.AIMD.BackoffFactor = 0
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for backoff_factor = 0")
-		}
-	})
-
-	t.Run("AIMD disabled skips AIMD validation", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		c.Concurrency.AIMD.Enabled = false
-		c.Concurrency.AIMD.BackoffFactor = 0
-		c.Concurrency.AIMD.Min = 0
-		if err := c.Validate(); err != nil {
-			t.Fatalf("Validate() should pass with AIMD disabled, got: %v", err)
-		}
-	})
-
-	t.Run("zero min rejected", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		c.Concurrency.AIMD.Min = 0
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for aimd.min = 0")
-		}
-	})
-
-	t.Run("zero additive_increase rejected", func(t *testing.T) {
-		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
-		c.Concurrency.AIMD.AdditiveIncrease = 0
-		if err := c.Validate(); err == nil {
-			t.Fatal("expected error for aimd.additive_increase = 0")
-		}
-	})
-}
-
-func TestProcessorConfig_LoadFromYAML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "cfg.yaml")
-
-	yamlData := []byte(`
-dispatch_mode: sync
-poll_interval: 2s
-task_wait_time: 500ms
-num_workers: 3
-concurrency:
-  global: 50
-  per_endpoint: 5
-  recovery: 3
-  aimd:
-    enabled: true
-    min: 2
-    backoff_factor: 0.7
-    additive_increase: 2
-work_dir: "` + dir + `/work"
-addr: ":1234"
-model_gateways:
-  "llama-3":
-    url: "http://example:8000"
-    request_timeout: 30s
-    max_retries: 9
-    initial_backoff: 250ms
-    max_backoff: 10s
-    tls_insecure_skip_verify: true
-default_output_expiration_seconds: 86400
-send_fairness_header: true
-tenant_metadata_key: userid
-route_key_method: tenant
-db_client:
-  postgresql:
-    pool:
-      max_connections: 8
-`)
-
-	if err := os.WriteFile(path, yamlData, 0o600); err != nil {
-		t.Fatalf("failed to write yaml: %v", err)
-	}
-
-	c := NewConfig()
-	if err := c.LoadFromYAML(path); err != nil {
-		t.Fatalf("LoadFromYAML() error: %v", err)
-	}
-	if got := c.DBClientCfg.PostgreSQLCfg.Pool.MaxConnections; got != 8 {
-		t.Fatalf("DBClientCfg.PostgreSQLCfg.Pool.MaxConnections = %d, want 8", got)
-	}
-
-	if c.PollInterval != 2*time.Second {
-		t.Fatalf("PollInterval = %v, want %v", c.PollInterval, 2*time.Second)
-	}
-	if c.TaskWaitTime != 500*time.Millisecond {
-		t.Fatalf("TaskWaitTime = %v, want %v", c.TaskWaitTime, 500*time.Millisecond)
-	}
-	if c.NumWorkers != 3 {
-		t.Fatalf("NumWorkers = %d, want %d", c.NumWorkers, 3)
-	}
-	if c.Concurrency.Global != 50 {
-		t.Fatalf("Concurrency.Global = %d, want %d", c.Concurrency.Global, 50)
-	}
-	if c.Concurrency.PerEndpoint != 5 {
-		t.Fatalf("Concurrency.PerEndpoint = %d, want %d", c.Concurrency.PerEndpoint, 5)
-	}
-	if c.Concurrency.Recovery != 3 {
-		t.Fatalf("Concurrency.Recovery = %d, want %d", c.Concurrency.Recovery, 3)
-	}
-	if c.Concurrency.AIMD.Min != 2 {
-		t.Fatalf("Concurrency.AIMD.Min = %d, want %d", c.Concurrency.AIMD.Min, 2)
-	}
-	if c.Concurrency.AIMD.BackoffFactor != 0.7 {
-		t.Fatalf("Concurrency.AIMD.BackoffFactor = %f, want %f", c.Concurrency.AIMD.BackoffFactor, 0.7)
-	}
-	if c.Concurrency.AIMD.AdditiveIncrease != 2 {
-		t.Fatalf("Concurrency.AIMD.AdditiveIncrease = %d, want %d", c.Concurrency.AIMD.AdditiveIncrease, 2)
-	}
-	if c.WorkDir != filepath.Join(dir, "work") {
-		t.Fatalf("WorkDir = %q, want %q", c.WorkDir, filepath.Join(dir, "work"))
-	}
-	if c.Addr != ":1234" {
-		t.Fatalf("Addr = %q, want %q", c.Addr, ":1234")
-	}
-
-	gw, ok := c.ModelGateways["llama-3"]
-	if !ok {
-		t.Fatalf("ModelGateways missing %q key after YAML load", "llama-3")
-	}
-	if gw.URL != "http://example:8000" {
-		t.Fatalf("llama-3 URL = %q, want %q", gw.URL, "http://example:8000")
-	}
-	if gw.RequestTimeout == nil || *gw.RequestTimeout != 30*time.Second {
-		t.Fatalf("llama-3 RequestTimeout = %v, want 30s", gw.RequestTimeout)
-	}
-	if gw.MaxRetries == nil || *gw.MaxRetries != 9 {
-		t.Fatalf("llama-3 MaxRetries = %v, want 9", gw.MaxRetries)
-	}
-	if gw.InitialBackoff == nil || *gw.InitialBackoff != 250*time.Millisecond {
-		t.Fatalf("llama-3 InitialBackoff = %v, want 250ms", gw.InitialBackoff)
-	}
-	if gw.MaxBackoff == nil || *gw.MaxBackoff != 10*time.Second {
-		t.Fatalf("llama-3 MaxBackoff = %v, want 10s", gw.MaxBackoff)
-	}
-	if !gw.TLSInsecureSkipVerify {
-		t.Fatalf("llama-3 TLSInsecureSkipVerify = false, want true")
-	}
-
-	if c.DefaultOutputExpirationSeconds != 86400 {
-		t.Fatalf("DefaultOutputExpirationSeconds = %d, want %d", c.DefaultOutputExpirationSeconds, 86400)
-	}
-	if !c.SendFairnessHeader {
-		t.Fatalf("SendFairnessHeader = false, want true")
-	}
-	if c.TenantMetadataKey != "userid" {
-		t.Fatalf("TenantMetadataKey = %q, want %q", c.TenantMetadataKey, "userid")
-	}
-	if c.RouteKeyMethod != RouteKeyMethodTenant {
-		t.Fatalf("RouteKeyMethod = %q, want %q", c.RouteKeyMethod, RouteKeyMethodTenant)
+		t.Fatalf("Validate() expected error for missing async models, got nil")
 	}
 }
 
 func TestProcessorConfig_AsyncTransportAndPollIntervalFlowFromYAML(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	const yamlData = `
-dispatch_mode: async
 async_dispatch:
   transport: sql
   poll_interval: 275ms
@@ -976,8 +457,7 @@ async_dispatch:
 func TestValidate_RouteKeyMethod(t *testing.T) {
 	base := func() *ProcessorConfig {
 		c := NewConfig()
-		c.DispatchMode = DispatchModeSync
-		c.ModelGateways = validPerModelConfig()
+		c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a"}}
 		return c
 	}
 
@@ -988,8 +468,8 @@ func TestValidate_RouteKeyMethod(t *testing.T) {
 
 	c = base()
 	c.RouteKeyMethod = RouteKeyMethodTenant
-	if err := c.Validate(); err != nil {
-		t.Fatalf("Validate() unexpected error for tenant route_key_method: %v", err)
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "not supported with async-only dispatch") {
+		t.Fatalf("Validate() error = %v, want async-only route_key_method rejection", err)
 	}
 
 	c = base()
@@ -1021,15 +501,7 @@ func TestValidate_TenantMetadataKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := NewConfig()
-			if tt.async {
-				c.DispatchMode = DispatchModeAsync
-				c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{
-					"model-a": {InferencePoolName: "pool-a", Provider: tt.modelProvider},
-				}
-			} else {
-				c.DispatchMode = DispatchModeSync
-				c.ModelGateways = validPerModelConfig()
-			}
+			c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{"model-a": {InferencePoolName: "pool-a", Provider: tt.modelProvider}}
 			c.TenantMetadataKey = tt.key
 			if err := c.Validate(); (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() with tenant_metadata_key %q: err = %v, wantErr %v", tt.key, err, tt.wantErr)
@@ -1041,7 +513,6 @@ func TestValidate_TenantMetadataKey(t *testing.T) {
 func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 	validAsyncConfig := func() *ProcessorConfig {
 		c := NewConfig()
-		c.DispatchMode = DispatchModeAsync
 		c.AsyncDispatchConfig = AsyncDispatchConfig{
 			MaxConnections:    inference.DefaultSQLMaxConns,
 			ResultPollTimeout: 5 * time.Second,
@@ -1094,28 +565,6 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "sync mode ignores async fields",
-			mutate: func(c *ProcessorConfig) {
-				c.DispatchMode = DispatchModeSync
-				c.ModelGateways = validPerModelConfig()
-				c.AsyncDispatchConfig = AsyncDispatchConfig{}
-			},
-			wantErr: false,
-		},
-		{
-			name: "empty dispatch_mode treated as sync",
-			mutate: func(c *ProcessorConfig) {
-				c.DispatchMode = DispatchMode("")
-				c.ModelGateways = validPerModelConfig()
-			},
-			wantErr: false,
-		},
-		{
-			name:    "invalid dispatch_mode rejected",
-			mutate:  func(c *ProcessorConfig) { c.DispatchMode = DispatchMode("invalid") },
-			wantErr: true,
-		},
-		{
 			name:    "async zero result_poll_timeout",
 			mutate:  func(c *ProcessorConfig) { c.AsyncDispatchConfig.ResultPollTimeout = 0 },
 			wantErr: true,
@@ -1157,15 +606,6 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 				c.AsyncDispatchConfig.Models = nil
 			},
 			wantErr: true,
-		},
-		{
-			name: "sync mode does not require async_dispatch.models",
-			mutate: func(c *ProcessorConfig) {
-				c.DispatchMode = DispatchModeSync
-				c.ModelGateways = validPerModelConfig()
-				c.AsyncDispatchConfig.Models = nil
-			},
-			wantErr: false,
 		},
 		{
 			name:    "async negative result_poll_timeout",
@@ -1265,305 +705,9 @@ func TestProcessorConfig_Validate_AsyncDispatch(t *testing.T) {
 	}
 }
 
-func TestProcessorConfig_DispatchMode(t *testing.T) {
-	modes := []struct {
-		name string
-		yaml string
-		want DispatchMode
-	}{
-		{name: "default", yaml: "{}", want: DispatchModeSync},
-		{name: "empty", yaml: "dispatch_mode: \"\"", want: DispatchModeSync},
-		{name: "explicit async", yaml: "dispatch_mode: async", want: DispatchModeAsync},
-		{name: "explicit sync", yaml: "dispatch_mode: sync", want: DispatchModeSync},
-	}
-	targets := []struct {
-		name     string
-		async    bool
-		global   bool
-		perModel bool
-		asyncErr string
-		syncErr  string
-	}{
-		{
-			name:     "no targets",
-			asyncErr: "async_dispatch.models must be configured",
-			syncErr:  "either global_inference_gateway or model_gateways must be configured",
-		},
-		{
-			name:    "async mappings",
-			async:   true,
-			syncErr: "either global_inference_gateway or model_gateways must be configured",
-		},
-		{
-			name:     "global gateway",
-			global:   true,
-			asyncErr: "global_inference_gateway is not supported",
-		},
-		{
-			name:     "per-model gateways",
-			perModel: true,
-			asyncErr: "async_dispatch.models must be configured",
-		},
-		{
-			name:     "async mappings and per-model gateways",
-			async:    true,
-			perModel: true,
-		},
-	}
-	for _, mode := range modes {
-		t.Run(mode.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte(mode.yaml), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range targets {
-				t.Run(target.name, func(t *testing.T) {
-					c := NewConfig()
-					if err := c.LoadFromYAML(path); err != nil {
-						t.Fatal(err)
-					}
-					if target.async {
-						c.AsyncDispatchConfig.Models = map[string]AsyncModelConfig{
-							"llama-3": {InferencePoolName: "pool-a"},
-						}
-					}
-					if target.global {
-						c.GlobalInferenceGateway = validGlobalConfig()
-					}
-					if target.perModel {
-						c.ModelGateways = validPerModelConfig()
-					}
-					wantErr := target.asyncErr
-					if mode.want == DispatchModeSync {
-						wantErr = target.syncErr
-					}
-					err := c.Validate()
-					if c.DispatchMode != mode.want {
-						t.Fatalf("DispatchMode = %q after Validate(), want %q", c.DispatchMode, mode.want)
-					}
-					if wantErr != "" {
-						if err == nil || !strings.Contains(err.Error(), wantErr) {
-							t.Fatalf("Validate() error = %v, want %q", err, wantErr)
-						}
-						if mode.want == DispatchModeAsync {
-							for _, hint := range []string{"async_dispatch.models", "explicitly set dispatch_mode: sync"} {
-								if !strings.Contains(err.Error(), hint) {
-									t.Errorf("Validate() error = %v, missing guidance %q", err, hint)
-								}
-							}
-						}
-						return
-					}
-					if err != nil {
-						t.Fatalf("Validate() unexpected error: %v", err)
-					}
-					resolved, err := ResolveModelGateways(c)
-					if err != nil {
-						t.Fatalf("ResolveModelGateways() error: %v", err)
-					}
-					if mode.want == DispatchModeAsync {
-						if resolved.Async == nil || resolved.Global != nil || resolved.PerModel != nil {
-							t.Fatalf("expected only async targets, got %+v", resolved)
-						}
-						if resolved.Async.Models["llama-3"].PoolName != "pool-a" {
-							t.Fatalf("unexpected async models: %v", resolved.Async.Models)
-						}
-						return
-					}
-					if resolved.Async != nil || (resolved.Global != nil) != target.global || (resolved.PerModel != nil) != target.perModel {
-						t.Fatalf("expected explicit sync targets, got %+v", resolved)
-					}
-					if target.global && resolved.Global.URL != c.GlobalInferenceGateway.URL {
-						t.Errorf("global URL = %q, want %q", resolved.Global.URL, c.GlobalInferenceGateway.URL)
-					}
-					if target.perModel && resolved.PerModel["llama-3"].URL != c.ModelGateways["llama-3"].URL {
-						t.Errorf("per-model URL = %q, want %q", resolved.PerModel["llama-3"].URL, c.ModelGateways["llama-3"].URL)
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestProcessorConfig_IsAsync(t *testing.T) {
-	c := NewConfig()
-	if c.IsAsync() {
-		t.Fatal("IsAsync() = true for default config, want false")
-	}
-	c.DispatchMode = DispatchModeAsync
-	if !c.IsAsync() {
-		t.Fatal("IsAsync() = false when DispatchMode is async, want true")
-	}
-}
-
-func TestProcessorConfig_InferenceObjectiveFor(t *testing.T) {
-	tests := []struct {
-		name    string
-		cfg     ProcessorConfig
-		modelID string
-		want    string
-	}{
-		{
-			name:    "no objective configured anywhere",
-			cfg:     ProcessorConfig{DispatchMode: DispatchModeSync, ModelGateways: validPerModelConfig()},
-			modelID: "llama-3",
-			want:    "",
-		},
-		{
-			name: "per-model objective set",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				ModelGateways: map[string]ModelGatewayConfig{
-					"llama-3": {
-						URL:                "http://gw:8000",
-						InferenceObjective: "batch-sheddable-a",
-						RequestTimeout:     ptr.To(5 * time.Minute),
-						MaxRetries:         ptr.To(3),
-						InitialBackoff:     ptr.To(1 * time.Second),
-						MaxBackoff:         ptr.To(60 * time.Second),
-					},
-				},
-			},
-			modelID: "llama-3",
-			want:    "batch-sheddable-a",
-		},
-		{
-			name: "unlisted model returns empty",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				ModelGateways: map[string]ModelGatewayConfig{
-					"llama-3": {
-						URL:                "http://gw:8000",
-						InferenceObjective: "batch-sheddable-a",
-						RequestTimeout:     ptr.To(5 * time.Minute),
-						MaxRetries:         ptr.To(3),
-						InitialBackoff:     ptr.To(1 * time.Second),
-						MaxBackoff:         ptr.To(60 * time.Second),
-					},
-				},
-			},
-			modelID: "mistral",
-			want:    "",
-		},
-		{
-			name: "per-model empty returns empty",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				ModelGateways: map[string]ModelGatewayConfig{
-					"llama-3": {
-						URL:            "http://gw:8000",
-						RequestTimeout: ptr.To(5 * time.Minute),
-						MaxRetries:     ptr.To(3),
-						InitialBackoff: ptr.To(1 * time.Second),
-						MaxBackoff:     ptr.To(60 * time.Second),
-					},
-				},
-			},
-			modelID: "llama-3",
-			want:    "",
-		},
-		{
-			name: "global gateway with objective",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				GlobalInferenceGateway: &ModelGatewayConfig{
-					URL:                "http://global-gw:8000",
-					InferenceObjective: "batch-sheddable-global",
-					RequestTimeout:     ptr.To(5 * time.Minute),
-					MaxRetries:         ptr.To(3),
-					InitialBackoff:     ptr.To(1 * time.Second),
-					MaxBackoff:         ptr.To(60 * time.Second),
-				},
-			},
-			modelID: "any-model",
-			want:    "batch-sheddable-global",
-		},
-		{
-			name: "global gateway without objective returns empty",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				GlobalInferenceGateway: &ModelGatewayConfig{
-					URL:            "http://global-gw:8000",
-					RequestTimeout: ptr.To(5 * time.Minute),
-					MaxRetries:     ptr.To(3),
-					InitialBackoff: ptr.To(1 * time.Second),
-					MaxBackoff:     ptr.To(60 * time.Second),
-				},
-			},
-			modelID: "any-model",
-			want:    "",
-		},
-		{
-			name: "async model objective set",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeAsync,
-				AsyncDispatchConfig: AsyncDispatchConfig{
-					Models: map[string]AsyncModelConfig{
-						"llama-3": {
-							InferencePoolName:  "pool-a",
-							InferenceObjective: "batch-sheddable-a",
-						},
-					},
-				},
-			},
-			modelID: "llama-3",
-			want:    "batch-sheddable-a",
-		},
-		{
-			name: "async model without objective returns empty",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeAsync,
-				AsyncDispatchConfig: AsyncDispatchConfig{
-					Models: map[string]AsyncModelConfig{
-						"llama-3": {InferencePoolName: "pool-a"},
-					},
-				},
-			},
-			modelID: "llama-3",
-			want:    "",
-		},
-		{
-			name: "sync mode ignores leftover async config",
-			cfg: ProcessorConfig{
-				DispatchMode: DispatchModeSync,
-				ModelGateways: map[string]ModelGatewayConfig{
-					"llama-3": {
-						URL:                "http://gw:8000",
-						InferenceObjective: "sync-objective",
-						RequestTimeout:     ptr.To(5 * time.Minute),
-						MaxRetries:         ptr.To(3),
-						InitialBackoff:     ptr.To(1 * time.Second),
-						MaxBackoff:         ptr.To(60 * time.Second),
-					},
-				},
-				AsyncDispatchConfig: AsyncDispatchConfig{
-					Models: map[string]AsyncModelConfig{
-						"llama-3": {
-							InferencePoolName:  "pool-a",
-							InferenceObjective: "stale-async-objective",
-						},
-					},
-				},
-			},
-			modelID: "llama-3",
-			want:    "sync-objective",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.cfg.InferenceObjectiveFor(tt.modelID)
-			if got != tt.want {
-				t.Fatalf("InferenceObjectiveFor(%q) = %q, want %q", tt.modelID, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestResolveModelGateways_Async(t *testing.T) {
 	t.Run("populates Async field", func(t *testing.T) {
 		cfg := NewConfig()
-		cfg.DispatchMode = DispatchModeAsync
 		cfg.AsyncDispatchConfig = AsyncDispatchConfig{
 			ResultPollTimeout: 10 * time.Second,
 			Models: map[string]AsyncModelConfig{
@@ -1602,7 +746,6 @@ func TestResolveModelGateways_Async(t *testing.T) {
 
 	t.Run("passes explicit queue names through", func(t *testing.T) {
 		cfg := NewConfig()
-		cfg.DispatchMode = DispatchModeAsync
 		cfg.AsyncDispatchConfig = AsyncDispatchConfig{
 			ResultPollTimeout: 10 * time.Second,
 			Models: map[string]AsyncModelConfig{
@@ -1628,21 +771,4 @@ func TestResolveModelGateways_Async(t *testing.T) {
 		}
 	})
 
-	t.Run("sync mode does not populate Async", func(t *testing.T) {
-		cfg := NewConfig()
-		cfg.DispatchMode = DispatchModeSync
-		cfg.ModelGateways = validPerModelConfig()
-
-		resolved, err := ResolveModelGateways(cfg)
-		if err != nil {
-			t.Fatalf("ResolveModelGateways() error: %v", err)
-		}
-
-		if resolved.Async != nil {
-			t.Error("expected Async to be nil in sync mode")
-		}
-		if len(resolved.PerModel) == 0 {
-			t.Error("expected PerModel to be populated in sync mode")
-		}
-	})
 }

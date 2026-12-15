@@ -52,14 +52,13 @@ func detectMediaDispatcherDeployed(t *testing.T) bool {
 		return false
 	}
 	var cfg struct {
-		DispatchMode   string   `yaml:"dispatch_mode"`
 		ExtraEndpoints []string `yaml:"extra_endpoints"`
 	}
 	if err := yaml.Unmarshal(out, &cfg); err != nil {
 		t.Logf("parse processor config failed: %v", err)
 		return false
 	}
-	return cfg.DispatchMode == "async" && slices.Contains(cfg.ExtraEndpoints, mediaTranscription)
+	return slices.Contains(cfg.ExtraEndpoints, mediaTranscription)
 }
 
 // TestDispatcherMedia sends JSON batch lines for the multipart-only media

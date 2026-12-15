@@ -91,7 +91,6 @@ var (
 	activeWorkers                 prometheus.Gauge
 	requestErrorsModelTotal       *prometheus.CounterVec
 	processorInflightRequests     prometheus.Gauge
-	processorMaxInflightConc      prometheus.Gauge
 	planBuildDuration             *prometheus.HistogramVec
 	modelInflightRequests         *prometheus.GaugeVec
 	modelRequestExecutionDuration *prometheus.HistogramVec
@@ -161,15 +160,6 @@ func InitMetrics(cfg config.ProcessorConfig) error {
 			Help: "Current number of in-flight inference requests for the processor",
 		},
 	)
-
-	// configured GlobalConcurrency value for utilization calculation
-	processorMaxInflightConc = prometheus.NewGauge(
-		prometheus.GaugeOpts{
-			Name: "processor_max_inflight_concurrency",
-			Help: "Configured maximum number of concurrent in-flight inference requests (GlobalConcurrency)",
-		},
-	)
-	processorMaxInflightConc.Set(float64(cfg.Concurrency.Global))
 
 	// ingestion plan build duration
 	planBuildDuration = prometheus.NewHistogramVec(
@@ -324,7 +314,6 @@ func InitMetrics(cfg config.ProcessorConfig) error {
 		jobsProcessed,
 		requestErrorsModelTotal,
 		processorInflightRequests,
-		processorMaxInflightConc,
 		planBuildDuration,
 		modelInflightRequests,
 		modelRequestExecutionDuration,

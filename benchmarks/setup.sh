@@ -5,11 +5,11 @@ set -euo pipefail
 # Deploys the full stack for a single scenario.
 #
 # Usage:
-#   KUBE_CONTEXT=my-ctx SCENARIO=2 ./benchmarks/setup.sh
+#   KUBE_CONTEXT=my-ctx SCENARIO=5 ./benchmarks/setup.sh
 #
 # Required env vars:
 #   KUBE_CONTEXT       — kubectl context (e.g. coreweave-waldorf)
-#   SCENARIO           — scenario number (0-6)
+#   SCENARIO           — supported scenario number (0, 1, or 5)
 #
 # Optional:
 #   MODE               — "sim" to use inference-sim instead of real vLLM (default: gpu)
@@ -72,15 +72,17 @@ for var in KUBE_CONTEXT SCENARIO; do
     fi
 done
 
-if [ "${SCENARIO}" -lt 0 ] || [ "${SCENARIO}" -gt 6 ]; then
-    echo "ERROR: SCENARIO must be 0-6, got: ${SCENARIO}" >&2
-    exit 1
-fi
-
-if [ "${MODE}" = "sim" ] && [ "${SCENARIO}" = "3" ]; then
-    echo "ERROR: MODE=sim SCENARIO=3 is unsupported; use MODE=gpu for admission control or SCENARIO=4 for the simulator EPP path" >&2
-    exit 1
-fi
+case "${SCENARIO}" in
+    0|1|5) ;;
+    2|3|4|6)
+        echo "ERROR: SCENARIO=${SCENARIO} is retired; only scenarios 0, 1, and 5 support async-only Batch Gateway." >&2
+        exit 1
+        ;;
+    *)
+        echo "ERROR: SCENARIO must be 0, 1, or 5, got: ${SCENARIO}" >&2
+        exit 1
+        ;;
+esac
 
 K="kubectl --context=${KUBE_CONTEXT}"
 H="helm --kube-context=${KUBE_CONTEXT}"
@@ -91,11 +93,7 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 values_file_for_scenario() {
     case "${SCENARIO}" in
         0|1) echo "" ;;  # No batch-gateway deployed
-        2)   echo "${SCRIPT_DIR}/helm-values/scenario-2-ungated.yaml" ;;
-        3)   echo "${SCRIPT_DIR}/helm-values/scenario-3-admission-control-aimd.yaml" ;;
-        4)   echo "${SCRIPT_DIR}/helm-values/scenario-4-flow-control-aimd.yaml" ;;
         5)   echo "${SCRIPT_DIR}/helm-values/scenario-5-async.yaml" ;;
-        6)   echo "${SCRIPT_DIR}/helm-values/scenario-6-low-concurrency.yaml" ;;
     esac
 }
 
@@ -573,7 +571,7 @@ else
         --for=condition=Ready --timeout=1800s >/dev/null
 fi
 
-# --- Batch Gateway (scenarios 2-6 only) ---
+# --- Batch Gateway (scenario 5 only) ---
 VALUES_FILE=$(values_file_for_scenario)
 if [ -n "${VALUES_FILE}" ]; then
     log "Installing batch-gateway (scenario ${SCENARIO})"

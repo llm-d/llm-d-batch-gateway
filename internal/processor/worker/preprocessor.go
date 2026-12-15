@@ -132,9 +132,8 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 	switch {
 	case p.inference != nil && !p.inference.IsGlobal():
 		lookupModel = func(modelID string) (string, bool) {
-			// Look up the gateway by the route key (tenant-scoped when
-			// route_key_method is "tenant"). The raw model ID stays in the
-			// error message and plan grouping below.
+			// This legacy synchronous branch is unreachable in production;
+			// async model validation uses the original model ID below.
 			key := routeKey(p.cfg.RouteKeyMethod, jobInfo.TenantID, modelID)
 			if registered, checked := registeredModels[key]; checked {
 				return key, registered

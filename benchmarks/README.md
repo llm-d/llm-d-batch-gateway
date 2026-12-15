@@ -12,22 +12,18 @@ The benchmark compares dispatch strategies under a realistic traffic pattern: in
 |---|----------|---------------|-------------|
 | 0 | Interactive only | N/A | Only interactive traffic, no batch. Establishes the ideal latency baseline. |
 | 1 | No batch-gateway | N/A | Batch prompts sent as regular requests via guidellm. What a user does without batch-gateway. |
-| 2 | Ungated batch | sync, aggressive | Batch-gateway with high concurrency (global=200, perEndpoint=100), AIMD disabled. No flow control. |
-| 3 | AIMD only | sync, AIMD enabled | Processor reactively adjusts concurrency based on 429/5xx backpressure. Single layer. |
-| 4 | AIMD + flow control | sync, AIMD + Router | Two layers: Router prioritizes interactive (priority 100) over batch (priority -1, sheddable); AIMD adjusts on top. |
+| 2–4, 6 | Retired synchronous scenarios | removed | These scenarios used the removed direct HTTP and AIMD path. |
 | 5 | Async processor | async, endpoint-scrape gate | Async dispatch via llm-d-async with endpoint-scrape gating on vLLM queue depth. |
 
 ### How to read results
 
 - **Scenario 0** = ideal interactive latency with no batch interference
-- **Scenarios 1-2** = how much batch degrades interactive without gating
-- **Scenarios 3-5** = how gated dispatch protects interactive while batch still makes progress
-- **Scenario 3 vs 4** = incremental value of Router flow control on top of AIMD
-- **Scenario 5** = async dispatch path — batch goes through Redis queues + async-processor instead of sync HTTP
+- **Scenario 1** = how much regular batch traffic degrades interactive latency
+- **Scenario 5** = the supported async dispatch path — batch goes through Redis queues + async-processor
 
-## Issue #672 readiness comparison
+## Async dispatch benchmark
 
-Before issue [#672](https://github.com/llm-d/llm-d-batch-gateway/issues/672) can remove synchronous HTTP dispatch, async dispatch must be compared with admission control and flow control at multiple scale levels. The readiness run is:
+Issue [#672](https://github.com/llm-d/llm-d-batch-gateway/issues/672) makes async dispatch the supported path. The benchmark compares it with an interactive-only baseline:
 
 ```bash
 make benchmark-gpu-async-comparison BENCHMARK_GPU_CONTEXT=my-context
@@ -38,21 +34,12 @@ The default scenarios are:
 | Scenario | Purpose |
 |---|---|
 | 0 | Interactive-only baseline |
-| 3 | Sync admission control + AIMD |
-| 4 | Sync flow control + AIMD |
 | 5 | Async dispatch + llm-d-async gate |
 
 Each scenario runs three trials by default. For issue #672 evidence, repeat the run at low, medium, and high interactive rates by overriding `BENCHMARK_GPU_BURST_RATE`; also vary `BENCHMARK_GPU_BATCH_SIZE` so batch work remains backlogged. Keep the model, GPU count, images, and other settings fixed within one scale level and record them in `run-metadata.json`.
 
-A result can support sync removal only when scenario 5:
-
-- completes all configured batch SLO windows or documents the failed SLOs;
-- keeps interactive burst p95 latency at or below scenarios 3 and 4, or explains the accepted tradeoff;
-- preserves batch throughput at the tested scale levels;
-- reports no async queue instability, unexplained duplicate inference, or lost results;
-- has gate telemetry available for the entire measurement window.
-
-Until those conditions are met, keep `dispatchMode: "sync"` as the chart default and retain the sync path.
+Record batch SLO completion, interactive burst latency, throughput, queue
+stability, duplicate inference, lost results, and gate telemetry for each run.
 
 ## Prerequisites
 
@@ -84,7 +71,7 @@ python3 benchmarks/generate_prompts.py \
 
 ```bash
 export KUBE_CONTEXT=my-context
-export SCENARIO=2
+export SCENARIO=5
 
 ./benchmarks/setup.sh
 ```
@@ -102,7 +89,7 @@ export ROUTER_REPO=/path/to/llm-d-router
 ```bash
 python3 benchmarks/benchmark.py \
     --context my-context \
-    --scenarios 0 2 3 4 \
+    --scenarios 0 1 5 \
     --burst-rate 15 --idle-rate 1 \
     --burst-seconds 90 --idle-seconds 90 \
     --cycles 3 \
@@ -119,7 +106,7 @@ open benchmarks/results/run-01/report.html
 
 ```bash
 # Single scenario
-KUBE_CONTEXT=my-context SCENARIO=2 ./benchmarks/teardown.sh
+KUBE_CONTEXT=my-context SCENARIO=5 ./benchmarks/teardown.sh
 
 # All scenarios
 KUBE_CONTEXT=my-context SCENARIO=all ./benchmarks/teardown.sh
@@ -154,7 +141,7 @@ This runs the full pipeline end-to-end:
 Expected output:
 
 ```
-=== Benchmark local e2e (MODE=sim, scenario 2) ===
+=== Benchmark local e2e (MODE=sim, scenario 5) ===
 Step 1/4: Setting up infrastructure...
 Step 2/4: Generating prompts...
 Step 3/4: Running benchmark...
@@ -227,23 +214,23 @@ The system-prompt diversity enables testing the batch processor's FNV-32a hash s
 
 The key chart shows batch requests completed over time with burst/idle phase bands overlaid:
 
-- **Gated scenarios (3-4):** Staircase pattern — progress during idle, flat during burst
-- **Ungated scenarios (1-2):** Linear progress regardless of interactive load
+- **Scenario 0:** interactive-only baseline with no batch interference
+- **Scenario 1:** regular batch traffic shows the impact without Batch Gateway
+- **Scenario 5:** async dispatch makes progress through the llm-d-async gate
 - **SLO ordering:** Job A (tight deadline) completes before B before C
 
 ### Interactive latency
 
 Compare TTFT p99 during burst phases across scenarios:
 
-- Should be close to scenario 0 baseline in scenarios 3-4
-- Should be significantly degraded in scenarios 1-2
+- Scenario 0 is the latency baseline; compare scenarios 1 and 5 against it.
 
 ## Configuration Reference
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--context` | (required) | kubectl context |
-| `--scenarios` | `[2]` | Scenario numbers to run |
+| `--scenarios` | `[5]` | Scenario numbers to run: 0, 1, or 5 |
 | `--model` | `Qwen/Qwen3-8B` | Model name |
 | `--burst-rate` | `15` | Requests/s during burst |
 | `--idle-rate` | `1` | Requests/s during idle |
@@ -262,7 +249,7 @@ Compare TTFT p99 during burst phases across scenarios:
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `KUBE_CONTEXT` | Yes | — | kubectl context |
-| `SCENARIO` | Yes | — | Scenario number (0-5) |
+| `SCENARIO` | Yes | — | Scenario number: 0, 1, or 5 |
 | `LLM_D_REPO` | No | — | Path to llm-d checkout (overrides downloading from tag) |
 | `ROUTER_REPO` | No | — | Path to llm-d-router checkout (overrides OCI chart). |
 | `ROUTER_CHART_VERSION` | No | `v0` | OCI chart version for llm-d-router. `v0` is built from router main; use `v1.0.0` once it is released |

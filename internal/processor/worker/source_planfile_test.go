@@ -98,10 +98,8 @@ func TestMergeHeaders(t *testing.T) {
 
 	t.Run("per-model inference objective set", func(t *testing.T) {
 		cfg := config.NewConfig()
-		cfg.DispatchMode = config.DispatchModeSync
-		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
+		cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 			"m1": {
-				URL:                "http://gw:8000",
 				InferenceObjective: "batch-sheddable-a",
 			},
 		}
@@ -121,10 +119,8 @@ func TestMergeHeaders(t *testing.T) {
 
 	t.Run("caller-supplied objective alias is overwritten", func(t *testing.T) {
 		cfg := config.NewConfig()
-		cfg.DispatchMode = config.DispatchModeSync
-		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
+		cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 			"m1": {
-				URL:                "http://gw:8000",
 				InferenceObjective: "batch-sheddable-a",
 			},
 		}
@@ -144,10 +140,6 @@ func TestMergeHeaders(t *testing.T) {
 
 	t.Run("no per-model objective omits header", func(t *testing.T) {
 		cfg := config.NewConfig()
-		cfg.DispatchMode = config.DispatchModeSync
-		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
-			"m1": {URL: "http://gw:8000"},
-		}
 		s := &PlanFileSource{
 			cfg:    cfg,
 			logger: logr.Discard(),
@@ -222,11 +214,9 @@ func TestMergeHeaders(t *testing.T) {
 
 	t.Run("all three headers together", func(t *testing.T) {
 		cfg := config.NewConfig()
-		cfg.DispatchMode = config.DispatchModeSync
 		cfg.SendFairnessHeader = true
-		cfg.ModelGateways = map[string]config.ModelGatewayConfig{
+		cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 			"m1": {
-				URL:                "http://gw:8000",
 				InferenceObjective: "batch-low-priority",
 			},
 		}
@@ -385,7 +375,7 @@ func TestPlanFileSource_Produce(t *testing.T) {
 	}
 }
 
-func TestPlanFileSource_Produce_TenantScopedLookup(t *testing.T) {
+func TestPlanFileSource_Produce_AsyncUsesConfiguredModelID(t *testing.T) {
 	dir := t.TempDir()
 
 	requests := []batch_types.Request{
@@ -426,12 +416,10 @@ func TestPlanFileSource_Produce_TenantScopedLookup(t *testing.T) {
 	defer func() { _ = resolver.Close() }()
 
 	cfg := config.NewConfig()
-	cfg.DispatchMode = config.DispatchModeSync
-	cfg.RouteKeyMethod = config.RouteKeyMethodTenant
 	cfg.TenantMetadataKey = "userid"
-	cfg.ModelGateways = map[string]config.ModelGatewayConfig{
-		"inferset-a/m1": {
-			URL:                "http://gw-a:8000",
+	cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
+		"m1": {
+			InferencePoolName:  "pool-a",
 			InferenceObjective: "inferset-a-batch",
 		},
 	}
@@ -459,8 +447,8 @@ func TestPlanFileSource_Produce_TenantScopedLookup(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("produced %d items, want 1", len(items))
 	}
-	if items[0].ModelID != "inferset-a/m1" {
-		t.Errorf("item 0 ModelID = %q, want tenant-scoped %q", items[0].ModelID, "inferset-a/m1")
+	if items[0].ModelID != "m1" {
+		t.Errorf("item 0 ModelID = %q, want bare model ID %q", items[0].ModelID, "m1")
 	}
 	// The body is forwarded verbatim: the runtime still sees the raw model name.
 	if items[0].Body["model"] != "m1" {
@@ -473,10 +461,8 @@ func TestPlanFileSource_Produce_TenantScopedLookup(t *testing.T) {
 		t.Errorf("metadata userid = %q, want tenant %q", got, "inferset-a")
 	}
 
-	// With the default config (route_key_method empty), the same tenant must
-	// not affect the lookup key — guards the backward-compatible behavior.
+	// With the default config, the same tenant still does not affect the key.
 	cfgOff := config.NewConfig()
-	cfgOff.DispatchMode = config.DispatchModeSync
 	inputFile2, err := os.Open(inputPath)
 	if err != nil {
 		t.Fatal(err)
@@ -594,7 +580,6 @@ func TestPlanFileSource_ProduceFileDispatch(t *testing.T) {
 			defer inputFile.Close()
 
 			cfg := config.NewConfig()
-			cfg.DispatchMode = config.DispatchModeAsync
 			cfg.TenantMetadataKey = "userid"
 			cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
 				"whisper": {InferencePoolName: "whisper-pool", Provider: "whisper"},
