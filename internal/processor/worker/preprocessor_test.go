@@ -2302,19 +2302,30 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 func TestPreProcess_SignedGCSValidationFailsJob(t *testing.T) {
 	validGCSURL := signedGCSFileURL(time.Now().Add(time.Hour))
 	tests := []struct {
-		name    string
-		file    string
-		wantErr string
+		name     string
+		provider string
+		file     string
+		wantErr  string
+		wantLine int64
 	}{
 		{
-			name:    "host not allowed",
-			file:    strings.Replace(validGCSURL, "storage.googleapis.com", "example.com", 1),
-			wantErr: "host is not allowed",
+			name:     "host not allowed",
+			provider: "whisper-file",
+			file:     strings.Replace(validGCSURL, "storage.googleapis.com", "example.com", 1),
+			wantErr:  "host is not allowed",
+			wantLine: 2,
 		},
 		{
-			name:    "URL too long",
-			file:    "https://" + strings.Repeat("a", maxSignedGCSURLTokenBytes),
-			wantErr: "body.file URL is too long",
+			name:     "URL too long",
+			provider: "whisper-file",
+			file:     "https://" + strings.Repeat("a", maxSignedGCSURLTokenBytes),
+			wantErr:  "body.file URL is too long",
+			wantLine: 2,
+		},
+		{
+			name:    "model has no provider",
+			file:    validGCSURL,
+			wantErr: "has no provider",
 		},
 	}
 	for _, tt := range tests {
@@ -2326,7 +2337,7 @@ func TestPreProcess_SignedGCSValidationFailsJob(t *testing.T) {
 			cfg.DispatchMode = config.DispatchModeAsync
 			cfg.ExtraEndpoints = []string{openai.EndpointAudioTranscriptions.String()}
 			cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
-				"model-a": {InferencePoolName: "pool-a", Provider: "whisper-file"},
+				"model-a": {InferencePoolName: "pool-a", Provider: tt.provider},
 			}
 
 			fileDBClient := newMockFileDBClient()
@@ -2380,7 +2391,14 @@ func TestPreProcess_SignedGCSValidationFailsJob(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("preProcessJob() error = %v, want containing %q", err, tt.wantErr)
 			}
-			assertInputLineError(t, err, 2, "")
+			if tt.wantLine == 0 {
+				var lineErr *inputLineError
+				if errors.As(err, &lineErr) {
+					t.Fatalf("preProcessJob() error = %v, want a configuration error, not an input line error", err)
+				}
+				return
+			}
+			assertInputLineError(t, err, tt.wantLine, "")
 		})
 	}
 }

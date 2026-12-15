@@ -230,7 +230,10 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 		}
 
 		if err := p.validateGCSFileForDispatch(requestMeta, dispatchDeadline); err != nil {
-			if !errors.Is(err, errGCSURLExpiry) {
+			switch {
+			case errors.Is(err, errGCSNoProvider):
+				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, err)
+			case !errors.Is(err, errGCSURLExpiry):
 				return nil, fmt.Errorf("validate request at line %d: %w", lineCount, &inputLineError{line: lineCount, err: err})
 			}
 			requestID := stableBatchRequestID(jobID, requestMeta.CustomID)
@@ -431,6 +434,8 @@ const errCodeInvalidRequest = "invalid_request_error"
 
 var errGCSURLExpiry = errors.New("body.file expires at or before the request deadline")
 
+var errGCSNoProvider = errors.New("no provider for signed GCS URLs in body.file")
+
 func (p *Processor) validateGCSFileForDispatch(meta requestMeta, deadline time.Time) error {
 	if meta.gcsFile.err != nil {
 		return meta.gcsFile.err
@@ -439,7 +444,7 @@ func (p *Processor) validateGCSFileForDispatch(meta requestMeta, deadline time.T
 		return nil
 	}
 	if p.cfg.AsyncProviderFor(meta.ModelID) == "" {
-		return fmt.Errorf("model %q has no provider for signed GCS URLs in body.file: set Helm field processor.config.asyncDispatch.models.%s.provider", meta.ModelID, meta.ModelID)
+		return fmt.Errorf("model %q has %w: set Helm field processor.config.asyncDispatch.models.%s.provider", meta.ModelID, errGCSNoProvider, meta.ModelID)
 	}
 	if err := validateGCSURI(meta.gcsFile.file, p.cfg.AsyncDispatchConfig.GCSSignedURLHosts, deadline); err != nil {
 		return err
