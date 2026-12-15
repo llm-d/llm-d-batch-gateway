@@ -53,7 +53,8 @@ USE_KIND="${USE_KIND:-true}"
 # Set ENABLE_GIE=true (legacy flag name) to deploy per-model Router EPPs
 # (standalone mode) in front of
 # each vllm-sim instance; processor routes through EPP and sends
-# x-gateway-inference-objective / x-slo-ttft-ms headers.
+# x-llm-d-inference-objective / x-llm-d-slo-ttft-ms headers, plus the deprecated
+# x-gateway-inference-objective / x-slo-ttft-ms aliases.
 #
 # Naming contract (referenced by dev-deploy, dev-clean, and e2e tests):
 #   EPP Helm release:      ${GIE_EPP_RELEASE}-${model}          e.g. epp-sim-model
@@ -1281,7 +1282,6 @@ install_batch_gateway() {
         --set "apiserver.tls.secretName=${TLS_SECRET_NAME}"
         --set "global.otel.endpoint=http://${JAEGER_NAME}.${NAMESPACE}.svc.cluster.local:4317"
         --set "global.otel.insecure=true"
-        --set "global.otel.redisTracing=true"
         --set "global.otel.postgresqlTracing=true"
         --set "global.dbClient.type=${DB_CLIENT_TYPE}"
         --set "apiserver.config.enablePprof=true"

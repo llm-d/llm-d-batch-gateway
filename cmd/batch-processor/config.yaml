@@ -11,6 +11,16 @@ input_file_disk_budget_percent: 10
 # Must match file_api.max_size_bytes in the API server configuration.
 input_file_max_size_bytes: 209715200
 
+# PostgreSQL owns file metadata, batch metadata, the priority queue, events,
+# progress, and resumable state. The URL is read from the `postgresql-url` key
+# in the mounted app secret (/etc/.secrets/), not from this file.
+db_client:
+  type: "postgresql"
+  postgresql:
+    pool:
+      # 0 uses the pgxpool default or pool_max_conns from the URL.
+      max_connections: 0
+
 # Additional deployment-specific inference paths. Standard OpenAI endpoints
 # are always allowed. This list must match batch_api.extra_endpoints on the API server.
 # extra_endpoints:
@@ -54,8 +64,9 @@ work_dir: "/var/lib/batch-gateway/processor"
 # File client configuration. The processor reads batch input files from and
 # writes output/error files to this store. Type must match the apiserver.
 file_client:
-  # Implementation type: "mock" (default for dev), "fs", "s3", or "gcs"
-  type: "mock"
+  # Implementation type: "mock", "fs", "s3", or "gcs". This local example uses
+  # fs so it matches cmd/apiserver/config.yaml.
+  type: "fs"
   fs:
     base_path: "/tmp/batch-gateway"
   # S3-compatible storage (uncomment to use instead of mock)
@@ -78,8 +89,34 @@ file_client:
 # Inference gateway configuration.
 # Either global_inference_gateway or model_gateways must be configured.
 dispatch_mode: sync
+
+# Async dispatch is opt-in. When enabled, change dispatch_mode above to async,
+# uncomment async_dispatch, and comment out global_inference_gateway and
+# model_gateways below; async mode rejects active sync gateway settings.
+# Configure one entry per model in async_dispatch.models.
 #
-# Option 1: global_inference_gateway routes ALL requests to one endpoint.
+# async_dispatch:
+#   transport: "redis-sortedset"     # or "sql"
+#   result_poll_timeout: "30s"
+#   poll_interval: "1s"
+#   max_connections: 8              # SQL transport only
+#   models:
+#     "llama-3":
+#       inference_pool_name: "pool-a"
+#       request_queue_name: "llm-d-async:requests:pool-a"
+#       result_queue_name: "llm-d-async:results:pool-a"
+
+# Every batch runs on the resumable pipeline; dispatch_mode selects only the
+# request transport.
+resumable:
+  lease_duration: "5m"
+  checkpoint_concurrency: 64
+  finalize_concurrency: 16
+  finalize_timeout: "30m"
+  recovery_window: "5m"
+#
+# Sync-only mode option 1: global_inference_gateway routes ALL requests to one
+# endpoint.
 # Use for MaaS / multi-model platforms or LoRA-only deployments
 # where all adapters share a single vLLM instance.
 # When set, model_gateways entries are ignored for routing.
@@ -123,13 +160,16 @@ global_inference_gateway:
 # Used as fallback when the user does not provide output_expires_after in POST /v1/batches.
 default_output_expiration_seconds: 7776000  # 90 days
 
+# Interval between intermediate progress updates in PostgreSQL.
+progress_update_interval: "15s"
+
 # Whether to send x-gateway-inference-fairness-id on inference requests.
 # false (default) omits the fairness header entirely.
 send_fairness_header: false
 
 # Metadata key under which the job's tenant ID is stored on async inference
-# requests, so llm-d-async quota gates can tell tenants apart (redis-quota;
-# sql-quota is on llm-d-async main, not yet released). Use "userid" to match
+# requests, so llm-d-async quota gates can tell tenants apart (redis-quota or
+# sql-quota). Use "userid" to match
 # their default attribute. Must not be traceparent or tracestate.
 # Empty (default) omits it.
 tenant_metadata_key: ""
