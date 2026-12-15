@@ -964,7 +964,7 @@ deploy_batch_gateway_k8s() {
         helm_args+=(
             --set "${model_config}.${model_key}.inferenceObjective=${BATCH_FLOW_CONTROL_OBJECTIVE}"
         )
-        log "Flow control: processor will send x-gateway-inference-objective: ${BATCH_FLOW_CONTROL_OBJECTIVE}"
+        log "Flow control: processor will send x-llm-d-inference-objective: ${BATCH_FLOW_CONTROL_OBJECTIVE}"
     fi
 
     do_deploy_batch_gateway_helm "${helm_args[@]}"

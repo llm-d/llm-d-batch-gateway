@@ -11,6 +11,7 @@ import (
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/pipeline"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 )
@@ -34,6 +35,7 @@ func TestProgressTrackerQuietIntervalPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
 
 	batchDB, err := postgresql.NewPostgresBatchDBClient(ctx, &postgresql.PostgreSQLConfig{Url: url})
