@@ -171,13 +171,13 @@ func (p *Processor) recoverExhausted(ctx context.Context, jobID string) error {
 }
 
 func (p *Processor) recoverJob(ctx context.Context, jobID string) error {
-	err := p.recoverJobOnce(ctx, jobID)
+	err := p.recoverJobOnce(ctx, jobID, false)
 	if !errors.Is(err, db.ErrConflict) {
 		return err
 	}
 
 	logr.FromContextOrDiscard(ctx).Info("Startup recovery: state changed during recovery, retrying", "jobId", jobID)
-	return p.recoverJobOnce(ctx, jobID)
+	return p.recoverJobOnce(ctx, jobID, true)
 }
 
 // recoverJobOnce is the single routing point for one startup recovery attempt.
@@ -185,7 +185,7 @@ func (p *Processor) recoverJob(ctx context.Context, jobID string) error {
 // (*recoveryResult, error) on failure — where the result may be non-nil
 // (carrying partial file IDs for fallback) or nil when no partial state was
 // created. It handles fallback, cleanup, and metrics recording uniformly.
-func (p *Processor) recoverJobOnce(ctx context.Context, jobID string) error {
+func (p *Processor) recoverJobOnce(ctx context.Context, jobID string, isRetry bool) error {
 	logger := logr.FromContextOrDiscard(ctx)
 
 	dbItem, err := p.poller.fetchJobItemByID(ctx, jobID)
@@ -213,6 +213,14 @@ func (p *Processor) recoverJobOnce(ctx context.Context, jobID string) error {
 	}
 
 	status := jobInfo.BatchJob.Status
+	// A conflict can mean the handoff succeeded but its verification read failed.
+	if isRetry && !status.IsTerminal() && p.processorID != "" && dbItem.ProcessorID != p.processorID {
+		logger.Info("Startup recovery: batch no longer owned by this processor, cleaning up local artifacts",
+			"status", string(status), "owner", dbItem.ProcessorID)
+		metrics.RecordStartupRecovery(string(status), recoveryActionCleanedUp)
+		p.cleanupJobArtifacts(ctx, dbItem.ID, dbItem.TenantID)
+		return nil
+	}
 	logger.V(logging.INFO).Info("Startup recovery: recovering job", "status", string(status))
 
 	var result *recoveryResult
@@ -296,13 +304,31 @@ func (p *Processor) recoverReEnqueue(ctx context.Context, dbItem *db.BatchItem, 
 		return nil, fmt.Errorf("failed to build recovery task: %w", err)
 	}
 	if err := p.poller.enqueueOne(ctx, task); err != nil {
-		return nil, fmt.Errorf("failed to re-enqueue job: %w", err)
+		if !p.reEnqueueCommitted(ctx, dbItem) {
+			return nil, fmt.Errorf("failed to re-enqueue job: %w", err)
+		}
+		logr.FromContextOrDiscard(ctx).Info("Startup recovery: re-enqueue observed after enqueue error",
+			"jobId", dbItem.ID, "err", err)
 	}
 
 	return &recoveryResult{
 		action:      recoveryActionReEnqueue,
 		statusLabel: statusLabel,
 	}, nil
+}
+
+// A lost reply can leave the batch queued or already claimed by another
+// processor. Both transitions advance the fencing epoch.
+func (p *Processor) reEnqueueCommitted(ctx context.Context, prev *db.BatchItem) bool {
+	fresh, err := p.poller.fetchJobItemByID(ctx, prev.ID)
+	if err != nil || fresh == nil || fresh.Epoch <= prev.Epoch {
+		return false
+	}
+	status := p.getJobStatus(fresh)
+	if fresh.ProcessorID == "" {
+		return !fresh.Resumable && status == openai.BatchStatusValidating
+	}
+	return !status.IsTerminal() && prev.ProcessorID != "" && fresh.ProcessorID != prev.ProcessorID
 }
 
 // recoverExpired transitions a job to expired status (a re-enqueue whose SLO
