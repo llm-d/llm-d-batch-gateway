@@ -4,7 +4,7 @@ This guide describes how to create a new release of Batch Gateway and manage rel
 
 ## Overview
 
-- **Release entry points** (`.github/workflows/create-release.yml`): A version tag starts publishing, while a manual invocation starts a read-only rehearsal. Both call `.github/workflows/reusable-release.yml`, so they run the same build graph. A published tag **only proceeds if it points at a commit on `main` or on a `release-vX.Y.Z` branch** (reachable from `origin/main` or from such a branch on `origin`).
+- **Release entry point** (`.github/workflows/ci-release.yaml`): A version tag starts publishing, while a manual invocation starts a read-only rehearsal. The standard filename lets the central llm-d dispatcher call the same entry point in every participating repository. Both paths call `.github/workflows/reusable-release.yml`, so they run the same build graph. A published tag **only proceeds if it points at a commit on `main` or on a `release-vX.Y.Z` branch** (reachable from `origin/main` or from such a branch on `origin`).
   1. **Build binaries** (parallel with images): Linux amd64 and arm64, packaged as **`.tar.gz`** with **`SHA256SUMS`**.
   2. **Build and push Docker images** (parallel with binaries): all three images tagged with the version (e.g. `v0.4.0`), pushed to GHCR.
   3. **Publish Helm chart**: pins image tags in `values.yaml` to the release version, packages the chart, publishes it to `oci://ghcr.io/llm-d/charts/batch-gateway`, appends chart digest to `SHA256SUMS`.
@@ -12,7 +12,7 @@ This guide describes how to create a new release of Batch Gateway and manage rel
   Docker images are guaranteed to exist before the Helm chart is published.
   Release-candidate tags (e.g. `v0.3.0-rc.1`) are marked **Pre-release**; final tags (e.g. `v0.3.0`) are marked **Latest**.
 - **Release rehearsal**: Accepts the version, exact source SHA, and immutable llm-d release-plan SHA-256. It uses the same binary, image, and chart build jobs as publishing, but the caller grants only read permission and disables registry login, cache export, pushes, and GitHub Release creation. It uploads the complete bundle and machine-readable evidence. Manual publishing is rejected.
-- **CI Build workflow** (`.github/workflows/ci-build.yaml`): Builds and pushes container images on every merge to `main`. Images are tagged `latest` and with the commit SHA. Does **not** run on version tags — those are handled entirely by `create-release.yml`.
+- **CI Build workflow** (`.github/workflows/ci-build.yaml`): Builds and pushes container images on every merge to `main`. Images are tagged `latest` and with the commit SHA. Does **not** run on version tags — those are handled entirely by `ci-release.yaml`.
 - **Release notes config** (`.github/release.yml`): Defines how PRs are grouped in auto-generated release notes (e.g. Features, Bug fixes, Documentation).
 - **Release template** (`.github/RELEASE_TEMPLATE.md`): **Not used by any workflow.** Manual reference only — paste it into the release description on GitHub if you want the boilerplate (Docker image names, Helm install command, binary instructions) to appear above the auto-generated changelog.
 
@@ -78,7 +78,11 @@ tar xzf batch-gateway-apiserver-linux-amd64.tar.gz
 
 ## Testing the release workflow
 
-Use the manual dry-run path to verify the release graph without creating cleanup work:
+For an llm-d release train, use the central `llm-d-infra` **Rehearse release
+train pilot** workflow. It creates the immutable plan, invokes this repository's
+standard `ci-release.yaml` entry point, monitors the exact workflow-run ID, and
+verifies the returned evidence. The manual path below remains useful for
+repository-local debugging without creating cleanup work:
 
 1. Generate and approve an immutable llm-d release plan. Copy these three values from it:
    - `version`, which must be `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rc.N`;

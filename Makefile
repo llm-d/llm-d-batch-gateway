@@ -15,7 +15,7 @@ GC_PATH=./bin/$(GC_BINARY)
 CMD_APISERVER=./cmd/apiserver
 CMD_PROCESSOR=./cmd/batch-processor
 CMD_GC=./cmd/batch-gc
-# Release binaries: name:cmd-path (single source of truth for create-release workflow)
+# Release binaries: name:cmd-path (single source of truth for ci-release workflow)
 RELEASE_BINARIES := apiserver:$(CMD_APISERVER) processor:$(CMD_PROCESSOR) gc:$(CMD_GC)
 BINARIES_DIR ?= dist/binaries
 RELEASE_DIR ?= release

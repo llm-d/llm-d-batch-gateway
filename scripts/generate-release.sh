@@ -21,7 +21,7 @@
 #     - Creates tag v0.1.9-rc.1 on <commit-sha> (expected to be on main)
 #     - No branch is created
 #
-# Pushing the tag triggers the Release workflow (create-release.yml).
+# Pushing the tag triggers the Release workflow (ci-release.yaml).
 #
 # Examples:
 #   ./scripts/generate-release.sh abc1234 0.4.0       # final release
