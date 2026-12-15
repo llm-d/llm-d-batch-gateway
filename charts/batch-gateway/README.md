@@ -7,7 +7,7 @@ This Helm chart deploys the Batch Gateway on a Kubernetes cluster, which include
 
 ## Prerequisites
 
-- Kubernetes 1.19+
+- Kubernetes 1.21+
 - Helm 3.0+
 
 ## Components
@@ -93,12 +93,15 @@ If the collectors must never overlap during this migration, set
 `gc.replicaCount: 0` for the first upgrade. Wait for the old GC pod to exit,
 then set `gc.replicaCount: 1` and `gc.strategy.type: Recreate` together.
 
-A batch whose processor pod does not come back, for example after the processor
-is scaled down, is picked up by the garbage collector's reconciler, which
-requeues it. A batch that was being cancelled or has passed its completion
-window is moved to a terminal state (`cancelled`, `failed` or `expired`) instead
-of running again. The reconciler runs when the processor StatefulSet reaches its
-desired number of ready pods, and every `gc.config.reconciler.interval`.
+If a processor pod does not come back, for example after a scale-down, the
+garbage collector's reconciler requeues its resumable batches. On pickup, a
+processor finalizes a cancelling batch as `cancelled`, one past its completion
+window as `expired`, or one over its recovery-attempt budget as `failed`;
+otherwise it resumes processing. For non-resumable batches, including those
+interrupted before activation, the reconciler directly marks cancelling batches
+`cancelled`, marks overdue batches `failed`, and requeues the rest. The
+reconciler runs when the processor StatefulSet reaches its desired number of
+ready pods, and every `gc.config.reconciler.interval`.
 
 The chart fails to render when a grace period cannot cover the component's
 shutdown:
