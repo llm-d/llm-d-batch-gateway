@@ -235,17 +235,21 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 		sink, err = p.activateResumable(abortCtx, params, manifest)
 	}
 	if err != nil {
+		if !resumed {
+			// The activation can commit and still return an error, for
+			// example when the cancel aborts the query before its reply.
+			// Fence the legacy writes below to a row that is not resumable,
+			// so they cannot overwrite an activated row. The reconciler
+			// requeues an activated row when its lease lapses, and the
+			// pickup finalizes it from its entries.
+			notResumable := false
+			params.jobItem.ExpectedResumable = &notResumable
+		}
 		if errors.Is(err, db.ErrConflict) {
 			// A cancel can move a fresh row out of validating before the
 			// watcher receives the event. Only finalize if we still own it.
-			if !resumed {
-				current, readErr := p.poller.fetchJobItemByID(ctx, params.jobItem.ID)
-				if readErr == nil && current != nil && current.ProcessorID == params.jobItem.ProcessorID &&
-					current.Epoch == params.jobItem.Epoch && p.getJobStatus(current) == openai.BatchStatusCancelling {
-					params.jobItem.Status = current.Status
-					p.handleJobError(ctx, params, batchctx.ErrCancelled)
-					return
-				}
+			if !resumed && p.finishPersistedCancel(ctx, params) {
+				return
 			}
 			p.handleOwnershipLost(ctx, params)
 			return
@@ -271,7 +275,12 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 				logger.Error(finErr, "Failed to finalize failed resumable pickup")
 			}
 		} else if failErr := p.handleFailed(ctx, params.updater, params.jobItem, nil, params.jobInfo, nil); failErr != nil {
-			logger.Error(failErr, "Failed to handle failed event")
+			// The failed write expects the claimed validating status. A
+			// cancel that the API persisted first refuses it, and the cancel
+			// event can arrive after the run or lose to another abort cause.
+			if !errors.Is(failErr, db.ErrConflict) || !p.finishPersistedCancel(ctx, params) {
+				logger.Error(failErr, "Failed to handle failed event")
+			}
 		}
 		return
 	}
@@ -629,6 +638,28 @@ func (p *Processor) handleOwnershipLost(ctx context.Context, params *jobExecutio
 	p.cleanupJobArtifacts(ioCtx, params.jobItem.ID, params.jobItem.TenantID)
 
 	metrics.RecordJobProcessed(metrics.ResultLostOwnership, metrics.ReasonNone)
+}
+
+// finishPersistedCancel re-reads a fresh batch whose activation failed and
+// finalizes a cancel that the API persisted on it. It reports whether the row
+// is cancelling, not activated, and still held by this claim. The read runs
+// after the refused write, so it sees the write that caused the refusal. The
+// cancel write stays fenced on the epoch and on a row that is not resumable.
+func (p *Processor) finishPersistedCancel(ctx context.Context, params *jobExecutionParams) bool {
+	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
+	defer readCancel()
+	current, err := p.poller.fetchJobItemByID(readCtx, params.jobItem.ID)
+	if err != nil {
+		logr.FromContextOrDiscard(ctx).Error(err, "Failed to read the batch after its activation failed")
+		return false
+	}
+	if current == nil || current.ProcessorID != params.jobItem.ProcessorID || current.Epoch != params.jobItem.Epoch ||
+		current.Resumable || p.getJobStatus(current) != openai.BatchStatusCancelling {
+		return false
+	}
+	params.jobItem.Status = current.Status
+	p.handleJobError(ctx, params, batchctx.ErrCancelled)
+	return true
 }
 
 // recordE2ELatency records the full lifecycle duration from batch submission to terminal state.
