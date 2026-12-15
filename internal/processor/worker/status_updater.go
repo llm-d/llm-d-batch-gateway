@@ -20,6 +20,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/batch_utils"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
+	batch_types "github.com/llm-d/llm-d-batch-gateway/internal/shared/types"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/logging"
 )
@@ -196,6 +198,34 @@ func withFileIDs(outputFileID, errorFileID string) func(*openai.BatchStatusInfo)
 	}
 }
 
+// withBatchErrors returns a modifier that reports cause in the errors list of
+// a failed batch. An input line that failed validation is reported with its
+// message, line and field. Any other cause, or nil, is reported as one generic
+// batch_failed entry that leaves out the internal error text.
+func withBatchErrors(cause error) func(*openai.BatchStatusInfo) {
+	return func(info *openai.BatchStatusInfo) {
+		batchErr := openai.BatchError{
+			Code:    string(batch_types.ErrCodeBatchFailed),
+			Message: "The batch failed because of a system error.",
+		}
+		var lineErr *inputLineError
+		if errors.As(cause, &lineErr) {
+			batchErr = openai.BatchError{
+				Code:    "invalid_request",
+				Message: lineErr.Error(),
+				Line:    &lineErr.line,
+			}
+			if lineErr.param != "" {
+				batchErr.Param = &lineErr.param
+			}
+		}
+		info.Errors = &openai.BatchErrors{
+			Object: "list",
+			Data:   []openai.BatchError{batchErr},
+		}
+	}
+}
+
 // UpdateCompletedStatus transitions the job to completed status and records file IDs.
 // Per the OpenAI batch spec, both IDs are optional: outputFileID is empty when all requests
 // failed, and errorFileID is empty when no requests failed.
@@ -213,19 +243,21 @@ func (s *StatusUpdater) UpdateCompletedStatus(
 
 // UpdateFailedStatus transitions the job to failed status and records partial file IDs when available.
 // counts may be nil when the job failed before execution (ingestion).
+// The errors list gets one generic batch_failed entry; modifiers run after it
+// and set further fields, such as an errors list that names the input line.
 func (s *StatusUpdater) UpdateFailedStatus(
 	ctx context.Context,
 	dbJob *db.BatchItem,
 	counts *openai.BatchRequestCounts,
 	outputFileID string,
 	errorFileID string,
+	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
 	if dbJob == nil {
 		return fmt.Errorf("dbJob is nil")
 	}
-	return s.updatePersistentStatus(ctx, dbJob, openai.BatchStatusFailed, counts, nil, dbJob.Status,
-		withFileIDs(outputFileID, errorFileID),
-	)
+	modifiers = append([]func(*openai.BatchStatusInfo){withFileIDs(outputFileID, errorFileID), withBatchErrors(nil)}, modifiers...)
+	return s.updatePersistentStatus(ctx, dbJob, openai.BatchStatusFailed, counts, nil, dbJob.Status, modifiers...)
 }
 
 // UpdateCancelledStatus transitions the job to cancelled status and records partial file IDs.

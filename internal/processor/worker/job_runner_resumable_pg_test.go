@@ -28,6 +28,7 @@ import (
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/metrics"
@@ -50,6 +51,7 @@ func TestRunJob_Resumable_RequeueClaimResume(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
 	const processorID = "processor-resume-pg"
 	const jobID = "job-resumable-pg-resume"
@@ -278,6 +280,7 @@ func TestRunJob_Resumable_FreshActivationKeepsInProgressAt(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
 	const processorID = "processor-fresh-pg"
 	const jobID = "job-resumable-pg-fresh"
