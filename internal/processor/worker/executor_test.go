@@ -176,7 +176,7 @@ func TestConfiguredEndpointReachesInferenceClientUnchanged(t *testing.T) {
 				TenantID: tenantID,
 			}
 
-			if _, err := p.preProcessJob(ctx, jobInfo); err != nil {
+			if _, err := p.preProcessJob(ctx, jobInfo, 1); err != nil {
 				t.Fatalf("preProcessJob() error = %v", err)
 			}
 			sink, jobItem := activateJobEntries(t, p, jobID, tenantID, []string{"request-1"})

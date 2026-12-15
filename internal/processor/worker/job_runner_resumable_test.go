@@ -2485,3 +2485,40 @@ func TestRunJob_Resumable_ResumeWithRejectedEntries(t *testing.T) {
 		t.Fatalf("submitted requests = %d, want 1", got)
 	}
 }
+
+func TestOwnershipLossPreservesReplacementInput(t *testing.T) {
+	ctx := testLoggerCtx(t)
+	env := setupDurableJob(t, "same-job", []string{"test-model"})
+	old := &jobExecutionParams{jobItem: env.jobItem, jobInfo: env.jobInfo}
+	next := *env.jobItem
+	next.Epoch++
+	replacement := &jobExecutionParams{jobItem: &next, jobInfo: env.jobInfo}
+
+	for _, run := range []*jobExecutionParams{old, replacement} {
+		if _, err := env.p.preProcessJob(ctx, run.jobInfo, run.jobItem.Epoch); err != nil {
+			t.Fatalf("stage epoch %d: %v", run.jobItem.Epoch, err)
+		}
+	}
+	env.p.handleOwnershipLost(ctx, old)
+
+	input, err := env.p.openInputFile(replacement)
+	if err != nil {
+		t.Fatalf("replacement input after old owner cleanup: %v", err)
+	}
+	defer input.Close()
+	dir := filepath.Dir(input.Name())
+	mapping, err := readModelMap(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := filepath.Join(dir, plansDirName, mapping.ModelToSafe["test-model"]+".plan")
+	if entries, err := readPlanEntries(plan); err != nil || len(entries) != 1 {
+		t.Fatalf("replacement plan: entries=%d err=%v", len(entries), err)
+	}
+	if f, err := env.p.openInputFile(old); err == nil {
+		f.Close()
+		t.Fatal("old input survived ownership loss")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
