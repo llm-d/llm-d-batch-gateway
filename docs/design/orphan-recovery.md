@@ -1,5 +1,10 @@
 # Orphan Job Recovery Design
 
+> **Status:** historical design. This Redis in-flight design was superseded by
+> the PostgreSQL-native queue, ownership leases, checkpointed results, and GC
+> reconciler described in [resumable-jobs.md](resumable-jobs.md). Some file
+> references below no longer exist in the current tree.
+
 - **Revision**: 1
 - **Last Updated**: 2026-05-15
 - **Issue**: [#434](https://github.com/llm-d/llm-d-batch-gateway/issues/434)

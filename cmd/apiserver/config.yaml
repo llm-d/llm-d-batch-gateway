@@ -77,15 +77,14 @@ file_client:
   #   auto_create_bucket: false
   #   verify_bucket_on_start: true  # HeadBucket at startup; required when auto_create_bucket is true
 
-# Database client configuration
-# db_client:
-#   # Type selects the database backend: "mock", "redis", or "postgresql"
-#   type: "redis"
-#
-#   # Redis configuration (used when type is "redis")
-#   # In Kubernetes, url_secret_key references a key within the mounted secret (/etc/.secrets/).
-#   redis:
-#     url_secret_key: "redis-url"  # key name within /etc/.secrets/ (mounted from existingSecret)
+# Database client configuration. The URL is read from the `postgresql-url` key
+# in the mounted app secret (/etc/.secrets/), not from this file.
+db_client:
+  type: "postgresql"
+  postgresql:
+    pool:
+      # 0 uses the pgxpool default or pool_max_conns from the URL.
+      max_connections: 0
 
 # Batch API configuration
 batch_api:
