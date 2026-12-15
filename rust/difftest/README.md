@@ -2,10 +2,6 @@
 
 Runs the Go gateway and the Rust gateway side by side and diffs their HTTP behavior.
 
-For the no-EPP/no-broker backend, the [direct-dispatch suite](direct/README.md) runs
-both complete gateways through a scripted HTTP/TLS fault matrix, concurrency and
-AIMD checks, and actual worker process kills.
-
 ```sh
 just diff-up-rust   # build and start both gateways plus their dependencies
 just difftest       # run every scenario, Go on the left, Rust on the right

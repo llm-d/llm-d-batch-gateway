@@ -322,12 +322,10 @@ pub(crate) enum Counter {
     OutputFilesCreated,
     /// `batch_gateway_worker_pass_through_headers_dropped_total`.
     PassThroughHeadersDropped,
-    /// Requests started by the direct HTTP backend.
-    DirectRequests,
 }
 
 /// Name and help of each [`Counter`], in declaration order.
-const COUNTERS: [(&str, &str); 14] = [
+const COUNTERS: [(&str, &str); 13] = [
     (
         "batch_gateway_worker_batches_claimed_total",
         "Batches claimed by the worker.",
@@ -380,10 +378,6 @@ const COUNTERS: [(&str, &str); 14] = [
         "batch_gateway_worker_pass_through_headers_dropped_total",
         "Opened pass-through headers dropped before dispatch.",
     ),
-    (
-        "batch_gateway_worker_direct_requests_total",
-        "Direct HTTP requests started, excluding internal retries.",
-    ),
 ];
 
 /// When a request this worker dispatched was submitted, and its model.
@@ -401,10 +395,6 @@ type Dispatched = HashMap<BatchId, HashMap<BatchRequestId, Submission>>;
 /// The metrics of one worker. Clones share the same series.
 #[derive(Clone, Debug)]
 pub struct WorkerMetrics {
-    /// Direct-dispatch AIMD metrics, using Go's family and label names.
-    aimd_limit: IntGaugeVec,
-    aimd_decreases: IntCounterVec,
-    aimd_increases: IntCounterVec,
     /// `jobs_processed_total{result,reason}`.
     jobs_processed: IntCounterVec,
     /// `job_processing_duration_seconds{size_bucket}`.
@@ -546,35 +536,11 @@ impl WorkerMetrics {
             ),
             &["model"],
         )?;
-        let aimd_limit = IntGaugeVec::new(
-            Opts::new(
-                "batch_processor_aimd_concurrency_limit",
-                "Current direct endpoint concurrency limit.",
-            ),
-            &["endpoint"],
-        )?;
-        let aimd_decreases = IntCounterVec::new(
-            Opts::new(
-                "batch_processor_aimd_decreases_total",
-                "Direct endpoint overload signals.",
-            ),
-            &["endpoint", "signal"],
-        )?;
-        let aimd_increases = IntCounterVec::new(
-            Opts::new(
-                "batch_processor_aimd_increases_total",
-                "Direct endpoint additive increases.",
-            ),
-            &["endpoint"],
-        )?;
         let counters = COUNTERS
             .iter()
             .map(|(name, help)| IntCounter::new(*name, *help))
             .collect::<prometheus::Result<Vec<_>>>()?;
         let mut collectors: Vec<Box<dyn Collector>> = vec![
-            Box::new(aimd_limit.clone()),
-            Box::new(aimd_decreases.clone()),
-            Box::new(aimd_increases.clone()),
             Box::new(jobs_processed.clone()),
             Box::new(job_processing.clone()),
             Box::new(queue_wait.clone()),
@@ -597,9 +563,6 @@ impl WorkerMetrics {
             registry.register(collector)?;
         }
         Ok(Self {
-            aimd_limit,
-            aimd_decreases,
-            aimd_increases,
             jobs_processed,
             job_processing,
             queue_wait,
@@ -614,21 +577,6 @@ impl WorkerMetrics {
             generation_tokens,
             counters,
         })
-    }
-
-    /// Record one direct endpoint controller update; aliases bound cardinality.
-    pub(crate) fn aimd(&self, endpoint: &str, old: usize, new: usize, decrease: Option<&str>) {
-        self.aimd_limit
-            .with_label_values(&[endpoint])
-            .set(i64::try_from(new).unwrap_or(i64::MAX));
-        if let Some(reason) = decrease {
-            self.aimd_decreases
-                .with_label_values(&[endpoint, reason])
-                .inc();
-        }
-        if new > old {
-            self.aimd_increases.with_label_values(&[endpoint]).inc();
-        }
     }
 
     /// Add `n` to `counter`.

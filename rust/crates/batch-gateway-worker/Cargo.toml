@@ -18,12 +18,10 @@ async-trait = { workspace = true }
 batch-gateway-core = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
-httpdate = "1.0"
 llm-d-async-producer = { workspace = true }
 object_store = { workspace = true }
 opentelemetry = { workspace = true }
 prometheus = { workspace = true }
-reqwest = { workspace = true, features = ["gzip"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -32,7 +30,6 @@ tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 
 [dev-dependencies]
-axum = { workspace = true }
 batch-gateway-postgres = { workspace = true }
 openssl = { workspace = true }
 opentelemetry_sdk = { workspace = true }

@@ -17,9 +17,6 @@ use crate::config::{ConfigError, TransportConfig};
 /// Opening a producer failed.
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
-    /// Direct HTTP clients could not be constructed.
-    #[error("open direct dispatch")]
-    Direct(#[from] crate::direct::OpenError),
     /// The transport configuration is unusable.
     #[error("invalid transport configuration")]
     Config(#[from] ConfigError),
@@ -35,9 +32,7 @@ pub enum TransportError {
 pub(crate) struct Transports {
     /// Producer of the first request queue, also used to receive, cancel
     /// and acknowledge.
-    results: Option<Box<dyn Producer>>,
-    /// Direct HTTP backend, without a result queue.
-    pub(crate) direct: Option<crate::direct::Direct>,
+    results: Box<dyn Producer>,
     /// Producers of the other request queues, in router queue order.
     others: Vec<Box<dyn Producer>>,
     /// Result-notification listener liveness, when supported by the transport.
@@ -62,21 +57,11 @@ impl Transports {
     pub(crate) async fn open(
         config: &TransportConfig,
         queues: &[String],
-        metrics: crate::metrics::WorkerMetrics,
     ) -> Result<Self, TransportError> {
-        if let TransportConfig::Direct(config) = config {
-            return Ok(Self {
-                results: None,
-                others: Vec::new(),
-                result_listener: None,
-                direct: Some(crate::direct::Direct::open(config, queues, metrics).await?),
-            });
-        }
         let mut producers: Vec<Box<dyn Producer>> = Vec::with_capacity(queues.len());
         let mut result_listener = None;
         for name in queues {
             let producer: Box<dyn Producer> = match config {
-                TransportConfig::Direct(_) => return Err(ConfigError::NoRoutes.into()),
                 TransportConfig::Redis(redis) => {
                     let mut settings =
                         RedisConfig::new(redis.url.expose(), queue(&redis.result_queue)?);
@@ -107,8 +92,7 @@ impl Transports {
         let mut producers = producers.into_iter();
         let results = producers.next().ok_or(ConfigError::NoRoutes)?;
         Ok(Self {
-            results: Some(results),
-            direct: None,
+            results,
             others: producers.collect(),
             result_listener,
         })
@@ -117,14 +101,14 @@ impl Transports {
     /// The producer of queue `index`.
     pub(crate) fn queue(&self, index: usize) -> Option<&dyn Producer> {
         match index.checked_sub(1) {
-            None => self.results.as_deref(),
+            None => Some(self.results.as_ref()),
             Some(other) => self.others.get(other).map(Box::as_ref),
         }
     }
 
     /// The producer that receives, cancels and acknowledges.
-    pub(crate) fn results(&self) -> Option<&dyn Producer> {
-        self.results.as_deref()
+    pub(crate) fn results(&self) -> &dyn Producer {
+        self.results.as_ref()
     }
 
     /// Whether the result listener has a live session; `None` without
@@ -135,7 +119,7 @@ impl Transports {
 
     /// Close every producer.
     pub(crate) async fn close(&self) {
-        for producer in self.results.iter().chain(&self.others) {
+        for producer in std::iter::once(&self.results).chain(&self.others) {
             if let Err(error) = producer.close().await {
                 tracing::warn!(error = %error, "closing llm-d-async producer failed");
             }

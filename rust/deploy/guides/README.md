@@ -8,7 +8,6 @@ yet been validated on a real cluster.
 
 | API deployment | Choose it when | Inference processing |
 | --- | --- | --- |
-| [Direct HTTP dispatch](direct/README.md) | You want batch processing without EPP or an inference broker | Rust worker and GC, direct OpenAI-compatible HTTP endpoint |
 | [Standalone batch gateway](batch-serving/README.md) | You want the Files and Batch APIs in a separate service | Rust worker and GC, llm-d-async, existing llm-d endpoint |
 | [Praxis](praxis/README.md) | You want those APIs embedded in a Praxis process | Same backend; Praxis replaces only the API role |
 | [Envoy](envoy/README.md) | You want those APIs in an Envoy Dynamic Module | Same backend; Envoy replaces only the API role |

@@ -15,14 +15,10 @@ would close some of them.
 
 - **Redis Sentinel and Redis Cluster.** The Redis producer talks to one standalone server.
   Use a standalone Redis or Valkey, or the `sql` transport.
-- **Direct dispatch differences.** Server-side TTL shedding produces a `batch_expired`
-  line in both implementations, but Rust marks the batch expired where Go completes it.
-  Rust also refuses redirects and caps decompressed responses. These differences and
-  unknown-model wording are pinned by the [direct differential suite](../difftest/direct/README.md).
-- **Live dispatch-mode changes.** [Direct HTTP](../deploy/guides/direct/README.md) supports
-  operation without EPP or an inference broker. Switching between direct and queued dispatch
-  requires drained batches and a coordinated worker restart; mixed modes on active work are
-  unsupported. Direct mode has local PostgreSQL/HTTP recovery coverage, but no cluster qualification yet.
+- **Synchronous dispatch.** Every line goes through llm-d-async; there is no path that calls the
+  inference gateway directly, as the Go processor's default `sync` mode does
+  ([batch-dispatcher-queue-design.md](../../docs/design/batch-dispatcher-queue-design.md)). An
+  llm-d-async processor and its broker are always required.
 - **ML-KEM sealing.** `ml-kem-768` and `ml-kem-1024` keys are read and validated, then refused
   at startup, until the `openssl` crate exposes `EVP_PKEY_encapsulate` and
   `EVP_PKEY_decapsulate`. The usable `kem` algorithm is ECDH P-384, which is not post-quantum.
@@ -95,12 +91,10 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   `traceparent` when there is one; the Go API ignores an incoming `traceparent` and starts a new
   trace for every create. The worker sends the context in llm-d-async `metadata` (as Go does)
   and also in the request `headers`; `worker.dispatch.trace_context_headers: false` (set by
-  `compat: go`) sends it in `metadata` only for queued transports. Direct dispatch always
-  sends trace headers. Span names: `POST /v1/batches` for the API (Go:
+  `compat: go`) sends it in `metadata` only. Span names: `POST /v1/batches` for the API (Go:
   `api-create-batch`), then `process-batch` as in Go, with `dispatch` per chunk instead of Go's
   `ingest-and-plan` and `execute-job`.
-- **Bodies byte for byte.** Queued request and response bodies are not re-encoded; direct
-  responses are parsed and encoded as JSON objects as in Go. Go
+- **Bodies byte for byte.** Request and response bodies of batch lines are not re-encoded; Go
   sorts their keys.
 - **Status codes.** A wrong method on a known path is 405 with `Allow` (Go: 404); cancelling a
   batch that cannot be cancelled is 409 (Go: 400); an `after` cursor naming no object is 404
@@ -140,13 +134,13 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   sharing a model and hash keep input order; Go's unstable sort leaves their order unspecified.
   A system message whose content is neither a string nor an array of text parts
   fails the batch in Go; the Rust worker dispatches that line without a hash.
-- **Queued error file codes.** llm-d-async `DEADLINE_EXCEEDED` is written as `batch_expired` (Go writes
+- **Error file codes.** llm-d-async `DEADLINE_EXCEEDED` is written as `batch_expired` (Go writes
   the llm-d-async code verbatim). A 2xx result whose body is not a JSON object is
   `invalid_response` (Go: `server_error` or `parse_error`), and so is a result with neither
   status nor error (Go treats it as 200). A submit the transport refuses is retried
   `worker.dispatch.max_submit_attempts` (5) times and then written as `dispatch_failed`; Go
   fails the line on the first refusal.
-- **Queued output lines.** `response.request_id` is the upstream `x-request-id` when llm-d-async
+- **Output lines.** `response.request_id` is the upstream `x-request-id` when llm-d-async
   returns one (with `result_header_prefixes`), else the `batch_req_*` id; Go always writes the
   `batch_req_*` id. An empty non-2xx body becomes `{"error":{"message":""}}` (Go: `{}`).
 - **Recovery cap.** As in Go, the fourth recovery of a batch fails it. Rust counts only claims
@@ -247,8 +241,8 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   batch holds its input twice. The copy needs the worker's spill store to be the files store,
   which every supported configuration has.
 - **Filesystem store.** Works only with one replica running every role.
-- **Startup needs Postgres and the transport.** A process exits if Postgres or (for a queued worker)
-  the broker is unreachable at startup, and relies on its supervisor to restart it. The S3
+- **Startup needs Postgres and the transport.** A process exits if Postgres or (for a worker)
+  the transport is unreachable at startup, and relies on its supervisor to restart it. The S3
   and GCS stores are not contacted at startup: a wrong bucket, endpoint or credential shows up
   on the first upload, download or ingest. A filesystem root that cannot be created stops
   startup.

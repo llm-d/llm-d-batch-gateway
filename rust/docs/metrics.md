@@ -17,7 +17,7 @@ once, at startup.
    (`charts/batch-gateway/templates/prometheus-rule.yaml`) and guide (`docs/guides/metrics.md`)
    query the bare names.
 2. **No such concept, not applicable.** Go families that describe machinery the Rust gateway does
-   not have (there is no reconciler or local work dir)
+   not have (llm-d-async owns dispatch concurrency, there is no reconciler and no local work dir)
    are not exported. The mapping table names the reason and the nearest Rust metric.
 3. **Rust-only facts keep `batch_gateway_*` names.** They never duplicate a Go family: one fact
    is exported once. The worker's `batches_completed/failed/expired/cancelled`,
@@ -53,14 +53,14 @@ buckets and the moment it moves are the same; deviations in what can happen are 
 | `batch_job_e2e_latency_seconds` (processor) | histogram | `status` | exp(1, 3, 12) | Identical |
 | `batch_cancellation_total` (processor) | counter | `phase` | | Identical (`finalizing` never occurs) |
 | `file_storage_operations_total` (all) | counter | `operation`, `component`, `status` | | Identical (`retry`, `delete_prefix` never occur) |
-| `processor_inflight_requests` (processor) | gauge | none | | Not exported; queued concurrency belongs to llm-d-async. Direct mode has no inflight gauge yet; nearest `batch_gateway_worker_requests_enqueued_total`, `batch_gateway_worker_results_recorded_total` |
-| `processor_max_inflight_concurrency` (processor) | gauge | none | | Not exported; direct mode uses per-batch `global_concurrency`; queued mode uses llm-d-async's limit |
-| `model_inflight_requests` (processor) | gauge | `model` | | Not exported; nearest `model_request_execution_duration_seconds` |
+| `processor_inflight_requests` (processor) | gauge | none | | Not applicable: llm-d-async owns request concurrency; nearest `batch_gateway_worker_requests_enqueued_total`, `batch_gateway_worker_results_recorded_total` |
+| `processor_max_inflight_concurrency` (processor) | gauge | none | | Not applicable: the limit is llm-d-async's `--concurrency` |
+| `model_inflight_requests` (processor) | gauge | `model` | | Not applicable: llm-d-async owns per-model concurrency; nearest `model_request_execution_duration_seconds` |
 | `plan_build_duration_seconds` (processor) | histogram | `size_bucket` | exp(0.1, 2, 15) | Not applicable: input goes into the Postgres dispatch ledger, there is no plan; nearest `batch_gateway_worker_lines_ingested_total` |
 | `batch_startup_recovery_total` (processor) | counter | `status`, `action` | | Not applicable: no local work dir to recover; a restarted worker resumes from the ledger after a lease claim (`batch_gateway_worker_batches_claimed_total`) |
-| `batch_processor_aimd_concurrency_limit` (processor) | gauge | `endpoint` | | Direct mode: current endpoint limit; absent in queued mode |
-| `batch_processor_aimd_decreases_total` (processor) | counter | `endpoint`, `signal` | | Direct mode only |
-| `batch_processor_aimd_increases_total` (processor) | counter | `endpoint` | | Direct mode only |
+| `batch_processor_aimd_concurrency_limit` (processor) | gauge | `endpoint` | | Not applicable: no AIMD controller, llm-d-async owns dispatch concurrency |
+| `batch_processor_aimd_decreases_total` (processor) | counter | `endpoint`, `signal` | | Not applicable: as above |
+| `batch_processor_aimd_increases_total` (processor) | counter | `endpoint` | | Not applicable: as above |
 | `batch_reconciler_orphans_recovered_total` (gc) | counter | `action` | | Not applicable: lease expiry plus claims recover orphans; nearest `batch_gateway_worker_batches_claimed_total` |
 | `batch_reconciler_cycle_duration_seconds` (gc) | histogram | none | exp(0.1, 3, 10) | Not applicable: no reconciler; nearest `batch_gateway_gc_runs_total` |
 | `batch_reconciler_cas_conflicts_total` (gc) | counter | none | | Not applicable: lease fencing replaces the compare-and-swap |
@@ -112,7 +112,6 @@ buckets and the moment it moves are the same; deviations in what can happen are 
 | `batch_gateway_gc_items_total` | counter | `sweep`, `outcome` (`expired`, `abandoned`, `claimed`, `purged`, `superseded`, `deferred`, `swept`, `attempts`, `deleted`) | a gc sweep pass handled items |
 | `batch_gateway_worker_batches_claimed_total` | counter | | the worker claims a batch lease |
 | `batch_gateway_worker_lines_ingested_total` | counter | | input lines are written to the dispatch ledger |
-| `batch_gateway_worker_direct_requests_total` | counter | | logical direct HTTP executions started, excluding HTTP retries; re-execution after a crash counts again |
 | `batch_gateway_worker_requests_enqueued_total` | counter | | requests are submitted to llm-d-async |
 | `batch_gateway_worker_submits_unknown_total` | counter | | a submit's outcome is unknown |
 | `batch_gateway_worker_submits_rejected_total` | counter | | the transport rejects a submit |
@@ -162,12 +161,6 @@ Where the Rust machinery differs, the Go family keeps its meaning as follows.
   show in the counts: the API marks a deleted file and the gc role deletes its bytes (Go's
   apiserver deletes them in the request), and the worker writes each output and error file once
   (Go's processor stores and reads back one object per result and deletes them by prefix).
-
-In direct mode, execution timing starts after both concurrency permits are acquired
-and includes HTTP retries. It ends when the response is handed to result persistence. The three `batch_processor_aimd_*`
-families use the configured destination alias as `endpoint`; aliases sharing identical
-settings use the first routed alias. Decrease `signal` is `429`, `5xx` or `capacity_retry`,
-as in Go. Limits are per process. Queue enqueue/receive counters remain zero in this mode.
 
 ## Durable progress
 

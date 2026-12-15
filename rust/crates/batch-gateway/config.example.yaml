@@ -320,7 +320,7 @@ worker:
     # Inline response bytes read per output file page; a page stops after
     # the line that reaches it.
     page_bytes: 16777216
-  # Required. Queue or direct destination, by the model in its body. A
+  # Required. Where each request is queued, by the model in its body. A
   # line whose model has no route and no default_route fails.
   routing:
     models:
@@ -336,8 +336,8 @@ worker:
     # Send the batch tenant as x-llm-d-inference-fairness-id, the endpoint
     # picker's flow-control fairness key.
     # fairness_id_from_tenant: true  # compat go: false
-  # Required. redis/sql use llm-d-async; direct posts HTTP without a broker.
-  # See deploy/guides/direct/README.md for direct-mode routing and settings.
+  # Required. The llm-d-async transport, kind redis (a sorted-set queue per
+  # queue name on a standalone Redis) or sql (Postgres).
   transport:
     kind: redis
     # Required. rediss:// for TLS.
@@ -361,28 +361,6 @@ worker:
   #   # notify_results sends, on one extra connection, and receive at once.
   #   # Polling at poll_interval_ms continues either way.
   #   result_notifications: false
-  # Direct alternative: replace routing AND transport above. Use either a
-  # default_route OR explicit models, not both. All worker replicas must agree.
-  # routing:
-  #   default_route: {destination: inference}
-  # transport:
-  #   kind: direct
-  #   global_concurrency: 100
-  #   per_endpoint_concurrency: 10
-  #   aimd: {enabled: true, min: 5, backoff_factor: 0.5, additive_increase: 1}
-  #   endpoints:
-  #     inference:
-  #       url: http://model-server:8000
-  #       # api_key_file: /etc/batch-gateway/inference/token
-  #       timeout_ms: 300000
-  #       max_retries: 0
-  #       initial_backoff_ms: 1000
-  #       max_backoff_ms: 60000
-  #       max_response_bytes: 67108864
-  #       # ca_cert_file: /etc/batch-gateway/inference/ca.pem
-  #       # client_cert_file: /etc/batch-gateway/inference/client.pem
-  #       # client_key_file: /etc/batch-gateway/inference/key.pk8.pem
-  #       insecure_skip_verify: false
 
 logging:
   # json or text.
