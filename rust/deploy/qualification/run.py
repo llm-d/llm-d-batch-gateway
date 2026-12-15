@@ -231,7 +231,7 @@ def main():
         json.loads(k("get", "secret", "e2e-proxy-token", "-o", "json"))["data"]["token"]
     ).decode()
     report = {
-        "context": args.context,
+        "context": "qualification-cluster",  # Keep local kubeconfig names out of published evidence.
         "namespace": args.namespace,
         "transport": args.transport,
         "api_service": args.api_service,

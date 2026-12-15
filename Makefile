@@ -454,9 +454,9 @@ BENCHMARK_GPU_WARMUP ?= 2
 ##                Optional: ROUTER_REPO, PROMETHEUS_URL, BENCHMARK_GPU_SCENARIOS, BENCHMARK_GPU_NAMESPACE
 ##
 ##                Example:
-##                  make benchmark-gpu BENCHMARK_GPU_CONTEXT=coreweave-waldorf BENCHMARK_GPU_NAMESPACE=my-ns
+##                  make benchmark-gpu BENCHMARK_GPU_CONTEXT=qualification-cluster BENCHMARK_GPU_NAMESPACE=my-ns
 ##                  # With Prometheus already port-forwarded:
-##                  make benchmark-gpu BENCHMARK_GPU_CONTEXT=coreweave-waldorf PROMETHEUS_URL=http://localhost:9090
+##                  make benchmark-gpu BENCHMARK_GPU_CONTEXT=qualification-cluster PROMETHEUS_URL=http://localhost:9090
 benchmark-gpu:
 	@if [ -z "$(BENCHMARK_GPU_CONTEXT)" ]; then \
 		echo "ERROR: BENCHMARK_GPU_CONTEXT must be set (or set BENCHMARK_CONTEXT)"; exit 1; \

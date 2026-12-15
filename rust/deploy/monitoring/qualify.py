@@ -56,7 +56,7 @@ def main():
     if not all(originals.values()):
         raise RuntimeError("all fault targets must start with replicas")
     report = {
-        "context": args.context,
+        "context": "qualification-cluster",  # Keep local kubeconfig names out of published evidence.
         "namespace": args.namespace,
         "started_at": time.time(),
         "source_commit": run("git", "-C", str(HERE), "rev-parse", "HEAD").strip(),

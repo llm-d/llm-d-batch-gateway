@@ -8,7 +8,7 @@ set -euo pipefail
 #   KUBE_CONTEXT=my-ctx SCENARIO=2 ./benchmarks/setup.sh
 #
 # Required env vars:
-#   KUBE_CONTEXT       — kubectl context (e.g. coreweave-waldorf)
+#   KUBE_CONTEXT       — kubectl context (e.g. qualification-cluster)
 #   SCENARIO           — scenario number (0-6)
 #
 # Optional:

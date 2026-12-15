@@ -61,8 +61,8 @@ would close some of them.
   against a bucket or an emulator.
 - **GCS under praxis.** The local praxis end-to-end test and `just praxis-serve` use the
   filesystem store. S3-backed uploads, downloads and batch completion with standalone workers
-  passed on Waldorf through both Praxis and Envoy; GCS remains unverified. See the
-  [qualification results](../deploy/qualification/results/waldorf-2026-12-12.md).
+  passed on the qualification cluster through both Praxis and Envoy; GCS remains unverified. See the
+  [qualification results](../deploy/qualification/results/cluster-2026-12-12.md).
 - **Dashboards.** The Grafana dashboards are rendered by `helm unittest` and have not been
   loaded into a running Grafana.
 - **The gateway variant of the GPU end to end.** Every scenario of `--variant gateway` passed

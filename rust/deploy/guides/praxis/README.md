@@ -7,8 +7,8 @@ Rust worker and garbage collector continue running separately. Both filters call
 the same core services as the standalone API.
 
 This is an experimental integration recipe. Its Linux image, S3-backed Files and
-Batch APIs, authentication, and SDK compatibility have been exercised on Waldorf;
-see the [qualification results](../../qualification/results/waldorf-2026-12-12.md).
+Batch APIs, authentication, and SDK compatibility have been exercised on the qualification cluster;
+see the [qualification results](../../qualification/results/cluster-2026-12-12.md).
 It does not configure the llm-d inference gateway itself.
 
 ## What you get

@@ -4,8 +4,11 @@ This harness runs the standalone Rust gateway against a real two-GPU vLLM
 model. It reuses the [E2E manifests](../README.md), adding persistent volumes
 for PostgreSQL, SeaweedFS, and Valkey, with Valkey AOF and `appendfsync always`.
 The [deployment guides](../guides/README.md) describe the serving topologies.
-See the [Waldorf acceptance run](results/waldorf-2026-12-12.md) and
-[verified SIGKILL run](results/waldorf-recovery-2026-12-13.md) for results and limits.
+See the [cluster acceptance run](results/cluster-2026-12-12.md) and
+[verified SIGKILL run](results/cluster-recovery-2026-12-13.md) for results and limits.
+
+Published evidence uses the neutral context label `qualification-cluster`; replace that
+placeholder with your own kubeconfig context when running the commands below.
 
 Requirements: `kubectl`, `helm`, `uv`, access to a cluster with two available
 GPUs on one node, a storage class, and credentials to pull the gateway image.
@@ -21,17 +24,17 @@ Run these commands from `rust/deploy/qualification`. Build an image using
 `../e2e/run.sh build`, then deploy its returned digest:
 
 ```bash
-uv run run.py deploy --context coreweave-waldorf \
+uv run run.py deploy --context qualification-cluster \
   --namespace wseaton-batch-qual --transport redis \
   --storage-class shared-vast \
   --pull-secret-from weaton-dev/quay-wseaton-pull \
   --image quay.io/wseaton/batch-gateway-rs@sha256:REPLACE_WITH_BUILD_DIGEST
 
-bash ../e2e/run.sh test --context coreweave-waldorf \
+bash ../e2e/run.sh test --context qualification-cluster \
   --namespace wseaton-batch-qual --local-port 18000 \
   --report /tmp/redis-acceptance.json
 
-uv run run.py test --context coreweave-waldorf \
+uv run run.py test --context qualification-cluster \
   --namespace wseaton-batch-qual --transport redis \
   --report /tmp/redis-qualification.json
 ```
@@ -72,7 +75,7 @@ binary; the checkout commit alone does not.
 Release the GPUs after testing:
 
 ```bash
-uv run run.py release-gpus --context coreweave-waldorf \
+uv run run.py release-gpus --context qualification-cluster \
   --namespace wseaton-batch-qual
 ```
 
@@ -92,11 +95,11 @@ and the same source revision as the backend.
 Point the acceptance runner at the embedded Service:
 
 ```bash
-bash ../e2e/run.sh test --context coreweave-waldorf \
+bash ../e2e/run.sh test --context qualification-cluster \
   --namespace wseaton-batch-qual --api-service batch-envoy \
   --report /tmp/envoy-acceptance.json
 
-uv run run.py test --context coreweave-waldorf \
+uv run run.py test --context qualification-cluster \
   --namespace wseaton-batch-qual --transport sql --api-service batch-envoy \
   --scenario large-upload --report /tmp/envoy-upload.json
 ```
@@ -116,7 +119,7 @@ After deploying the current image and waiting for vLLM readiness, run from the
 repository root:
 
 ```bash
-uv run rust/deploy/monitoring/qualify.py --context coreweave-waldorf \
+uv run rust/deploy/monitoring/qualify.py --context qualification-cluster \
   --namespace wseaton-batch-qual --report /tmp/progress-alerts.json
 ```
 

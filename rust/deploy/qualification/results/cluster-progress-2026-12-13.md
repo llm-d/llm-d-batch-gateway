@@ -1,7 +1,7 @@
-# Waldorf progress and recovery alert qualification
+# Cluster progress and recovery alert qualification
 
-Run: 2026-12-13 UTC, context `coreweave-waldorf`, owned namespace
-`wseaton-batch-qual`, SQL transport. See the [machine-readable evidence](waldorf-progress-2026-12-13.json)
+Run: 2026-12-13 UTC, context `qualification-cluster`, owned namespace
+`wseaton-batch-qual`, SQL transport. See the [machine-readable evidence](cluster-progress-2026-12-13.json)
 and [recovery runbooks](../../../docs/runbooks/recovery.md).
 
 The gateway image tested was
@@ -17,7 +17,7 @@ The harness used an isolated, digest-pinned Prometheus 3.9.1, with namespace-onl
 Pod-read RBAC, five-second scrapes/evaluations and **no Alertmanager configuration**.
 It evaluated rules rendered from the actual chart. No PrometheusRule was persisted
 into shared monitoring; the production rule resource passed server-side dry-run
-validation against Waldorf's Operator CRD.
+validation against the qualification cluster's Operator CRD.
 
 Only the isolated evaluator used shorter qualification thresholds: unowned/progress/
 cleanup age 15s, sweep freshness 75s, snapshot freshness 60s, and 15s hold periods.
@@ -85,5 +85,5 @@ recovery in the qualification deployment. Default alert thresholds were tested
 with promtool; short thresholds were used for live fault drills. They do not
 establish production throughput, long-duration stability, multi-region behavior,
 Alertmanager notification delivery or exactly-once inference execution. The
-previous [SIGKILL qualification](waldorf-recovery-2026-12-13.md) covers abrupt process
+previous [SIGKILL qualification](cluster-recovery-2026-12-13.md) covers abrupt process
 restarts; this suite uses replica outages and a bounded database lock.

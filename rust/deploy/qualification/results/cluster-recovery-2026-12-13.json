@@ -4,7 +4,7 @@
   "harness_note": "Qualification harness changes accompany this report; normal gateway build has no failpoints feature.",
   "runs": {
     "redis": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "redis",
       "api_service": "batch-gateway-api",
@@ -1226,7 +1226,7 @@
       "finished_at": 1797132780.999999
     },
     "sql": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "sql",
       "api_service": "batch-gateway-api",

@@ -8,8 +8,8 @@ background Tokio runtime. The Rust worker and GC stay separate.
 
 This is an experimental integration recipe. Unit tests exercise flow control and
 cancellation. The Linux module, S3-backed Files and Batch APIs, authentication,
-and SDK compatibility have been exercised on Waldorf; see the
-[qualification results](../../qualification/results/waldorf-2026-12-12.md).
+and SDK compatibility have been exercised on the qualification cluster; see the
+[qualification results](../../qualification/results/cluster-2026-12-12.md).
 This guide deploys a dedicated Envoy API service; it does not replace an
 Istio-managed inference gateway's Envoy image.
 

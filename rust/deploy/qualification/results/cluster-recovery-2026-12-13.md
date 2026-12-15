@@ -1,15 +1,15 @@
-# Waldorf SIGKILL recovery — 2026-12-13 UTC
+# Cluster SIGKILL recovery — 2026-12-13 UTC
 
 All **nine scenarios passed**, covering **11 verified process kills** and
 **2,304 successful outputs**. Every 256-line batch completed with each expected
 ID exactly once, in input order, and matching total/completed/failed counts.
 
-[Raw reports, container identities and termination evidence](waldorf-recovery-2026-12-13.json)
+[Raw reports, container identities and termination evidence](cluster-recovery-2026-12-13.json)
 accompany the [repeatable harness](../README.md).
 
 ## Tested configuration
 
-- Context `coreweave-waldorf`, dedicated namespace `wseaton-batch-qual`.
+- Context `qualification-cluster`, dedicated namespace `wseaton-batch-qual`.
 - Standalone gateway source `a22577bec55983aae1625bb0118245f97e0786f4`, normal
   release build with application failpoints disabled.
 - Image `quay.io/wseaton/batch-gateway-rs@sha256:5675ff9295482c95e0fcce243d0f6c60b6e845f96ca637836ebba5cb3018a019`.
@@ -44,7 +44,7 @@ checks passed on both the gateway and async databases.
 Zero-grace Pod deletion was insufficient: a preliminary PostgreSQL replacement
 logged a clean shutdown. Kubernetes does not wait for process termination when
 [force-deleting a Pod](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/).
-The [earlier replacement results](waldorf-2026-12-12.md#pod-replacement) remain
+The [earlier replacement results](cluster-2026-12-12.md#pod-replacement) remain
 useful, but do not establish recovery from SIGKILL.
 
 The harness now prepares a temporary helper in the target Pod's shared process

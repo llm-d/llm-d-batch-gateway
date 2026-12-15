@@ -1,5 +1,5 @@
 {
-  "cluster": "coreweave-waldorf",
+  "cluster": "qualification-cluster",
   "namespace": "wseaton-batch-qual",
   "date_local": "2026-12-12",
   "model": {
@@ -548,7 +548,7 @@
   },
   "recovery": {
     "redis": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "redis",
       "source_commit": "af19a8774d0861f7ff56fe14dbe9fbcd24b84dba",
@@ -736,7 +736,7 @@
       "finished_at": 1797120847.71264
     },
     "sql": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "sql",
       "api_service": "batch-gateway-api",
@@ -892,7 +892,7 @@
   },
   "api_checks": {
     "praxis-upload": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "redis",
       "api_service": "batch-praxis",
@@ -908,7 +908,7 @@
       "finished_at": 1797120726.161984
     },
     "praxis-auth": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "redis",
       "api_service": "batch-praxis",
@@ -923,7 +923,7 @@
       "finished_at": 1797120762.660314
     },
     "envoy-upload": {
-      "context": "coreweave-waldorf",
+      "context": "qualification-cluster",
       "namespace": "wseaton-batch-qual",
       "transport": "redis",
       "api_service": "batch-envoy",

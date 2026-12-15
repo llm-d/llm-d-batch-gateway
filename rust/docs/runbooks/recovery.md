@@ -48,7 +48,7 @@ collector interval plus collection, scrape and evaluation delays; keep sweep
 freshness above the configured GC pass interval. Set the progress threshold above
 legitimate longest inference/finalization pauses and takeover delays; otherwise
 large generations or slow object uploads can look stalled. Unowned time starts
-when a lease expires, not when the old worker dies. The previous Waldorf recovery
+when a lease expires, not when the old worker dies. The previous cluster recovery
 runs included approximately five-minute dispatcher/PostgreSQL recoveries.
 
 All work alerts exclude stale snapshots **per replica before aggregation**.
@@ -63,7 +63,7 @@ file retries, so the file cleanup age alert remains necessary.
 Set these explicitly for the affected release; never rely on the current context:
 
 ```sh
-CTX=coreweave-waldorf
+CTX=qualification-cluster
 NS=wseaton-batch-qual
 RELEASE=batch-gateway
 kubectl --context "$CTX" -n "$NS" get pods -l "app.kubernetes.io/instance=$RELEASE" -o wide

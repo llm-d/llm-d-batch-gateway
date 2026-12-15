@@ -22,7 +22,7 @@ sequenceDiagram
     C->>P: POST /v1/batches + JWT
     P->>P: Verify identity and authorize HTTP request
     P->>A: AuthenticatedIdentity extension
-    A->>D: Lock tenant; check budget; insert batch + reservation
+    A->>D: Lock tenant, check budget, insert batch + reservation
     D-->>A: Commit, or roll back if over budget
     A-->>C: Batch object, or HTTP 429
     W->>D: Claim and read batch
