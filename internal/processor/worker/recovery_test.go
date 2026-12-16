@@ -850,3 +850,116 @@ func TestRecoverJob_ExpiredWriteFails_FallbackToFailed(t *testing.T) {
 
 	assertJobDirRemoved(t, p, jobID, tenantID)
 }
+
+type reEnqueueDB struct {
+	db.BatchProgressDBClient
+	failNextRead bool
+	conflicts    int
+}
+
+func (d *reEnqueueDB) DBGet(ctx context.Context, q *db.BatchQuery, static bool, start, limit int) ([]*db.BatchItem, int, bool, error) {
+	if d.failNextRead {
+		d.failNextRead = false
+		return nil, 0, false, errors.New("verification read failed")
+	}
+	return d.BatchProgressDBClient.DBGet(ctx, q, static, start, limit)
+}
+
+func (d *reEnqueueDB) DBUpdate(ctx context.Context, item *db.BatchItem, expected []byte) error {
+	err := d.BatchProgressDBClient.DBUpdate(ctx, item, expected)
+	if errors.Is(err, db.ErrConflict) {
+		d.conflicts++
+	}
+	return err
+}
+
+type lostReplyPQ struct {
+	db.BatchPriorityQueueClient
+	calls   int
+	enqueue func() error
+}
+
+func (q *lostReplyPQ) PQEnqueue(_ context.Context, task *db.BatchJobPriority) error {
+	q.calls++
+	if task.ProcessorID == "" {
+		return errors.New("empty processor ID")
+	}
+	return q.enqueue()
+}
+
+func TestRecoverJob_ReEnqueueLostReply(t *testing.T) {
+	const jobID, tenantID = "lost-reply", "tenant-1"
+	for _, tc := range []struct {
+		name                              string
+		commit, dequeue, failRead, cancel bool
+		wantStatus                        openai.BatchStatus
+		wantOwner                         string
+		wantEpoch                         int64
+		wantConflicts                     int
+	}{
+		{name: "committed_reply_lost_stays_validating", commit: true,
+			wantStatus: openai.BatchStatusValidating, wantEpoch: 4},
+		{name: "committed_reply_lost_already_dequeued_by_other_processor", commit: true, dequeue: true,
+			wantStatus: openai.BatchStatusInProgress, wantOwner: "other-processor", wantEpoch: 5},
+		{name: "committed_reply_lost_and_verify_read_fails_retry_preserves_batch", commit: true, failRead: true,
+			wantStatus: openai.BatchStatusValidating, wantEpoch: 4, wantConflicts: 1},
+		{name: "uncommitted_enqueue_error_falls_back_to_failed",
+			wantStatus: openai.BatchStatusFailed, wantEpoch: 3},
+		{name: "concurrent_cancel_conflict_still_fails_closed", cancel: true,
+			wantStatus: openai.BatchStatusFailed, wantEpoch: 3, wantConflicts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testLoggerCtx(t)
+			p, client, queue := newRecoveryTestProcessor(t, t.TempDir())
+			seedDBJobWithStatus(t, client, jobID, tenantID, openai.BatchStatusValidating, nil)
+			createJobDir(t, p, jobID, tenantID)
+			item, err := p.poller.fetchJobItemByID(ctx, jobID)
+			if err != nil || item == nil {
+				t.Fatalf("read seed: %v", err)
+			}
+			item.ProcessorID, item.Epoch = p.processorID, 3
+			store := &reEnqueueDB{BatchProgressDBClient: client}
+			pq := &lostReplyPQ{BatchPriorityQueueClient: queue}
+			pq.enqueue = func() error {
+				// Replace the stored row without changing recovery's snapshot.
+				fresh := *item
+				if tc.commit {
+					fresh.ProcessorID = ""
+					fresh.Epoch++
+				}
+				if tc.dequeue {
+					fresh.ProcessorID = "other-processor"
+					fresh.Epoch++
+					fresh.Status, _ = json.Marshal(openai.BatchStatusInfo{Status: openai.BatchStatusInProgress})
+				}
+				if tc.cancel {
+					fresh.Status, _ = json.Marshal(openai.BatchStatusInfo{Status: openai.BatchStatusCancelling})
+				}
+				if err := client.DBStore(ctx, &fresh); err != nil {
+					t.Fatal(err)
+				}
+				if tc.cancel {
+					return db.ErrConflict
+				}
+				store.failNextRead = tc.failRead
+				return errors.New("connection reset by peer")
+			}
+			p.poller = NewPoller(pq, store)
+			p.updater = NewStatusUpdater(store)
+			if err := p.recoverJob(ctx, jobID); err != nil {
+				t.Fatalf("recoverJob: %v", err)
+			}
+			got, err := p.poller.fetchJobItemByID(ctx, jobID)
+			if err != nil || got == nil {
+				t.Fatalf("read recovered row: %v", err)
+			}
+			if status := p.getJobStatus(got); status != tc.wantStatus || got.Epoch != tc.wantEpoch || got.ProcessorID != tc.wantOwner {
+				t.Errorf("got status=%s epoch=%d owner=%q, want %s/%d/%q", status, got.Epoch, got.ProcessorID, tc.wantStatus, tc.wantEpoch, tc.wantOwner)
+			}
+			if pq.calls != 1 || store.conflicts != tc.wantConflicts {
+				t.Errorf("got %d enqueues and %d conflicts, want 1 and %d", pq.calls, store.conflicts, tc.wantConflicts)
+			}
+			assertJobDirRemoved(t, p, jobID, tenantID)
+		})
+	}
+}
