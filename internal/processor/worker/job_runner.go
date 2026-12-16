@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"k8s.io/utils/ptr"
 
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/batchctx"
@@ -242,8 +243,7 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 			// so they cannot overwrite an activated row. The reconciler
 			// requeues an activated row when its lease lapses, and the
 			// pickup finalizes it from its entries.
-			notResumable := false
-			params.jobItem.ExpectedResumable = &notResumable
+			params.jobItem.ExpectedResumable = ptr.To(false)
 		}
 		if errors.Is(err, db.ErrConflict) {
 			// A cancel can move a fresh row out of validating before the
