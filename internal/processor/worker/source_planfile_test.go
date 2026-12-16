@@ -37,8 +37,10 @@ func TestMergeHeaders(t *testing.T) {
 		if _, ok := got[inferenceObjectiveCurrentHeader]; ok {
 			t.Fatal("unexpected current inference objective header")
 		}
-		if _, ok := got[fairnessIDHeader]; ok {
-			t.Fatal("unexpected fairness header")
+		for _, name := range []string{fairnessIDHeader, "x-gateway-inference-fairness-id"} {
+			if _, ok := got[name]; ok {
+				t.Fatalf("unexpected %s", name)
+			}
 		}
 	})
 
@@ -167,8 +169,11 @@ func TestMergeHeaders(t *testing.T) {
 			logger:   logr.Discard(),
 		}
 		h := s.mergeHeaders(nil, "m1")
-		if h[fairnessIDHeader] != "tenant-x" {
-			t.Fatalf("fairness header = %q, want %q", h[fairnessIDHeader], "tenant-x")
+		if got := h["x-llm-d-inference-fairness-id"]; got != "tenant-x" {
+			t.Fatalf("fairness header = %q, want %q", got, "tenant-x")
+		}
+		if got, ok := h["x-gateway-inference-fairness-id"]; ok {
+			t.Fatalf("deprecated fairness header alias = %q, want absent", got)
 		}
 	})
 
@@ -181,8 +186,10 @@ func TestMergeHeaders(t *testing.T) {
 			logger:   logr.Discard(),
 		}
 		h := s.mergeHeaders(nil, "m1")
-		if _, ok := h[fairnessIDHeader]; ok {
-			t.Fatal("fairness header should not be set when SendFairnessHeader=false")
+		for _, name := range []string{fairnessIDHeader, "x-gateway-inference-fairness-id"} {
+			if _, ok := h[name]; ok {
+				t.Fatalf("%s should not be set when SendFairnessHeader=false", name)
+			}
 		}
 	})
 
@@ -194,31 +201,82 @@ func TestMergeHeaders(t *testing.T) {
 			logger: logr.Discard(),
 		}
 		h := s.mergeHeaders(nil, "m1")
-		if _, ok := h[fairnessIDHeader]; ok {
-			t.Fatal("fairness header should not be set when tenantID is empty")
+		for _, name := range []string{fairnessIDHeader, "x-gateway-inference-fairness-id"} {
+			if _, ok := h[name]; ok {
+				t.Fatalf("%s should not be set when tenantID is empty", name)
+			}
 		}
 	})
 
-	t.Run("fairness header honors pass-through value when present", func(t *testing.T) {
-		cfg := config.NewConfig()
-		cfg.SendFairnessHeader = true
-		s := &PlanFileSource{
-			cfg:      cfg,
-			tenantID: "real-tenant",
-			logger:   logr.Discard(),
-		}
-		passThrough := map[string]string{
-			fairnessIDHeader: "stale-value",
-			"x-custom":       "keep-me",
-		}
-		h := s.mergeHeaders(passThrough, "m1")
-		if h[fairnessIDHeader] != "stale-value" {
-			t.Fatalf("fairness header = %q, want pass-through %q", h[fairnessIDHeader], "stale-value")
-		}
-		if h["x-custom"] != "keep-me" {
-			t.Fatal("non-conflicting pass-through header was lost")
-		}
-	})
+	for _, tc := range []struct {
+		name      string
+		forwarded string
+	}{
+		{name: "lowercase", forwarded: fairnessIDHeader},
+		{name: "canonical case", forwarded: "X-Llm-D-Inference-Fairness-Id"},
+		{name: "uppercase", forwarded: "X-LLM-D-INFERENCE-FAIRNESS-ID"},
+	} {
+		t.Run("fairness header honors pass-through value under "+tc.name, func(t *testing.T) {
+			cfg := config.NewConfig()
+			cfg.SendFairnessHeader = true
+			s := &PlanFileSource{
+				cfg:      cfg,
+				tenantID: "real-tenant",
+				logger:   logr.Discard(),
+			}
+			passThrough := map[string]string{
+				tc.forwarded: "caller-tenant",
+				"x-custom":   "keep-me",
+			}
+			h := s.mergeHeaders(passThrough, "m1")
+			if got := h[tc.forwarded]; got != "caller-tenant" {
+				t.Fatalf("%s = %q, want pass-through %q", tc.forwarded, got, "caller-tenant")
+			}
+			if tc.forwarded != fairnessIDHeader {
+				if got, ok := h[fairnessIDHeader]; ok {
+					t.Fatalf("%s = %q, want absent when caller passed %s", fairnessIDHeader, got, tc.forwarded)
+				}
+			}
+			if got, ok := h["x-gateway-inference-fairness-id"]; ok {
+				t.Fatalf("deprecated fairness alias = %q, want absent", got)
+			}
+			if h["x-custom"] != "keep-me" {
+				t.Fatal("non-conflicting pass-through header was lost")
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		forwarded string
+	}{
+		{name: "lowercase", forwarded: "x-gateway-inference-fairness-id"},
+		{name: "canonical case", forwarded: "X-Gateway-Inference-Fairness-Id"},
+	} {
+		t.Run("legacy alias pass-through does not suppress current fairness header under "+tc.name, func(t *testing.T) {
+			cfg := config.NewConfig()
+			cfg.SendFairnessHeader = true
+			s := &PlanFileSource{
+				cfg:      cfg,
+				tenantID: "real-tenant",
+				logger:   logr.Discard(),
+			}
+			passThrough := map[string]string{
+				tc.forwarded: "caller-tenant",
+				"x-custom":   "keep-me",
+			}
+			h := s.mergeHeaders(passThrough, "m1")
+			if got := h[tc.forwarded]; got != "caller-tenant" {
+				t.Fatalf("%s = %q, want pass-through %q", tc.forwarded, got, "caller-tenant")
+			}
+			if got := h[fairnessIDHeader]; got != "real-tenant" {
+				t.Fatalf("%s = %q, want %q", fairnessIDHeader, got, "real-tenant")
+			}
+			if h["x-custom"] != "keep-me" {
+				t.Fatal("non-conflicting pass-through header was lost")
+			}
+		})
+	}
 
 	t.Run("all three headers together", func(t *testing.T) {
 		cfg := config.NewConfig()
@@ -243,8 +301,11 @@ func TestMergeHeaders(t *testing.T) {
 		if h[inferenceObjectiveHeader] != "batch-low-priority" {
 			t.Fatalf("objective = %q, want %q", h[inferenceObjectiveHeader], "batch-low-priority")
 		}
-		if h[fairnessIDHeader] != "tenant-xyz" {
-			t.Fatalf("fairness = %q, want %q", h[fairnessIDHeader], "tenant-xyz")
+		if got := h["x-llm-d-inference-fairness-id"]; got != "tenant-xyz" {
+			t.Fatalf("fairness = %q, want %q", got, "tenant-xyz")
+		}
+		if got, ok := h["x-gateway-inference-fairness-id"]; ok {
+			t.Fatalf("deprecated fairness alias = %q, want absent", got)
 		}
 	})
 }

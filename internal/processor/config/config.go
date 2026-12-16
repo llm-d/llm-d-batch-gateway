@@ -298,8 +298,8 @@ type ProcessorConfig struct {
 	ProgressUpdateInterval time.Duration `yaml:"progress_update_interval"`
 
 	// SendFairnessHeader controls whether the processor sends
-	// x-gateway-inference-fairness-id on inference requests.
-	// false (default) omits the fairness header.
+	// x-llm-d-inference-fairness-id on inference requests.
+	// false (default) does not automatically stamp the fairness header.
 	SendFairnessHeader bool `yaml:"send_fairness_header"`
 
 	// TenantMetadataKey, when set, stores the job's tenant ID under this key
