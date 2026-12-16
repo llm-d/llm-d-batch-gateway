@@ -62,9 +62,9 @@ The demo environment runs the following components in a Kubernetes cluster (kind
 │  ┌──────────▼─────────┐   │   ┌───────▼──────────────────────┐      │
 │  │   PostgreSQL       │   │   │   Redis                      │      │
 │  │                    │   │   │                              │      │
-│  │  • Batch metadata  │   │   │  • Priority queue            │      │
-│  │  • File metadata   │   │   │  • Progress tracking         │      │
-│  │  • Persistent DB   │   │   │  • Event exchange            │      │
+│  │  • Batch metadata  │   │   │  • Async requests            │      │
+│  │  • File metadata   │   │   │  • Async results             │      │
+│  │  • Queue/events    │   │   │  • E2E fixtures              │      │
 │  └────────────────────┘   │   └──────────────────────────────┘      │
 │                           │                                         │
 │           ┌───────────────▼─────────────────────┐                   │
@@ -80,7 +80,7 @@ The demo environment runs the following components in a Kubernetes cluster (kind
 │  │   Model Inference Services                               │       │
 │  │                                                          │       │
 │  │   ┌────────────────────┐       ┌────────────────────┐    │       │
-│  │   │ vLLM Simulator     │       │ vLLM Simulator B   │    │       │
+│  │   │ vllm-vcr           │       │ vllm-vcr B         │    │       │
 │  │   │  (sim-model)       │       │  (sim-model-b)     │    │       │
 │  │   │                    │       │                    │    │       │
 │  │   │ • 50ms TTFT        │       │ • 200ms TTFT       │    │       │
@@ -129,11 +129,13 @@ The demo environment runs the following components in a Kubernetes cluster (kind
 
 **Request Flow:**
 
-1. **Create Batch**: User → API Server → PostgreSQL (metadata) + Redis (queue) + SeaweedFS (input file)
-2. **Process Batch**: Processor polls Redis → reads batch from PostgreSQL → reads input from SeaweedFS → sends requests to vLLM simulators → writes results to SeaweedFS → updates PostgreSQL + Redis
+1. **Create Batch**: User → API Server → PostgreSQL (metadata, priority queue, events) + SeaweedFS (input file)
+2. **Process Batch**: Processor polls the PostgreSQL priority queue → reads batch metadata from PostgreSQL → reads input from SeaweedFS → sends requests to the two vllm-vcr inference backends → writes results to SeaweedFS → updates progress and status in PostgreSQL
 3. **Retrieve Results**: User → API Server → PostgreSQL (batch status) + SeaweedFS (output file)
 4. **Garbage Collection**: GC periodically scans for expired batches and files → deletes from PostgreSQL + SeaweedFS
 5. **Monitor**: All components send traces to Jaeger; metrics exposed on /metrics endpoints, collected by Prometheus, and visualized in Grafana dashboards
+
+Redis is not the Batch Gateway priority queue. The dev deployment installs it for optional llm-d-async request/result queues and dispatcher E2E fixtures.
 
 ## Demo Sequences
 
@@ -172,8 +174,8 @@ validating → in_progress → finalizing → completed
 
 - **File upload**: < 1 second
 - **Batch creation**: < 1 second
-- **Short input file**: ~5-10 seconds (depends on mock simulator settings)
-- **Long input file**: ~15-30 seconds (depends on mock simulator settings)
+- **Short input file**: ~5-10 seconds (depends on vllm-vcr simulated-latency settings)
+- **Long input file**: ~15-30 seconds (depends on vllm-vcr simulated-latency settings)
 
 ## Request Format
 
@@ -201,7 +203,7 @@ Both input files contain inference requests that are interweaved between two mod
 - **sim-model**: Odd-numbered requests (1, 3, 5, ...)
 - **sim-model-b**: Even-numbered requests (2, 4, 6, ...)
 
-Both models are mock simulators configured in the dev deployment to demonstrate multi-model routing.
+Both models are served by vllm-vcr instances configured in the dev deployment to demonstrate multi-model routing.
 
 ## Monitoring
 

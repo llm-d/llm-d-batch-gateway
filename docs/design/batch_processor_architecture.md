@@ -15,7 +15,7 @@ maintaining bounded memory usage and predictable scheduling behavior.
 The current design focuses on:
 -   Preventing memory explosion when processing large input files
 -   Enabling model-aware execution ordering
--   Ensuring fairness across models
+-   Protecting endpoint capacity across models
 -   Remaining deployment-agnostic (independent of GPU topology or
     backend layout)
 -   Maintaining OpenAI-compatible request/response schema parity
@@ -48,11 +48,11 @@ Locality is defined as executing similar work back-to-back to reuse warm state (
 
 -------------------------------------------------------------------
 
-#### 3. Fairness Across Models
+#### 3. Endpoint Capacity Protection
 
--   No model should starve other models
--   Hot models must not monopolize execution capacity
--   Scheduling policy must prevent starvation
+-   Bounded global and per-endpoint concurrency must prevent one dispatch path from overloading the system
+-   Models sharing an endpoint must share that endpoint semaphore
+-   This is not per-model fairness; the processor does not provide a per-model fair scheduler
 
 -------------------------------------------------------------------
 
@@ -93,10 +93,10 @@ Unsupported features must return OpenAI-compatible error responses.
 **Non-Goals (MVP)**
 
 -   GPU placement or resource allocation strategies
--   Cross-job fairness (time-sliced or budget-based scheduling across multiple jobs) is not provided. Jobs are processed in a run-to-completion manner once assigned to a worker. Model-level fairness is achieved via bounded concurrent dispatch with global and per-model concurrency limits using semaphores.
+-   Cross-job fairness (time-sliced or budget-based scheduling across multiple jobs) is not provided. Jobs are processed in a run-to-completion manner once assigned to a worker. Bounded concurrent dispatch protects endpoint capacity with global and per-endpoint semaphore limits; models sharing an endpoint share that endpoint semaphore, and there is no per-model fair scheduler.
 -   Cost-based (token-length-aware) scheduling - cost(expected total tokens: input + max output tokens, expected execution time, GPU compute usage, memory footprint, average latency history) is not considered.
 -   Advanced adaptive scheduling (e.g., latency-aware scheduling, token-cost-aware scheduling, dynamic budget tuning) is not provided. Basic backpressure-based throttling is provided via per-endpoint AIMD concurrency control (429/5xx signals).
--   Assumption (MVP): the priority queue provides exclusive dequeue semantics. Lease/heartbeat-based recovery for worker death is out of scope for MVP.
+-   Worker-death recovery is not an MVP assumption: PostgreSQL ownership leases, checkpointed results, and the GC reconciler recover disrupted batches.
 
 -------------------------------------------------------------------
 
@@ -395,7 +395,7 @@ Execution is a pipeline of concurrent actors connected by channels and orchestra
   - **`AIMDDispatcher`** (optional; sync mode) — the concurrency gate. This is the **only** stage that holds semaphores. It pairs a per-endpoint adaptive semaphore with a global semaphore, acquires a slot before forwarding each request downstream, and releases the slot when the corresponding result returns (also feeding the 429/5xx/capacity-retry signals into the AIMD controller).
   - **`DirectDispatcher`** (leaf; sync mode) — spawns one goroutine per request that calls `client.Generate()` over HTTP and emits the result. It performs no throttling of its own; back-pressure comes entirely from the `AIMDDispatcher` in front of it. (In production the executor always wraps `DirectDispatcher` in an `AIMDDispatcher`, even when adaptive limits are disabled, so fixed per-endpoint + global limits still apply — otherwise dispatch would be unbounded.)
   - **`AsyncDispatcher`** (leaf; async mode) — submits each request to the llm-d-async request queue (fire-and-forget) and records it in a `PendingRequests` map. Results are not read inline: they arrive out-of-band via **`ResultBroadcaster`s** — a separate, long-lived component (one per model/pool, started by the `Processor` and **shared across all jobs**) that continuously watches each pool's result queue via the shared client's `GetResult()` loop and fans every result to all subscribed jobs' `resultCh`. Each job's `AsyncDispatcher` subscribes its `resultCh` while it runs; the collector matches incoming results back to its own pending entries by request ID and drops the rest. This stage holds **no semaphores** — flow control is delegated entirely to the dispatcher's dispatch budget. See [Batch Dispatcher Queue Design — Consumer](batch-dispatcher-queue-design.md#consumer-batch-processor) for the full result-collection mechanics.
-- **Fairness across models** is preserved by the `AIMDDispatcher`: each endpoint is independently bounded by its own AIMD-controlled semaphore, and the shared global semaphore caps total in-flight requests, so no single model can monopolize capacity.
+- **Endpoint load** is bounded by the `AIMDDispatcher`: each endpoint is independently bounded by its own AIMD-controlled semaphore, and the shared global semaphore caps total in-flight requests. Models sharing an endpoint share that endpoint semaphore; this is endpoint protection, not model fairness.
 
 ##### Downstream-aware ordering
 - Plan entries are sorted by `PrefixHash` **during ingestion**, when the plan files are written — not during execution. The execution pipeline reads and dispatches entries in that pre-sorted order without re-sorting.
@@ -461,7 +461,7 @@ sequenceDiagram
 2.  The `RequestSource` emits one `RequestItem` per plan entry, in `PrefixHash`-sorted order, onto `requestCh`.
 3.  The `PreDispatcher` filters parse errors, stamps `SubmittedAt`, records in-flight metrics, and forwards each request to the `AIMDDispatcher`.
 4.  The `AIMDDispatcher` acquires concurrency slots before forwarding each request to the `DirectDispatcher`:
-    - `PerModelMaxConcurrency` (per-endpoint adaptive semaphore, acquired **first**: AIMD-controlled limit per inference endpoint. Models sharing the same endpoint share one semaphore. Protects downstream from too many requests being dumped at once)
+    - `ConcurrencyConfig.PerEndpoint` (per-endpoint adaptive semaphore, acquired **first**: AIMD-controlled limit per inference endpoint. Models sharing the same endpoint share one semaphore. Protects downstream from too many requests being dumped at once)
     - `GlobalConcurrency` (global semaphore, acquired **second**: fixed ceiling for in-flight requests across all workers. Protects system resources from unbounded goroutine growth)
     - **Acquisition order: per-endpoint before global.** This prevents starving other endpoints — if the dispatcher blocks waiting for a global slot, only an endpoint slot is held, not a global one that other endpoints could use. Slots are released when the corresponding result returns.
 5.  The `DirectDispatcher` spawns one goroutine per request that calls `client.Generate()` and emits a `ResultItem`. The `AIMDDispatcher` releases the slots and feeds the status code into the AIMD controller.
@@ -469,7 +469,7 @@ sequenceDiagram
 
 Goals:
 -   Maximize downstream prefix cache efficiency via sorted dispatch order
--   Ensure fairness across models via bounded per-endpoint concurrency
+-   Protect endpoint capacity via bounded per-endpoint concurrency
 -   Prevent system overload via global concurrency cap
 
 **Limitation — PrefixHash grouping (exact match only):**
@@ -496,7 +496,7 @@ These budgets apply to **sync mode** only, and are enforced by the `AIMDDispatch
     - Default: 100
 **Min Concurrency** (`MinConcurrency`): Floor for the per-endpoint AIMD controller. The effective concurrency limit for any single endpoint will never drop below this value.
     - Default: 5
-**Per-Model Concurrency** (`PerModelMaxConcurrency`): Initial and maximum concurrency per inference endpoint. An AIMD (Additive Increase / Multiplicative Decrease) controller adjusts the effective limit within `[MinConcurrency, PerModelMaxConcurrency]` based on 429/5xx backpressure. Models sharing the same endpoint share one AIMD controller. To disable adaptive behavior, set `MinConcurrency = PerModelMaxConcurrency`.
+**Per-Endpoint Concurrency** (`ConcurrencyConfig.PerEndpoint`, `per_endpoint`): Initial and maximum concurrency per inference endpoint. An AIMD (Additive Increase / Multiplicative Decrease) controller adjusts the effective limit within `[ConcurrencyConfig.AIMD.Min, ConcurrencyConfig.PerEndpoint]` based on 429/5xx backpressure. Models sharing the same endpoint share one AIMD controller. To disable adaptive behavior, set `ConcurrencyConfig.AIMD.Min = ConcurrencyConfig.PerEndpoint`.
     - Default: 10
 
 -------------------------------------------------------------------
@@ -663,7 +663,7 @@ The root `"process-batch"` span covers the full job lifecycle (ingestion → exe
 | Span | Parent | Description |
 |------|--------|-------------|
 | `process-batch` | apiserver trace (linked via propagated trace context) | Root span for the entire job lifecycle |
-| `storage.Store` | `process-batch` (during ingestion), `finalize` / `handle-cancelled` / `handle-expired` / `handle-failed` (during terminalization) | File upload to shared storage (S3/filesystem) |
+| `storage.Store` | `process-batch` (during ingestion), `finalize` / `handle-cancelled` / `handle-expired` / `handle-failed` (during terminalization) | File upload to shared storage (filesystem/S3/GCS) |
 | `storage.Retrieve` | `process-batch` (during ingestion) | File download from shared storage |
 | `storage.Delete` | `process-batch` (during cleanup) | File deletion from shared storage |
 | `finalize` | Detached (linked to `process-batch`) | File uploads and final DB status write for completed jobs; uses `DetachedContext` so SIGTERM cannot abort the operation |

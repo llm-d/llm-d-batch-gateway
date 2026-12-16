@@ -155,15 +155,15 @@ func TestRecoverOwnedJobsFencesPreviousEpoch(t *testing.T) {
 	}
 }
 
-func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
+func setupReEnqueueRecovery(t *testing.T, jobID string, epoch int64) (*Processor, *postgresql.PostgresBatchDBClient, *postgresql.PostgresBatchQueueClient, *pgxpool.Pool) {
+	t.Helper()
 	url := os.Getenv("TEST_POSTGRES_URL")
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
 	migratetest.Apply(t, url)
 	ctx := testLoggerCtx(t)
-	const processorID = "processor-cancellation-race"
-	const jobID = "job-cancellation-race"
+	const processorID = "processor-reenqueue"
 
 	cfg := &postgresql.PostgreSQLConfig{Url: url}
 	batchDB, err := postgresql.NewPostgresBatchDBClient(ctx, cfg)
@@ -185,7 +185,7 @@ func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pgxpool: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if _, err := pool.Exec(ctx, "TRUNCATE batch_items CASCADE"); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
@@ -217,11 +217,19 @@ func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
 		BaseIndexes:  api.BaseIndexes{ID: jobID, TenantID: "tenant-1"},
 		BaseContents: api.BaseContents{Status: statusBytes, Spec: specBytes},
 		ProcessorID:  processorID,
+		Epoch:        epoch,
 		Priority:     time.Now().Add(24 * time.Hour).UnixMicro(),
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
+	return p, batchDB, queue, pool
+}
+
+func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
+	const jobID = "job-cancellation-race"
+	ctx := testLoggerCtx(t)
+	p, batchDB, queue, pool := setupReEnqueueRecovery(t, jobID, 0)
 	p.poller = NewPoller(&cancelBeforeEnqueueQueue{
 		BatchPriorityQueueClient: queue,
 		cancel: func(ctx context.Context) error {
@@ -249,5 +257,37 @@ func TestRecoverOwnedJobsCancellationRaceLeavesTerminalRow(t *testing.T) {
 	}
 	if processor != "" && !status.IsTerminal() {
 		t.Fatalf("owned non-terminal row remains: processor_id=%q status=%s", processor, status)
+	}
+}
+
+type lostReplyEnqueueQueue struct {
+	api.BatchPriorityQueueClient
+	calls int
+}
+
+func (q *lostReplyEnqueueQueue) PQEnqueue(ctx context.Context, task *api.BatchJobPriority) error {
+	q.calls++
+	if err := q.BatchPriorityQueueClient.PQEnqueue(ctx, task); err != nil {
+		return err
+	}
+	return errors.New("connection reset by peer")
+}
+
+func TestRecoverOwnedJobsReEnqueueLostReply(t *testing.T) {
+	const jobID = "job-lost-reply"
+	ctx := testLoggerCtx(t)
+	p, batchDB, queue, _ := setupReEnqueueRecovery(t, jobID, 2)
+	lost := &lostReplyEnqueueQueue{BatchPriorityQueueClient: queue}
+	p.poller = NewPoller(lost, batchDB)
+	if err := p.recoverOwnedJobs(ctx); err != nil {
+		t.Fatalf("recoverOwnedJobs: %v", err)
+	}
+	item, err := p.poller.fetchJobItemByID(ctx, jobID)
+	if err != nil || item == nil {
+		t.Fatalf("read recovered job: %v", err)
+	}
+	// Claim and re-enqueue each advance the epoch once.
+	if status := p.getJobStatus(item); status != openai.BatchStatusValidating || item.ProcessorID != "" || item.Epoch != 4 || lost.calls != 1 {
+		t.Fatalf("status=%s owner=%q epoch=%d enqueues=%d", status, item.ProcessorID, item.Epoch, lost.calls)
 	}
 }

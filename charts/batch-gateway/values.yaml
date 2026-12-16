@@ -456,6 +456,9 @@ processor:
       # Ownership lease an activated batch holds in Postgres; the owner
       # renews it at half this interval.
       leaseDuration: "5m"
+      # How long a resumed batch waits for a claimed in-flight result on the
+      # previous processor’s route before resubmitting that request.
+      recoveryWindow: "5m"
       # Bounds the parallel result checkpoints (one object-store PUT plus
       # entry commits each) within one batch. A processor runs up to
       # numWorkers batches, so it can hold numWorkers × checkpointConcurrency
@@ -543,12 +546,12 @@ processor:
     #       resultQueueName: "llm-d-async:results:pool-b"    # optional: explicit result queue base
     defaultOutputExpirationSeconds: 7776000  # 90 days
     progressUpdateInterval: "15s"  # Throttle interval for DB progress updates
-    # Whether to send x-gateway-inference-fairness-id on inference requests.
-    # false (default) omits the header entirely.
+    # Whether to send x-llm-d-inference-fairness-id on inference requests.
+    # false (default) does not automatically stamp the fairness header.
     sendFairnessHeader: false
     # Metadata key under which the processor stores the job's tenant ID on
     # async inference requests, so llm-d-async quota gates can tell tenants
-    # apart (redis-quota; sql-quota is on llm-d-async main, not yet released).
+    # apart (redis-quota or sql-quota).
     # Use "userid" to match their default attribute. Must not be traceparent
     # or tracestate. Empty (default) omits it.
     tenantMetadataKey: ""
