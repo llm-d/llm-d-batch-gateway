@@ -578,8 +578,8 @@ processor:
     #       resultQueueName: "llm-d-async:results:pool-b"    # optional: explicit result queue base
     defaultOutputExpirationSeconds: 7776000  # 90 days
     progressUpdateInterval: "15s"  # Throttle interval for DB progress updates
-    # Whether to send x-gateway-inference-fairness-id on inference requests.
-    # false (default) omits the header entirely.
+    # Whether to send x-llm-d-inference-fairness-id on inference requests.
+    # false (default) does not automatically stamp the fairness header.
     sendFairnessHeader: false
     # Metadata key under which the processor stores the job's tenant ID on
     # async inference requests, so llm-d-async quota gates can tell tenants
