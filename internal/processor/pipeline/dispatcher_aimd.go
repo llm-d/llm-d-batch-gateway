@@ -50,6 +50,15 @@ func NewAIMDDispatcher(
 	}, nil
 }
 
+// WithGlobalSemaphore replaces the dispatcher's private global semaphore
+// with a shared one. Build a dispatcher per job, but hand every dispatcher
+// the processor-wide semaphore so concurrency.global stays a ceiling across
+// all jobs, as documented, instead of a per-job budget.
+func (d *AIMDDispatcher) WithGlobalSemaphore(sem semaphore.Semaphore) *AIMDDispatcher {
+	d.globalSem = sem
+	return d
+}
+
 func (d *AIMDDispatcher) Run(ctx context.Context, requestCh <-chan RequestItem, resultCh chan<- ResultItem) error {
 	delegateRequestCh := make(chan RequestItem)
 	delegateResultCh := make(chan ResultItem)
