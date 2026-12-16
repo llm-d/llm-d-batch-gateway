@@ -163,8 +163,8 @@ default_output_expiration_seconds: 7776000  # 90 days
 # Interval between intermediate progress updates in PostgreSQL.
 progress_update_interval: "15s"
 
-# Whether to send x-gateway-inference-fairness-id on inference requests.
-# false (default) omits the fairness header entirely.
+# Whether to send x-llm-d-inference-fairness-id on inference requests.
+# false (default) does not automatically stamp the fairness header.
 send_fairness_header: false
 
 # Metadata key under which the job's tenant ID is stored on async inference

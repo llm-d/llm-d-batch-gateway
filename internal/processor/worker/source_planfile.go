@@ -406,10 +406,19 @@ func (s *PlanFileSource) mergeHeaders(headers map[string]string, modelID string)
 	}
 
 	if s.cfg.SendFairnessHeader && s.tenantID != "" {
-		if _, exists := headers[fairnessIDHeader]; !exists {
+		if !hasHeaderFold(headers, fairnessIDHeader) {
 			headers[fairnessIDHeader] = s.tenantID
 		}
 	}
 
 	return headers
+}
+
+func hasHeaderFold(headers map[string]string, name string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
