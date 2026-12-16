@@ -485,6 +485,9 @@ multipartParts:
 	fileWriterDone = true
 	committedMeta, commitErr := fileWriter.Commit(ctx)
 	if commitErr != nil {
+		// storageName is unique to this request, so ErrFileExists comes from a
+		// retry of this upload's own write; let the deferred cleanup delete it.
+		stored = errors.Is(commitErr, fsapi.ErrFileExists)
 		writeStoreError(commitErr)
 		return
 	}
