@@ -286,3 +286,39 @@ initContainers:
   {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+Update strategy of a Deployment or StatefulSet: .strategy from the values
+merged over .default, so a release whose values predate the key or set only
+part of it (helm upgrade --reuse-values) still gets a complete strategy.
+Set rollingUpdate explicitly so server-side apply owns the fields and can
+remove them on a later switch to Recreate or OnDelete.
+*/}}
+{{- define "batch-gateway.updateStrategy" -}}
+{{- $strategy := mergeOverwrite (deepCopy .default) (.strategy | default dict) -}}
+type: {{ $strategy.type }}
+{{- if eq $strategy.type "RollingUpdate" }}
+{{- with $strategy.rollingUpdate }}
+rollingUpdate:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Seconds in a duration written in whole hours, minutes and seconds, such as
+"30s", "2m" or "1m30s". Empty for any other form: the caller skips its check
+and the processor validates the value when it starts.
+*/}}
+{{- define "batch-gateway.durationSeconds" -}}
+{{- $d := toString . -}}
+{{- if regexMatch "^([0-9]+[hms])+$" $d -}}
+{{- $unit := dict "h" 3600 "m" 60 "s" 1 -}}
+{{- $total := 0 -}}
+{{- range regexFindAll "[0-9]+[hms]" $d -1 -}}
+{{- $n := regexFind "^[0-9]+" . -}}
+{{- $total = add $total (mul (atoi $n) (get $unit (trimPrefix $n .))) -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
+{{- end -}}
