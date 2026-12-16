@@ -1,0 +1,78 @@
+# Standard llm-d release entry point: publishes from a v*.*.* tag created via
+# scripts/generate-release.sh,
+# or rehearses an immutable release plan through the manual dry-run entry point.
+# Builds multi-arch binaries (.tar.gz), builds and pushes Docker images, packages and
+# publishes the Helm chart to GHCR, then creates the GitHub Release with generated notes.
+# Docker images are built before the Helm chart so image references are always resolvable.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to rehearse (for example, v1.2.0-rc.1)'
+        required: true
+        type: string
+      source_sha:
+        description: 'Exact 40-character Batch Gateway source SHA from the release plan'
+        required: true
+        type: string
+      plan_sha256:
+        description: 'SHA-256 identity of the immutable llm-d release plan'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and verify without pushing or publishing'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batch-gateway-release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish-tag:
+    name: Publish tagged release
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      repository: ${{ github.repository }}
+      version: ${{ github.ref_name }}
+      source_sha: ${{ github.sha }}
+      dry_run: false
+
+  dry-run:
+    name: Rehearse planned release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      repository: ${{ github.repository }}
+      version: ${{ inputs.version }}
+      source_sha: ${{ inputs.source_sha }}
+      plan_sha256: ${{ inputs.plan_sha256 }}
+      dry_run: true
+
+  reject-manual-publish:
+    name: Reject manual publishing
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce tag-only publishing
+        run: |
+          echo '::error::Manual publishing is disabled. Push an approved release tag.'
+          exit 1
