@@ -692,7 +692,7 @@ func sameStringMap(a, b map[string]string) bool {
 
 // TestDispatcherSQL runs the hard-kill scenario on llm-d-async's SQL
 // transport. It needs a deployment from
-// ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy.
+// DISPATCHER_TRANSPORT=sql make dev-deploy.
 func TestDispatcherSQL(t *testing.T) {
 	if !detectDispatcherDeployed(t) {
 		t.Skip("skipping: dispatcher not deployed")

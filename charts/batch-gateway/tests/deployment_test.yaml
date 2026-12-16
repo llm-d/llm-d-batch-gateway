@@ -9,6 +9,9 @@ templates:
 # Required: fs file client (the default) needs a pvcName to pass template validation.
 set:
   global.fileClient.fs.pvcName: "test-pvc"
+  processor.config.asyncDispatch.models:
+    test-model:
+      inferencePoolName: test-pool
 tests:
   - it: should render apiserver Deployment
     asserts:

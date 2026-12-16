@@ -1,6 +1,5 @@
 processor:
   config:
-    dispatchMode: sync
     concurrency:
       global: 200
       perEndpoint: 100

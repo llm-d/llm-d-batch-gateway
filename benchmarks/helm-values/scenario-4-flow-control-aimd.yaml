@@ -13,7 +13,6 @@
 # CRDs and Router overlay are deployed by setup.sh.
 processor:
   config:
-    dispatchMode: sync
     concurrency:
       global: 60
       perEndpoint: 30

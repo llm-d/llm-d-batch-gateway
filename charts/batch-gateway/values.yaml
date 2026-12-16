@@ -394,30 +394,8 @@ processor:
     # An explicit [] disables extensions for this component.
     extraEndpoints: null
     concurrency:
-      # Fixed ceiling for total in-flight requests across all endpoints.
-      # When AIMD is enabled, per-endpoint limits self-regulate via backpressure,
-      # so this mostly acts as a burst ceiling. Size it high enough to avoid being
-      # the first bottleneck (e.g., perEndpoint × expected_endpoint_count × 2).
-      global: 100
-      # Initial (and maximum) concurrency per inference endpoint. Sizing depends
-      # on what sits behind the endpoint URL:
-      #   - Single vLLM instance: 10–20 is reasonable
-      #   - Router EPP pool routing to N replicas: can be much higher (e.g., 20 × N)
-      # With AIMD enabled, starting high is safer — AIMD backs off quickly on 429s
-      # but recovers slowly at +additiveIncrease per window.
-      perEndpoint: 10
       recovery: 5            # Max concurrent job recoveries during startup
-      aimd:
-        enabled: true        # Set to false to disable adaptive concurrency
-        # AIMD floor per endpoint — even under sustained 429s, AIMD will never
-        # reduce concurrency below this value. The endpoint always keeps at
-        # least this many requests in flight.
-        # Too high: AIMD cannot back off enough when the backend is genuinely
-        # overloaded. Too low: a few 429s starve the endpoint and recovery is
-        # very slow at +additiveIncrease per window.
-        min: 5
-        backoffFactor: 0.5   # Multiplicative decrease on 429/5xx
-        additiveIncrease: 1  # Slots added per successful window
+      # Async dispatch pacing is owned by llm-d-async.
     queueTimeBucket:
       start: 0.1
       factor: 2
@@ -433,9 +411,6 @@ processor:
     terminateOnObservabilityFailure: false
     shutdownTimeout: "30s"
     workDir: "/var/lib/batch-gateway/processor"
-    # Dispatch mode: "sync" (default) sends requests directly to an inference
-    # gateway over HTTP; "async" queues requests for llm-d-async.
-    dispatchMode: "sync"
     asyncDispatch:
       # Supported transports: "redis-sortedset" and "sql". The SQL transport
       # uses the shared PostgreSQL database configured by db_client.
@@ -450,8 +425,7 @@ processor:
         - "storage.googleapis.com"
       models: {}
 
-    # Resumable pipeline tunables — every batch runs resumably, so there is
-    # no enabled flag; dispatchMode only selects the request transport.
+    # Resumable pipeline tunables. Every batch uses this pipeline.
     resumable:
       # Ownership lease an activated batch holds in Postgres; the owner
       # renews it at half this interval.
@@ -477,57 +451,8 @@ processor:
       # Budget for one resumable finalization attempt.
       finalizeTimeout: "30m"
 
-    # Sync mode: configure exactly one of globalInferenceGateway or modelGateways.
-    # The processor rejects sync config if neither or both are set.
-    #
-    # globalInferenceGateway routes ALL inference requests to a single endpoint,
-    # regardless of model name. Use this for MaaS / multi-model platforms or
-    # LoRA-only deployments where all adapters share a single vLLM instance.
-    # Mutually exclusive with modelGateways — the processor rejects config with both set.
-    # globalInferenceGateway:
-    #   url: "http://inference-gateway:8000"
-    #   inferenceObjective: ""        # InferenceObjective CRD name for the x-llm-d-inference-objective header
-    #   requestTimeout: "5m"
-    #   maxRetries: 3
-    #   initialBackoff: "1s"
-    #   maxBackoff: "60s"
-    #   tlsInsecureSkipVerify: false   # testing only; prefer tlsCaCertFile for private CAs
-    #   tlsCaCertFile: ""             # in-container path; mount PEM via processor.volumes / volumeMounts
-    #   tlsClientCertFile: ""         # mTLS client cert PEM path (set with tlsClientKeyFile)
-    #   tlsClientKeyFile: ""          # mTLS client key PEM path
-
-    # modelGateways maps specific model names to gateway configs.
-    # Only models listed here are routed; unlisted models get a request-level error.
-    # Either globalInferenceGateway or modelGateways must be configured.
-    # Each entry may set inferenceObjective to specify the InferenceObjective CRD name
-    # for the x-llm-d-inference-objective header. This enables multi-pool deployments
-    # where each model routes through a separate InferencePool with its own priority band.
-    # modelGateways:
-    #   "llama-3":
-    #     url: "http://epp-a:8081"
-    #     inferenceObjective: "batch-sheddable-a"   # references EPP pool A
-    #     requestTimeout: "5m"
-    #     maxRetries: 3
-    #     initialBackoff: "1s"
-    #     maxBackoff: "60s"
-    #     tlsInsecureSkipVerify: false
-    #     tlsCaCertFile: ""
-    #     tlsClientCertFile: ""
-    #     tlsClientKeyFile: ""
-    #   "mistral":
-    #     url: "http://epp-b:8081"
-    #     inferenceObjective: "batch-sheddable-b"   # references EPP pool B
-    #     requestTimeout: "2m"
-    #     maxRetries: 1
-    # How modelGateways lookup keys are derived from a request model ID.
-    # Set to "tenant" to scope lookups by the persisted job tenant ID; then
-    # configure keys as "<tenantID>/<modelID>". The forwarded request body keeps
-    # its original model ID so the runtime still receives its served model name.
-    # Empty keeps bare-model lookups. Additional methods may be added later.
-    routeKeyMethod: ""
-
-    # Async mode: configure asyncDispatch.models instead of the sync gateway
-    # fields above. Each model maps to a Redis sorted-set or SQL inference pool.
+    # Configure asyncDispatch.models. Each model maps to a Redis sorted-set or
+    # SQL inference pool.
     # Queue base names can be set explicitly; when omitted they are derived from
     # inferencePoolName (deprecated — set explicit names for new deployments).
     # The Processor appends its replica identity to each result queue base name.

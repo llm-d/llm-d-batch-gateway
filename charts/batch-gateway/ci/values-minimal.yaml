@@ -4,3 +4,10 @@ global:
   fileClient:
     fs:
       pvcName: "batch-data"
+
+processor:
+  config:
+    asyncDispatch:
+      models:
+        lint-model:
+          inferencePoolName: "lint-pool"

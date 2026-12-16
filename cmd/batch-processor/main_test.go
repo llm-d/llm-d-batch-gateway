@@ -14,7 +14,4 @@ func TestBundledConfigValid(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
-	if cfg.DispatchMode != config.DispatchModeSync {
-		t.Fatalf("DispatchMode = %q, want %q", cfg.DispatchMode, config.DispatchModeSync)
-	}
 }

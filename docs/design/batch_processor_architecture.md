@@ -1,7 +1,7 @@
 # Batch Processor Design
 
--   **Revision**: 10
--   **Last Updated**: 2026-10-14
+-   **Revision**: 11
+-   **Last Updated**: 2026-12-14
 
 -------------------------------------------------------------------
 
@@ -93,10 +93,10 @@ Unsupported features must return OpenAI-compatible error responses.
 **Non-Goals (MVP)**
 
 -   GPU placement or resource allocation strategies
--   Cross-job fairness (time-sliced or budget-based scheduling across multiple jobs) is not provided. Jobs are processed in a run-to-completion manner once assigned to a worker. Bounded concurrent dispatch protects endpoint capacity with global and per-endpoint semaphore limits; models sharing an endpoint share that endpoint semaphore, and there is no per-model fair scheduler.
+-   Cross-job fairness (time-sliced or budget-based scheduling across multiple jobs) is not provided. Jobs are processed in a run-to-completion manner once assigned to a worker. Inference pacing is delegated to llm-d-async dispatch budgets and Router flow control.
 -   Cost-based (token-length-aware) scheduling - cost(expected total tokens: input + max output tokens, expected execution time, GPU compute usage, memory footprint, average latency history) is not considered.
--   Advanced adaptive scheduling (e.g., latency-aware scheduling, token-cost-aware scheduling, dynamic budget tuning) is not provided. Basic backpressure-based throttling is provided via per-endpoint AIMD concurrency control (429/5xx signals).
--   Worker-death recovery is not an MVP assumption: PostgreSQL ownership leases, checkpointed results, and the GC reconciler recover disrupted batches.
+-   Advanced adaptive scheduling (e.g., latency-aware scheduling, token-cost-aware scheduling, dynamic budget tuning) is not provided by the Batch Processor. Downstream dispatch budgets provide backpressure-aware pacing.
+-   Worker-death recovery is handled by PostgreSQL ownership leases, checkpointed results, and the GC reconciler.
 
 -------------------------------------------------------------------
 
@@ -111,11 +111,18 @@ When the processor starts, `recoverStaleJobs` scans the local work directory for
 -   `validating`: re-enqueue (ingestion had not started). If SLO expired, mark as `expired` (no output files exist at this stage). If re-enqueue fails, mark as `failed`.
 -   Other terminal states: clean up the directory only.
 
-After recovery, stale directories are removed. This path applies to the sync pipeline's local output files; in async dispatch mode, results are checkpointed to object storage as they arrive, so recovery resumes from checkpoints instead of restarting from scratch.
+After recovery, stale directories are removed. Results are checkpointed to object
+storage as they arrive, so recovery resumes from checkpoints instead of
+restarting from scratch.
 
 The `batch_startup_recovery_total{status,action}` metric tracks recovery outcomes for operational visibility.
 
-When `dispatch_mode` is `async`, every batch runs on the **resumable pipeline**: per-request results are checkpointed to object storage, batch ownership is a fenced lease in PostgreSQL, and the batch-gc reconciler requeues disrupted batches so any processor resumes them from their checkpoints — no single-replica or `numWorkers=1` restriction. See [Resumable Batch Jobs Design](resumable-jobs.md) for the semantics, topology rules, and operational notes.
+Every batch runs on the **resumable pipeline**: per-request results are
+checkpointed to object storage, batch ownership is a fenced lease in
+PostgreSQL, and the batch-gc reconciler requeues disrupted batches so any
+processor resumes them from their checkpoints — no single-replica or
+`numWorkers=1` restriction. See [Resumable Batch Jobs Design](resumable-jobs.md)
+for the semantics, topology rules, and operational notes.
 
 --------------------------------------------------------------------
 ### High-Level Architecture
@@ -146,7 +153,7 @@ flowchart TD
     subgraph phase2 ["Execution"]
         direction TB
         source["RequestSource: read plan entry + input line → RequestItem"]
-        source --> dispatch["Dispatcher chain: gate, then dispatch (HTTP or async queue)"]
+        source --> dispatch["Dispatcher chain: enqueue to llm-d-async queue"]
         dispatch --> collect["ResultCollector: write result to output.jsonl or error.jsonl"]
     end
 
@@ -183,7 +190,7 @@ flowchart TD
 Execution runs as a **channel-based pipeline** of concurrent actors, orchestrated by a `JobExecutor` (see [Execution](#execution) below): a single request source feeds a composable dispatcher chain that emits results to a collector.
 
 1.  A single `RequestSource` reads plan entries (in `PrefixHash`-sorted order), reads each input line at the recorded offset, parses it, and emits a `RequestItem` onto the request channel
-2.  A dispatcher chain gates and dispatches each request — either directly over HTTP (**sync** mode) or by enqueuing to the llm-d-async request queue (**async** mode) — and emits a `ResultItem` onto the result channel
+2.  The dispatcher chain enqueues each request to the llm-d-async request queue and emits a `ResultItem` onto the result channel
 3.  A `ResultCollector` writes each response to `output.jsonl` (success) or `error.jsonl` (inference error) and updates progress counters
 4.  If interrupted (SLO expiry, cancel, system error): the dispatcher chain drains undispatched entries as error results with the appropriate error code, the collector flushes writers, and the executor returns partial counts
 
@@ -390,12 +397,10 @@ Execution is a pipeline of concurrent actors connected by channels and orchestra
 
 **Scheduling semantics:**
 - A single `RequestSource` (`PlanFileSource`) reads the per-model plan files sequentially and emits one `RequestItem` per entry onto `requestCh`. There is no per-model goroutine and no central round-robin scheduler — the source is a single producer. The source does **not** sort: it emits entries in the order they already appear in the plan files (sorted by `PrefixHash` at ingestion time — see [Downstream-aware ordering](#downstream-aware-ordering) below).
-- Concurrency is introduced in the **dispatch stage**, not at the source. The dispatcher is a composable chain (`RequestDispatcher`); each stage reads `RequestItem` values and writes `ResultItem` values, optionally delegating to a downstream dispatcher. **Only the leaf dispatcher is required** — it terminates the chain and actually dispatches the request (`DirectDispatcher` for sync, `AsyncDispatcher` for async). The other stages (`PreDispatcher`, `AIMDDispatcher`) are **optional** wrappers, composed in as needed; the leaf can run on its own (as it does in tests):
-  - **`PreDispatcher`** (optional) — cross-cutting concerns shared by all backends: filters out parse errors (emitting them as error results), stamps `SubmittedAt`, increments in-flight metrics, and drains remaining requests as errors when the context is cancelled.
-  - **`AIMDDispatcher`** (optional; sync mode) — the concurrency gate. This is the **only** stage that holds semaphores. It pairs a per-endpoint adaptive semaphore with a global semaphore, acquires a slot before forwarding each request downstream, and releases the slot when the corresponding result returns (also feeding the 429/5xx/capacity-retry signals into the AIMD controller).
-  - **`DirectDispatcher`** (leaf; sync mode) — spawns one goroutine per request that calls `client.Generate()` over HTTP and emits the result. It performs no throttling of its own; back-pressure comes entirely from the `AIMDDispatcher` in front of it. (In production the executor always wraps `DirectDispatcher` in an `AIMDDispatcher`, even when adaptive limits are disabled, so fixed per-endpoint + global limits still apply — otherwise dispatch would be unbounded.)
-  - **`AsyncDispatcher`** (leaf; async mode) — submits each request to the llm-d-async request queue (fire-and-forget) and records it in a `PendingRequests` map. Results are not read inline: they arrive out-of-band via **`ResultBroadcaster`s** — a separate, long-lived component (one per model/pool, started by the `Processor` and **shared across all jobs**) that continuously watches each pool's result queue via the shared client's `GetResult()` loop and fans every result to all subscribed jobs' `resultCh`. Each job's `AsyncDispatcher` subscribes its `resultCh` while it runs; the collector matches incoming results back to its own pending entries by request ID and drops the rest. This stage holds **no semaphores** — flow control is delegated entirely to the dispatcher's dispatch budget. See [Batch Dispatcher Queue Design — Consumer](batch-dispatcher-queue-design.md#consumer-batch-processor) for the full result-collection mechanics.
-- **Endpoint load** is bounded by the `AIMDDispatcher`: each endpoint is independently bounded by its own AIMD-controlled semaphore, and the shared global semaphore caps total in-flight requests. Models sharing an endpoint share that endpoint semaphore; this is endpoint protection, not model fairness.
+- Concurrency is introduced in the **dispatch stage**, not at the source. The dispatcher chain uses `PreDispatcher` for shared request handling and `AsyncDispatcher` as its leaf. `AsyncDispatcher` submits each request to the llm-d-async request queue and records it in a `PendingRequests` map. Results arrive through long-lived `ResultBroadcaster`s`, one per model/pool, shared across jobs, and are matched back by request ID. Flow control is delegated to the dispatcher's dispatch budget.
+- llm-d-async dispatch gates and llm-d-router flow control protect the inference endpoint.
+- Concurrency is introduced in the **dispatch stage**, not at the source. The dispatcher chain uses `PreDispatcher` for shared request handling and `AsyncDispatcher` as its leaf. `AsyncDispatcher` submits each request to the llm-d-async request queue and records it in a `PendingRequests` map. Results arrive through long-lived `ResultBroadcaster`s`, one per model/pool, shared across jobs, and are matched back by request ID. Flow control is delegated to the dispatcher's dispatch budget.
+- llm-d-async dispatch gates and llm-d-router flow control protect the inference endpoint.
 
 ##### Downstream-aware ordering
 - Plan entries are sorted by `PrefixHash` **during ingestion**, when the plan files are written — not during execution. The execution pipeline reads and dispatches entries in that pre-sorted order without re-sorting.
@@ -406,20 +411,13 @@ Execution is a pipeline of concurrent actors connected by channels and orchestra
 flowchart LR
     src["RequestSource<br/>(PlanFileSource)<br/>read plan entry + input line"]
     pre["PreDispatcher<br/>parse-error filter,<br/>SubmittedAt, inflight metrics,<br/>drain-on-cancel"]
-    gate{"dispatch_mode"}
-    aimd["AIMDDispatcher<br/>per-endpoint + global<br/>semaphores (gate)"]
-    direct["DirectDispatcher<br/>goroutine per request<br/>→ client.Generate()"]
     async["AsyncDispatcher<br/>fire-and-forget<br/>queue submit"]
     bcast["ResultBroadcaster<br/>GetResult() loop"]
     coll["ResultCollector<br/>write output.jsonl / error.jsonl,<br/>record progress"]
     tracker["ProgressTracker<br/>throttled status pushes"]
 
     src -->|requestCh| pre
-    pre --> gate
-    gate -->|sync| aimd
-    aimd --> direct
-    direct -->|resultCh| coll
-    gate -->|async| async
+    pre --> async
     async -.->|llm-d-async queues| bcast
     bcast -->|resultCh| coll
     coll --> tracker
@@ -430,10 +428,9 @@ flowchart LR
 sequenceDiagram
     participant S as RequestSource
     participant P as PreDispatcher
-    participant A as AIMDDispatcher
-    participant ES as EndpointSemaphore
-    participant GS as GlobalSemaphore
-    participant D as DirectDispatcher
+    participant A as AsyncDispatcher
+    participant Q as RequestQueue
+    participant D as llm-d-async
     participant B as Inference Backend
     participant C as ResultCollector
 
@@ -441,36 +438,28 @@ sequenceDiagram
         S->>P: RequestItem (requestCh)
         P->>P: filter parse errors, stamp SubmittedAt, inc inflight
         P->>A: forward RequestItem
-        A->>ES: Acquire endpoint slot
-        A->>GS: Acquire global slot
-        A->>D: forward RequestItem
-        activate D
-        D->>B: POST inference request (one goroutine per request)
+        A->>Q: enqueue request
+        Q->>D: request
+        D->>B: POST inference request
         B-->>D: Return response
-        D->>A: ResultItem
-        deactivate D
-        A->>ES: Release endpoint slot
-        A->>GS: Release global slot
+        D-->>Q: publish result
+        Q-->>A: result by request ID
         A->>C: forward ResultItem (resultCh)
         C->>C: write output.jsonl / error.jsonl, record progress
     end
 ```
 
-###### Algorithm (sync mode):
+###### Algorithm (async mode):
 1.  The `JobExecutor` creates `requestCh` and `resultCh` and starts the source, dispatcher chain, and collector under an `errgroup`.
 2.  The `RequestSource` emits one `RequestItem` per plan entry, in `PrefixHash`-sorted order, onto `requestCh`.
-3.  The `PreDispatcher` filters parse errors, stamps `SubmittedAt`, records in-flight metrics, and forwards each request to the `AIMDDispatcher`.
-4.  The `AIMDDispatcher` acquires concurrency slots before forwarding each request to the `DirectDispatcher`:
-    - `ConcurrencyConfig.PerEndpoint` (per-endpoint adaptive semaphore, acquired **first**: AIMD-controlled limit per inference endpoint. Models sharing the same endpoint share one semaphore. Protects downstream from too many requests being dumped at once)
-    - `GlobalConcurrency` (global semaphore, acquired **second**: fixed ceiling for in-flight requests across all workers. Protects system resources from unbounded goroutine growth)
-    - **Acquisition order: per-endpoint before global.** This prevents starving other endpoints — if the dispatcher blocks waiting for a global slot, only an endpoint slot is held, not a global one that other endpoints could use. Slots are released when the corresponding result returns.
-5.  The `DirectDispatcher` spawns one goroutine per request that calls `client.Generate()` and emits a `ResultItem`. The `AIMDDispatcher` releases the slots and feeds the status code into the AIMD controller.
-6.  The `ResultCollector` drains `resultCh`, writes each result, and records progress; when `resultCh` closes it flushes and returns.
+3.  The `PreDispatcher` filters parse errors, stamps `SubmittedAt`, records in-flight metrics, and forwards each request to the `AsyncDispatcher`.
+4.  The `AsyncDispatcher` submits the request to the llm-d-async request queue and stores its stable request ID in `PendingRequests`.
+5.  A shared `ResultBroadcaster` receives the result from the matching result queue and routes it to the job that owns the request ID.
+6.  The `ResultCollector` checkpoints the result, records progress, and acknowledges the durable result delivery.
 
 Goals:
 -   Maximize downstream prefix cache efficiency via sorted dispatch order
--   Protect endpoint capacity via bounded per-endpoint concurrency
--   Prevent system overload via global concurrency cap
+-   Delegate inference pacing to llm-d-async and Router flow control
 
 **Limitation — PrefixHash grouping (exact match only):**
 
@@ -488,16 +477,11 @@ A potential improvement is to sort by the system prompt string lexicographically
 
 -------------------------------------------------------------------
 
-###### Concurrency Budget Terms
+###### Historical local concurrency settings
 
-These budgets apply to **sync mode** only, and are enforced by the `AIMDDispatcher` stage of the dispatch chain (the sole holder of semaphores). In async mode there are no local concurrency budgets — flow control is delegated to the llm-d-async dispatch budget.
-
-**Global Concurrency** (`GlobalConcurrency`): Fixed ceiling for total in-flight inference calls across all workers and endpoints.
-    - Default: 100
-**Min Concurrency** (`MinConcurrency`): Floor for the per-endpoint AIMD controller. The effective concurrency limit for any single endpoint will never drop below this value.
-    - Default: 5
-**Per-Endpoint Concurrency** (`ConcurrencyConfig.PerEndpoint`, `per_endpoint`): Initial and maximum concurrency per inference endpoint. An AIMD (Additive Increase / Multiplicative Decrease) controller adjusts the effective limit within `[ConcurrencyConfig.AIMD.Min, ConcurrencyConfig.PerEndpoint]` based on 429/5xx backpressure. Models sharing the same endpoint share one AIMD controller. To disable adaptive behavior, set `ConcurrencyConfig.AIMD.Min = ConcurrencyConfig.PerEndpoint`.
-    - Default: 10
+These settings belonged to the removed synchronous dispatcher. They are not
+used by the async-only processor; inference pacing is delegated to the
+llm-d-async dispatch budget.
 
 -------------------------------------------------------------------
 
@@ -541,46 +525,25 @@ Approaches:
 #### Dispatcher chain (`RequestDispatcher`)
 Composable chain; only the leaf is required.
 -   `PreDispatcher` (optional): filter parse errors, stamp `SubmittedAt`, record in-flight metrics, drain-on-cancel
--   `AIMDDispatcher` (optional, sync): global (fixed) and per-endpoint (AIMD-controlled) concurrency control via semaphores — the only stage holding semaphores
--   `DirectDispatcher` (leaf, sync): resolve the inference client via `GatewayResolver`, call the backend (one goroutine per request), emit `ResultItem`
--   `AsyncDispatcher` (leaf, async): submit to the llm-d-async request queue, track in `PendingRequests`; results arrive via `ResultBroadcaster`s
+-   `AsyncDispatcher` (leaf): submit to the llm-d-async request queue, track in `PendingRequests`; results arrive via `ResultBroadcaster`s
 
 ###### Gateway Routing
-The processor supports two mutually exclusive gateway modes. Exactly one must be configured; `Validate()` enforces this at startup.
-
-**Global mode** routes all inference requests to a single endpoint, regardless of model name. Use this for MaaS platforms, multi-model gateways, or LoRA-only deployments where all adapters share a single vLLM instance:
-
-```yaml
-global_inference_gateway:
-  url: "http://llm-d-router:8000"
-  request_timeout: "5m"
-  max_retries: 3
-  initial_backoff: "1s"
-  max_backoff: "60s"
-```
-
-**Per-model mode** maps specific model names to individual gateway endpoints. Only models listed here are routed; requests for unlisted models receive a request-level `model_not_found` error:
+The processor maps each model to an llm-d-async inference pool. The async
+processor owns the downstream gateway URL, TLS settings, retries, and dispatch
+gate. Batch Gateway only configures the pool and its request/result queues:
 
 ```yaml
-model_gateways:
-  "llama-3":
-    url: "http://gateway-a:8000"
-    request_timeout: "5m"
-    max_retries: 3
-    initial_backoff: "1s"
-    max_backoff: "60s"
-  "mistral":
-    url: "http://gateway-b:8000"
-    api_key_name: "gateway-b-api-key"
-    request_timeout: "2m"
-    max_retries: 1
-    initial_backoff: "1s"
-    max_backoff: "30s"
+async_dispatch:
+  models:
+    llama-3:
+      inference_pool_name: llama-pool
+      request_queue_name: llm-d-async:requests:llama-pool
+      result_queue_name: llm-d-async:results:llama-pool
 ```
 
-Each per-model entry must be fully specified — there is no inheritance between entries. The optional `api_key_name` identifies a key within the mounted app secret (`/etc/.secrets/`), and `api_key_file` reads from an arbitrary path. TLS fields (`tls_insecure_skip_verify`, `tls_ca_cert_file`, `tls_client_cert_file`, `tls_client_key_file`) are also optional. For mounting CA and client certificates in Kubernetes and setting Helm values end-to-end, see [Processor inference TLS](../guides/processor-inference-tls.md).
-
-`GatewayResolver` (in `pkg/clients/inference/inference_client_resolver.go`) manages the client pool. `NewGlobalResolver` creates a single client for all models; `NewPerModelResolver` creates per-model clients, sharing instances when settings are identical to reuse connection pools.
+The async processor must use the same transport and queue names. See the
+[Batch Dispatcher Queue Design](batch-dispatcher-queue-design.md) for the
+request and result contracts.
 
 #### ResultCollector
 -   Drain `resultCh`; for async results, resolve request metadata via `PendingRequests`
@@ -618,7 +581,7 @@ Concretely:
 **Implementation:**
 
 SLO is enforced via a `context.WithDeadline` on the job's `abortCtx` (see [Context Hierarchy](#3-context-hierarchy)); expiry surfaces as `context.DeadlineExceeded`, which `batchctx.Cause` maps to `ErrExpired`. When the deadline fires:
-1.  New request dispatch stops — the dispatcher chain observes the cancelled context and stops forwarding requests downstream (in sync mode, semaphore acquisition also fails on the expired context)
+1.  New request dispatch stops — the async dispatcher observes the cancelled context and stops forwarding requests downstream
 2.  In-flight inference requests that complete (even after the deadline fires) are written to the **output** file with whatever response the inference client returns — SLO expiry does not overwrite in-flight results. Requests where the inference call itself fails due to context cancellation are written to the output file with the HTTP error response from the backend.
 3.  Requests that were never dispatched (still pending in `requestCh` or the pending map) are drained by the dispatcher chain as error results and written to the error file as `batch_expired`
 4.  Requests that already completed successfully remain in the output file
@@ -728,14 +691,14 @@ Tracing is disabled when `OTEL_EXPORTER_OTLP_ENDPOINT` is not set (no-op provide
   Current number of workers actively processing jobs.
 
 - `processor_inflight_requests` (gauge)
-  Global number of in-flight inference requests across all workers (bounded by `GlobalConcurrency`).
-  Primary saturation signal for scheduler/executor health.
+  Number of batch requests submitted or awaiting results across all workers.
+  It is an observability signal; dispatch pacing is owned by llm-d-async.
 
 - `processor_max_inflight_concurrency` (gauge)
-  Configured `GlobalConcurrency` ceiling. Used with `processor_inflight_requests` to compute utilization.
+  Deprecated local-concurrency metric retained for compatibility.
 
 - `model_inflight_requests{model}` (gauge)
-  Per-model in-flight request count (bounded by per-endpoint AIMD limit).
+  Per-model submitted request count.
 
 **Duration Metrics**
 

@@ -5,19 +5,15 @@ Benchmark: Batch Gateway Effectiveness in Shared Clusters
 Orchestrates guidellm burst/idle cycles alongside batch workloads to measure
 whether gated dispatch protects interactive latency while batch makes SLO progress.
 
-Supports 7 scenarios:
+Supports 3 scenarios:
   0 - Interactive only (baseline)
   1 - No batch-gateway (batch as regular requests)
-  2 - Ungated batch (aggressive concurrency, no AIMD)
-  3 - Admission control + AIMD (saturation-based batch rejection + adaptive concurrency)
-  4 - Flow control + AIMD (priority dispatch ordering + adaptive concurrency)
   5 - Async processor (async dispatch via llm-d-async with endpoint-scrape gate)
-  6 - Low batch concurrency (fixed perEndpoint cap, no AIMD)
 
 Usage:
     python3 benchmarks/benchmark.py \
         --context my-k8s-context \
-        --scenarios 0 2 3 4 \
+        --scenarios 0 1 5 \
         --burst-rate 15 --idle-rate 1 \
         --burst-seconds 90 --idle-seconds 90 \
         --cycles 3 \
@@ -43,11 +39,7 @@ import yaml
 SCENARIO_NAMES = {
     0: "interactive-only",
     1: "no-batch-gateway",
-    2: "ungated",
-    3: "admission-control-aimd",
-    4: "flow-control-aimd",
     5: "async",
-    6: "low-concurrency",
 }
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -2411,8 +2403,8 @@ def main():
     parser.add_argument("--context", required=True, help="kubectl context")
     parser.add_argument("--namespace", default=None,
                         help="Override namespace (default: batch-bench-s{scenario})")
-    parser.add_argument("--scenarios", type=int, nargs="+", default=[2],
-                        help="Scenarios to run (default: [2])")
+    parser.add_argument("--scenarios", type=int, nargs="+", default=[5],
+                        help="Scenarios to run (default: [5])")
     parser.add_argument("--model",
                         default=bench_cfg.get("model", "Qwen/Qwen3-8B"),
                         help="Model name (default: Qwen/Qwen3-8B)")
@@ -2521,6 +2513,12 @@ def main():
         warmup_cycles=args.warmup,
     )
 
+    # Validate scenarios before using their names or starting any cluster helper.
+    for s in cfg.scenarios:
+        if s not in SCENARIO_NAMES:
+            log(f"ERROR: Scenario {s} is retired. Valid scenarios: 0, 1, 5")
+            sys.exit(1)
+
     log("=== Batch Gateway Benchmark ===")
     log(f"Scenarios: {[f'{s} ({SCENARIO_NAMES[s]})' for s in cfg.scenarios]}")
     log(f"Traffic: {cfg.burst_rate} req/s burst ({cfg.burst_seconds}s), "
@@ -2533,12 +2531,6 @@ def main():
         start_prometheus_port_forward(
             args.context, args.prometheus_namespace, args.prometheus_service,
         )
-
-    # Validate scenarios
-    for s in cfg.scenarios:
-        if s not in SCENARIO_NAMES:
-            log(f"ERROR: Unknown scenario {s}. Valid: 0-6")
-            sys.exit(1)
 
     # Rate sweep mode
     if args.rate_sweep:

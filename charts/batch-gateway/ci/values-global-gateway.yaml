@@ -1,4 +1,4 @@
-# Exercises: globalInferenceGateway template path (processor-configmap.yaml:44-70)
+# Retained as a compatibility fixture name; exercises async model rendering.
 global:
   fileClient:
     fs:
@@ -6,10 +6,7 @@ global:
 
 processor:
   config:
-    dispatchMode: sync
-    globalInferenceGateway:
-      url: "http://inference-gateway:8000"
-      requestTimeout: "5m"
-      maxRetries: 3
-      initialBackoff: "1s"
-      maxBackoff: "60s"
+    asyncDispatch:
+      models:
+        llama-3:
+          inferencePoolName: "inference-pool"

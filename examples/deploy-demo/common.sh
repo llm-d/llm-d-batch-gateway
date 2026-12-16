@@ -99,8 +99,7 @@ BATCH_APISERVER_REPO="${BATCH_APISERVER_REPO:-}"
 BATCH_PROCESSOR_REPO="${BATCH_PROCESSOR_REPO:-}"
 BATCH_GC_REPO="${BATCH_GC_REPO:-}"
 
-# HTTP sync dispatch is the demo default; async dispatch is opt-in.
-ENABLE_DISPATCHER="${ENABLE_DISPATCHER:-false}"
+# Batch Gateway uses async dispatch through llm-d-async.
 
 # Temp directory cleanup (used by do_deploy_batch_gateway_helm)
 _BATCH_TMP_DIR=""
@@ -616,7 +615,7 @@ get_batch_gateway_image_tag() {
 # do_deploy_batch_gateway_helm [extra_helm_args...]
 # Full batch-gateway deployment: databases, storage, helm chart and routing.
 # Common helm args are built here; callers only pass script-specific overrides
-# (e.g. modelGateways, passThroughHeaders).
+# (e.g. async model mappings, passThroughHeaders).
 do_deploy_batch_gateway_helm() {
     kubectl get namespace "${BATCH_NAMESPACE}" &>/dev/null || kubectl create namespace "${BATCH_NAMESPACE}"
     kubectl label namespace "${BATCH_NAMESPACE}" llm-d.ai/gateway-route=true --overwrite
@@ -679,7 +678,7 @@ do_deploy_batch_gateway_helm() {
         )
     fi
 
-    # Append caller-specific args (modelGateways, passThroughHeaders, etc.)
+# Append caller-specific args (async model mappings, passThroughHeaders, etc.)
     helm_args+=("$@")
 
     step "Installing batch-gateway via Helm..."

@@ -295,41 +295,21 @@ func buildProcessorClients(ctx context.Context, cfg *config.ProcessorConfig, pro
 		clientset.WithDB(cfg.DBClientCfg),
 		clientset.WithFile(cfg.FileClientCfg),
 	}
-	if resolved.Global != nil {
-		opts = append(opts, clientset.WithGlobalInference(*resolved.Global))
+	if resolved.Async == nil {
+		return nil, fmt.Errorf("async inference configuration is required")
 	}
-	if len(resolved.PerModel) > 0 {
-		opts = append(opts, clientset.WithPerModelInference(resolved.PerModel))
-	}
-	if resolved.Async != nil {
-		resolved.Async.ConsumerID = processorID
-		opts = append(opts, clientset.WithAsyncInference(*resolved.Async))
-	}
+	resolved.Async.ConsumerID = processorID
+	opts = append(opts, clientset.WithAsyncInference(*resolved.Async))
 	clients, err := clientset.NewClientset(ctx, ucom.ComponentProcessor, opts...)
 	if err != nil {
 		logger.Error(err, "Failed to create clients")
 		return nil, err
 	}
 
-	// ResolveModelGateways populates exactly one of Async, Global, or PerModel
-	// based on the dispatch mode validated by Validate().
-	switch {
-	case resolved.Async != nil:
-		logger.V(logging.INFO).Info("Processor clients initialized",
-			"mode", "async",
-			"numModels", len(resolved.Async.Models),
-			"fileClientType", cfg.FileClientCfg.Type)
-	case resolved.Global != nil:
-		logger.V(logging.INFO).Info("Processor clients initialized",
-			"mode", "global",
-			"gatewayURL", resolved.Global.URL,
-			"fileClientType", cfg.FileClientCfg.Type)
-	default:
-		logger.V(logging.INFO).Info("Processor clients initialized",
-			"mode", "per-model",
-			"numModelGateways", len(resolved.PerModel),
-			"fileClientType", cfg.FileClientCfg.Type)
-	}
+	logger.V(logging.INFO).Info("Processor clients initialized",
+		"mode", "async",
+		"numModels", len(resolved.Async.Models),
+		"fileClientType", cfg.FileClientCfg.Type)
 
 	return clients, nil
 }

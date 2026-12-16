@@ -10,6 +10,9 @@ templates:
 # Required: fs file client (the default) needs a pvcName to pass template validation.
 set:
   global.fileClient.fs.pvcName: "test-pvc"
+  processor.config.asyncDispatch.models:
+    test-model:
+      inferencePoolName: test-pool
 tests:
   # --- ServiceMonitor ---
 
@@ -296,10 +299,6 @@ tests:
       - matchRegex:
           path: data["processor.json"]
           pattern: active_workers
-        template: templates/grafana-dashboards-configmap.yaml
-      - matchRegex:
-          path: data["processor.json"]
-          pattern: processor_inflight_requests
         template: templates/grafana-dashboards-configmap.yaml
 
   - it: should not reference tenantID in processor dashboard JSON

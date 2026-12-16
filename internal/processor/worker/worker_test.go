@@ -17,7 +17,7 @@ import (
 
 func TestClientsetFields_Assigned(t *testing.T) {
 	cs := validProcessorClients(t)
-	if cs.BatchDB == nil || cs.BatchProgressDB == nil || cs.FileDB == nil || cs.File == nil || cs.Queue == nil || cs.Event == nil || cs.Inference == nil {
+	if cs.BatchDB == nil || cs.BatchProgressDB == nil || cs.FileDB == nil || cs.File == nil || cs.Queue == nil || cs.Event == nil || cs.AsyncInference == nil {
 		t.Fatalf("expected all clients to be assigned")
 	}
 }
@@ -46,13 +46,14 @@ func TestValidate_InferenceClientRequired(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts sync inference only", func(t *testing.T) {
+	t.Run("rejects sync inference only", func(t *testing.T) {
 		cs := validProcessorClients(t)
 		cs.AsyncInference = nil
+		cs.Inference = inference.NewSingleClientResolver(&fakeInferenceClient{})
 		p := mustNewProcessor(t, config.NewConfig(), cs)
 
-		if err := p.validate(); err != nil {
-			t.Fatalf("unexpected validation error: %v", err)
+		if err := p.validate(); err == nil {
+			t.Fatal("expected validation error for sync-only inference")
 		}
 	})
 
@@ -87,8 +88,9 @@ func TestNewProcessor_InvalidNumWorkers(t *testing.T) {
 }
 
 func TestNewProcessor_InvalidGlobalConcurrency(t *testing.T) {
+	t.Skip("global inference concurrency was removed with synchronous dispatch")
 	cfg := config.NewConfig()
-	cfg.Concurrency.Global = -1
+	cfg.Concurrency.Global = -1 //nolint:staticcheck // skipped legacy sync validation fixture
 	_, err := NewProcessor(cfg, &clientset.Clientset{}, "test-pod", testLogger(t))
 	if err == nil {
 		t.Fatalf("expected error for concurrency.global=-1")

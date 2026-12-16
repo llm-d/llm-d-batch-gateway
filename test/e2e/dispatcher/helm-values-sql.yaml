@@ -1,5 +1,5 @@
 # The dispatcher-sql release: llm-d-async on the SQL transport, sharing the
-# gateway's PostgreSQL. ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql
+# gateway's PostgreSQL. DISPATCHER_TRANSPORT=sql
 # make dev-deploy installs it and moves the processor to the SQL transport.
 ap:
   imagePullPolicy: Never

@@ -30,7 +30,8 @@ The garbage collector periodically cleans up expired jobs and files.
 The chart is published to GitHub Container Registry for each release. Use `--version` with the **chart semver** (same as `Chart.yaml` `version`: the git tag **without** `v`, e.g. `v1.0.0` → `1.0.0`):
 
 ```bash
-helm install batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway --version 1.0.0
+helm install batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway --version 1.0.0 \
+  --set "processor.config.asyncDispatch.models.my-model.inferencePoolName=my-pool"
 ```
 
 Replace `1.0.0` with the version you need. Image tags in the published chart are pinned to the release version.
@@ -40,10 +41,15 @@ Replace `1.0.0` with the version you need. Image tags in the published chart are
 To install the chart with the release name `my-release`:
 
 ```bash
-helm install my-release ./charts/batch-gateway
+helm install my-release ./charts/batch-gateway \
+  --set "processor.config.asyncDispatch.models.my-model.inferencePoolName=my-pool"
 ```
 
-This will deploy the API server, processor, and garbage collector by default.
+This deploys the API server, processor, and garbage collector. The model pool
+mapping is required and must match an `llm-d-async` queue.
+
+Async dispatch is built in; no dispatch-mode setting is required. Configure
+the model-to-pool mappings under `processor.config.asyncDispatch.models`.
 
 ## Uninstalling the Chart
 
@@ -54,6 +60,12 @@ helm uninstall my-release
 ```
 
 ## Upgrading the Chart
+
+Before upgrading, read the [async dispatch migration guide](../../docs/guides/async-dispatch-migration.md).
+Older releases used synchronous dispatch by default and may not contain an
+explicit synchronous mode value in their stored values. A missing field does not
+prove that the running processor is async, so drain active batches before the
+upgrade even when the Helm rejection does not trigger.
 
 To upgrade an existing release with new values:
 
@@ -111,11 +123,11 @@ Follow the same drain procedure before rolling back to a processor version that 
 
 This procedure requires operator coordination. Accepted batches do not retain a snapshot of the allowlist that was active when they were created.
 
-The endpoint remains batch-scoped: every request URL in the input JSONL must exactly match the endpoint declared when creating the batch. The configured path is forwarded unchanged in synchronous and asynchronous dispatch modes. Omitting `global.extraEndpoints` preserves the default OpenAI-only behavior.
+The endpoint remains batch-scoped: every request URL in the input JSONL must exactly match the endpoint declared when creating the batch. The configured path is forwarded unchanged through async dispatch. Omitting `global.extraEndpoints` preserves the default OpenAI-only behavior.
 
 #### Media endpoints
 
-`/v1/audio/transcriptions`, `/v1/audio/translations` (vLLM) and `/v1/images/edits` (vllm-omni) accept only `multipart/form-data`, so they need `processor.config.dispatchMode: async` and an llm-d Async with the `s3_multipart` request transform (llm-d/llm-d-async#548). The transform rewrites each JSON batch line into the multipart body; configure it with `ap.transformConfig` on the llm-d Async release and give it storage credentials through `ap.env`. A processor in sync mode refuses to start when `extraEndpoints` lists one of them. Like the transform, the gateway recognizes these endpoints by path suffix, so the same rules apply when one is enabled under a prefix (for example `/api/v1/audio/transcriptions`).
+`/v1/audio/transcriptions`, `/v1/audio/translations` (vLLM) and `/v1/images/edits` (vllm-omni) use an llm-d-async v1.1.0 or later release with the `s3_multipart` request transform. The transform rewrites each JSON batch line into the multipart body; configure it with `ap.transformConfig` on the llm-d-async release and give it storage credentials through `ap.env`. Like the transform, the gateway recognizes these endpoints by path suffix, so the same rules apply when one is enabled under a prefix (for example `/api/v1/audio/transcriptions`).
 
 Input lines reference media as `s3://bucket/key` or as `data:` URLs:
 
@@ -126,7 +138,7 @@ An `s3://` reference into the gateway's files bucket must sit under the batch te
 
 ### Resumable pipeline tunables
 
-`processor.config.resumable` tunes the durable pipeline that async dispatch always runs on — there is no enabled flag; `processor.config.dispatchMode` is the mode boundary.
+`processor.config.resumable` tunes the durable pipeline used by every batch.
 
 | Key | Default | Description |
 | --- | ------- | ----------- |
@@ -182,13 +194,11 @@ pool limit = max(2, maxConnections)    when maxConnections > 0
 
 ### Async inference queue transport
 
-Set `processor.config.dispatchMode` to `async` and choose the queue transport
-with `processor.config.asyncDispatch.transport`:
+Choose the queue transport with `processor.config.asyncDispatch.transport`:
 
 ```yaml
 processor:
   config:
-    dispatchMode: async
     asyncDispatch:
       transport: sql
       resultPollTimeout: "30s"
@@ -274,7 +284,7 @@ Audio batch requests keep using `body.file`. For signed GCS media, put the signe
 ```
 
 For `/v1/audio/transcriptions` and `/v1/audio/translations`, the processor requires
-`processor.config.dispatchMode: async`. Enable the endpoint through `global.extraEndpoints`, as
+Enable the endpoint through `global.extraEndpoints`, as
 described in [Media endpoints](#media-endpoints). The processor validates the signed URL’s required V4 fields,
 signature format, expiry, and host against `processor.config.asyncDispatch.gcsSignedURLHosts`.
 Only signed `https://` GCS URLs from configured hosts are supported. Both GCS V4 signing
@@ -297,7 +307,6 @@ If the transform is loaded but no transform matches the request's provider, Asyn
 ```yaml
 processor:
   config:
-    dispatchMode: async
     asyncDispatch:
       gcsSignedURLHosts:
         - storage.googleapis.com
