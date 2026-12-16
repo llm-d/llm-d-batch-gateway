@@ -569,7 +569,14 @@ func TestRecoverJob_TerminalStatus_CleansUp(t *testing.T) {
 
 	seedDBJobWithStatus(t, dbClient, jobID, tenantID, openai.BatchStatusCompleted, nil)
 
-	createJobDir(t, p, jobID, tenantID)
+	root := createJobDir(t, p, jobID, tenantID)
+	// A work directory can contain pre-upgrade files and per-epoch plans.
+	if err := os.WriteFile(filepath.Join(root, inputFileName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "epoch-1", plansDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := testLoggerCtx(t)
 	if err := p.recoverJob(ctx, jobID); err != nil {
@@ -589,7 +596,7 @@ func TestRecoverJob_NotInDB_CleansUp(t *testing.T) {
 
 	jobID := "job-not-in-db"
 	tenantDir := filepath.Join(workDir, "t-somehash", jobsDirName, jobID)
-	if err := os.MkdirAll(tenantDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(tenantDir, "epoch-1", plansDirName), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 

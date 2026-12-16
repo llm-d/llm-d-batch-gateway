@@ -203,7 +203,7 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 	// ingestion: pre-process job (rejects unregistered-model requests early).
 	ingestCtx, ingestSpan := uotel.StartSpan(abortCtx, "ingest-and-plan")
 	// The manifest feeds the resumable activation.
-	manifest, err := p.preProcessJob(ingestCtx, params.jobInfo)
+	manifest, err := p.preProcessJob(ingestCtx, params.jobInfo, params.jobItem.Epoch)
 	if err != nil && !batchctx.IsTerminal(err) {
 		ingestSpan.RecordError(err)
 		ingestSpan.SetStatus(codes.Error, "pre-process failed")
@@ -609,7 +609,15 @@ func (p *Processor) handleOwnershipLost(ctx context.Context, params *jobExecutio
 	// interrupt the local artifact removal.
 	ioCtx, ioCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer ioCancel()
-	p.cleanupJobArtifacts(ioCtx, params.jobItem.ID, params.jobItem.TenantID)
+
+	// Only the displaced epoch is ours to remove. A replacement may be staging
+	// input under the same batch root already.
+	dir, err := p.jobRunDir(params.jobItem.ID, params.jobItem.TenantID, params.jobItem.Epoch)
+	if err != nil {
+		logger.Error(err, "Failed to resolve displaced job directory")
+	} else {
+		removeJobDir(ioCtx, dir)
+	}
 
 	metrics.RecordJobProcessed(metrics.ResultLostOwnership, metrics.ReasonNone)
 }
