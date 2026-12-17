@@ -224,3 +224,25 @@ func TestBatchStatus_IsCancellable(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_MetadataLimitsCountCharactersNotBytes(t *testing.T) {
+	// "é" is 2 bytes and "日" is 3 bytes in UTF-8, so these are within the
+	// character limits but well over them in bytes.
+	req := validRequest()
+	req.Metadata = map[string]string{
+		strings.Repeat("日", 64): strings.Repeat("é", 512),
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("Validate() rejected a 64-character key and a 512-character value: %v", err)
+	}
+
+	req.Metadata = map[string]string{strings.Repeat("日", 65): "val"}
+	if err := req.Validate(); err == nil || !strings.Contains(err.Error(), "key exceeds 64 characters") {
+		t.Errorf("Validate() error = %v, want the 64-character key error", err)
+	}
+
+	req.Metadata = map[string]string{"key": strings.Repeat("é", 513)}
+	if err := req.Validate(); err == nil || !strings.Contains(err.Error(), "exceeds 512 characters") {
+		t.Errorf("Validate() error = %v, want the 512-character value error", err)
+	}
+}
