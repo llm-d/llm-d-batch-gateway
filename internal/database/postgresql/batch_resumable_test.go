@@ -82,6 +82,34 @@ func TestResumableStoreInputValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("begin finalization rejects malformed requests", func(t *testing.T) {
+		store, mock := newTestResumableStore(t)
+		defer mock.Close()
+
+		valid := &api.ResumableFinalizationStart{
+			BatchID: "batch-1", ProcessorID: testProcessorID, Epoch: 1,
+			Status: []byte(`{"status":"finalizing"}`),
+		}
+		for name, mutate := range map[string]func(*api.ResumableFinalizationStart){
+			"empty batch ID":  func(s *api.ResumableFinalizationStart) { s.BatchID = "" },
+			"empty processor": func(s *api.ResumableFinalizationStart) { s.ProcessorID = "" },
+			"invalid JSON":    func(s *api.ResumableFinalizationStart) { s.Status = []byte(`{`) },
+			"wrong target":    func(s *api.ResumableFinalizationStart) { s.Status = []byte(`{"status":"completed"}`) },
+		} {
+			s := *valid
+			mutate(&s)
+			if _, err := store.BeginResumableFinalization(ctx, &s); err == nil {
+				t.Errorf("%s: expected error", name)
+			}
+		}
+		if _, err := store.BeginResumableFinalization(ctx, nil); err == nil {
+			t.Error("nil start: expected error")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("validation must reject before issuing SQL: %v", err)
+		}
+	})
+
 	t.Run("checkpoint rejects nil result", func(t *testing.T) {
 		store, mock := newTestResumableStore(t)
 		defer mock.Close()

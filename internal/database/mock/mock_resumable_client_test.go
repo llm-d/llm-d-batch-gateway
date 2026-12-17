@@ -159,6 +159,85 @@ func TestMockResumableStore_Lease(t *testing.T) {
 	})
 }
 
+func TestMockResumableStore_BeginFinalization(t *testing.T) {
+	ctx := context.Background()
+	doc := []byte(`{"status":"finalizing","finalizing_at":100,"request_counts":{"total":2,"completed":2}}`)
+	start := func() *api.ResumableFinalizationStart {
+		return &api.ResumableFinalizationStart{
+			BatchID: "job-1", ProcessorID: "proc-1", Epoch: activationEpoch, Status: doc,
+		}
+	}
+
+	t.Run("enters finalizing and preserves the document on re-entry", func(t *testing.T) {
+		store, _ := seedActivated(t)
+		got, err := store.BeginResumableFinalization(ctx, start())
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if string(got) != string(doc) {
+			t.Fatalf("persisted document = %s, want %s", got, doc)
+		}
+
+		retry := start()
+		retry.Status = []byte(`{"status":"finalizing","finalizing_at":200}`)
+		got, err = store.BeginResumableFinalization(ctx, retry)
+		if err != nil {
+			t.Fatalf("re-entry: %v", err)
+		}
+		if string(got) != string(doc) {
+			t.Fatalf("re-entry replaced document: got %s, want %s", got, doc)
+		}
+		if err := store.RenewResumableBatchLease(ctx, "job-1", "proc-1", activationEpoch, time.Minute); err != nil {
+			t.Fatalf("begin released ownership: %v", err)
+		}
+	})
+
+	t.Run("cancellation and ownership fences conflict", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			mutate func(*MockResumableStore, *frozenClock)
+			start  func() *api.ResumableFinalizationStart
+		}{
+			{name: "cancelling", mutate: func(store *MockResumableStore, _ *frozenClock) {
+				store.SetBatchStatus("job-1", "cancelling")
+			}, start: start},
+			{name: "wrong owner", start: func() *api.ResumableFinalizationStart {
+				s := start()
+				s.ProcessorID = "other"
+				return s
+			}},
+			{name: "stale epoch", start: func() *api.ResumableFinalizationStart {
+				s := start()
+				s.Epoch++
+				return s
+			}},
+			{name: "expired lease", mutate: func(_ *MockResumableStore, clock *frozenClock) {
+				clock.Advance(activationLeaseTTL + time.Second)
+			}, start: start},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				store, clock := seedActivated(t)
+				if tt.mutate != nil {
+					tt.mutate(store, clock)
+				}
+				if _, err := store.BeginResumableFinalization(ctx, tt.start()); !errors.Is(err, api.ErrConflict) {
+					t.Fatalf("expected ErrConflict, got %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects a non-finalizing target", func(t *testing.T) {
+		store, _ := seedActivated(t)
+		s := start()
+		s.Status = []byte(`{"status":"completed"}`)
+		if _, err := store.BeginResumableFinalization(ctx, s); err == nil || errors.Is(err, api.ErrConflict) {
+			t.Fatalf("expected validation error, got %v", err)
+		}
+	})
+}
+
 func TestMockResumableStore_Finalize(t *testing.T) {
 	ctx := context.Background()
 	doc := []byte(`{"status":"completed","request_counts":{"total":2,"completed":2}}`)
