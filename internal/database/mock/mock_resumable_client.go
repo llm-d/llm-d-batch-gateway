@@ -193,6 +193,35 @@ func (m *MockResumableStore) RenewResumableBatchLease(ctx context.Context, batch
 	return nil
 }
 
+func (m *MockResumableStore) BeginResumableFinalization(ctx context.Context, start *api.ResumableFinalizationStart) ([]byte, error) {
+	if start == nil {
+		return nil, fmt.Errorf("BeginResumableFinalization: nil start")
+	}
+	if start.BatchID == "" || start.ProcessorID == "" {
+		return nil, fmt.Errorf("BeginResumableFinalization: batch ID and processor ID are required")
+	}
+	var target struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(start.Status, &target); err != nil || target.Status != "finalizing" {
+		return nil, fmt.Errorf("BeginResumableFinalization: target status must be finalizing")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.batches[start.BatchID]
+	if !ok || !m.ownedFence(b, start.ProcessorID, start.Epoch) ||
+		(b.statusName != "in_progress" && b.statusName != "finalizing") {
+		return nil, fmt.Errorf("BeginResumableFinalization: %s is not owned by %s at epoch %d in an admissible status: %w",
+			start.BatchID, start.ProcessorID, start.Epoch, api.ErrConflict)
+	}
+	if b.statusName == "in_progress" {
+		b.statusName = "finalizing"
+		b.statusDoc = append([]byte(nil), start.Status...)
+	}
+	return append([]byte(nil), b.statusDoc...), nil
+}
+
 func (m *MockResumableStore) FinalizeResumableBatch(ctx context.Context, fin *api.ResumableFinalization) error {
 	if fin == nil {
 		return fmt.Errorf("FinalizeResumableBatch: nil finalization")

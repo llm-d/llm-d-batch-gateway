@@ -82,6 +82,61 @@ type rowSyncedResumable struct {
 
 var _ db.ResumableStore = (*rowSyncedResumable)(nil)
 
+type beginFinalizationHookStore struct {
+	db.ResumableStore
+	before func()
+}
+
+func (s *beginFinalizationHookStore) BeginResumableFinalization(ctx context.Context, start *db.ResumableFinalizationStart) ([]byte, error) {
+	if s.before != nil {
+		s.before()
+	}
+	return s.ResumableStore.BeginResumableFinalization(ctx, start)
+}
+
+func (r *rowSyncedResumable) ActivateResumableBatch(ctx context.Context, activation *db.ResumableActivation) error {
+	if err := r.MockResumableStore.ActivateResumableBatch(ctx, activation); err != nil {
+		return err
+	}
+	items, _, _, err := r.rows.DBGet(ctx, &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: []string{activation.BatchID}}}, true, 0, 1)
+	if err != nil || len(items) != 1 {
+		return fmt.Errorf("mirror activation of %s into row mock: err=%v len=%d", activation.BatchID, err, len(items))
+	}
+	item := *items[0]
+	var status openai.BatchStatusInfo
+	if err := json.Unmarshal(item.Status, &status); err != nil {
+		return fmt.Errorf("mirror activation of %s: unmarshal status: %w", activation.BatchID, err)
+	}
+	status.Status = openai.BatchStatusInProgress
+	item.Status, err = json.Marshal(status)
+	if err != nil {
+		return fmt.Errorf("mirror activation of %s: marshal status: %w", activation.BatchID, err)
+	}
+	item.Resumable = true
+	item.OwnerLeaseExpiresAt = time.Now().Add(activation.LeaseTTL)
+	if err := r.rows.DBStore(ctx, &item); err != nil {
+		return fmt.Errorf("mirror activation of %s into row mock: %w", activation.BatchID, err)
+	}
+	return nil
+}
+
+func (r *rowSyncedResumable) BeginResumableFinalization(ctx context.Context, start *db.ResumableFinalizationStart) ([]byte, error) {
+	persisted, err := r.MockResumableStore.BeginResumableFinalization(ctx, start)
+	if err != nil {
+		return nil, err
+	}
+	items, _, _, err := r.rows.DBGet(ctx, &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: []string{start.BatchID}}}, true, 0, 1)
+	if err != nil || len(items) != 1 {
+		return nil, fmt.Errorf("mirror begin finalization of %s into row mock: err=%v len=%d", start.BatchID, err, len(items))
+	}
+	item := *items[0]
+	item.Status = persisted
+	if err := r.rows.DBStore(ctx, &item); err != nil {
+		return nil, fmt.Errorf("mirror begin finalization of %s into row mock: %w", start.BatchID, err)
+	}
+	return persisted, nil
+}
+
 func (r *rowSyncedResumable) FinalizeResumableBatch(ctx context.Context, fin *db.ResumableFinalization) error {
 	if err := r.MockResumableStore.FinalizeResumableBatch(ctx, fin); err != nil {
 		return err
@@ -1512,10 +1567,9 @@ func TestFinalizeResumableJob_FencedOutZombieCannotComplete(t *testing.T) {
 		t.Fatalf("error = %v, want a fenced-out conflict", err)
 	}
 
-	// No terminal write and no unfenced failed fallback: the row stays in the
-	// finalizing status the finalizer wrote before assembly, still resumable,
-	// so the fence-passing owner (or a requeue) can complete it.
-	assertJobStatus(t, env.dbClient, jobID, openai.BatchStatusFinalizing)
+	// The expired lease blocks even the first transition: a zombie cannot
+	// announce finalization after it has lost the right to write.
+	assertJobStatus(t, env.dbClient, jobID, openai.BatchStatusInProgress)
 	items, _, _, err := env.dbClient.DBGet(context.Background(), &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: []string{jobID}}}, true, 0, 1)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("DBGet %s: err=%v len=%d", jobID, err, len(items))
@@ -1566,6 +1620,49 @@ func TestFinalizeResumableJob_CancelDuringFinalization(t *testing.T) {
 			t.Fatalf("output line %d id = %s, want %s", i, outLines[i].ID, want)
 		}
 	}
+}
+
+// TestFinalizeResumableJob_CancelWinsBeforeFinalizing proves the lifecycle
+// CAS across the API/finalizer boundary: once cancelling commits, the owner
+// may no longer enter finalizing even though its epoch and lease still match.
+func TestFinalizeResumableJob_CancelWinsBeforeFinalizing(t *testing.T) {
+	const jobID = "job-resumable-cancel-wins-finalizing"
+
+	env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+	stageFinalizingClaim(t, env, jobID)
+
+	base := env.p.resumable
+	env.p.resumable = &beginFinalizationHookStore{
+		ResumableStore: base,
+		before: func() {
+			items, _, _, err := env.dbClient.DBGet(context.Background(), &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: []string{jobID}}}, true, 0, 1)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("read row before cancellation: err=%v len=%d", err, len(items))
+			}
+			item := *items[0]
+			expected := append([]byte(nil), item.Status...)
+			var status openai.BatchStatusInfo
+			if err := json.Unmarshal(item.Status, &status); err != nil {
+				t.Fatalf("unmarshal row before cancellation: %v", err)
+			}
+			status.Status = openai.BatchStatusCancelling
+			now := time.Now().Unix()
+			status.CancellingAt = &now
+			item.Status = mustJSON(t, status)
+			wantResumable := true
+			item.ExpectedResumable = &wantResumable
+			if err := env.dbClient.DBUpdate(context.Background(), &item, expected); err != nil {
+				t.Fatalf("commit concurrent cancellation: %v", err)
+			}
+			env.resumable.SetBatchStatus(jobID, string(openai.BatchStatusCancelling))
+		},
+	}
+
+	err := env.p.finalizeResumableJob(testLoggerCtx(t), NewStatusUpdater(env.dbClient), env.jobItem, env.jobInfo, nil)
+	if !errors.Is(err, db.ErrConflict) {
+		t.Fatalf("error = %v, want status-fence conflict", err)
+	}
+	assertJobStatus(t, env.dbClient, jobID, openai.BatchStatusCancelling)
 }
 
 // TestRunJob_Resumable_ArtifactFollowsInputOrderAcrossModels verifies that
