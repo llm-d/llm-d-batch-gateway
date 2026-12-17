@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1162,11 +1163,7 @@ func doTestDownloadFile(t *testing.T) {
 			t.Errorf("expected Content-Type 'application/octet-stream', got '%s'", contentType)
 		}
 
-		contentDisposition := w.Header().Get("Content-Disposition")
-		expectedDisposition := fmt.Sprintf("attachment; filename=%q", createdFile.Filename)
-		if contentDisposition != expectedDisposition {
-			t.Errorf("expected Content-Disposition '%s', got '%s'", expectedDisposition, contentDisposition)
-		}
+		assertAttachmentFilename(t, w.Header().Get("Content-Disposition"), createdFile.Filename)
 
 		contentLength := w.Header().Get("Content-Length")
 		expectedLength := strconv.FormatInt(createdFile.Bytes, 10)
@@ -1186,6 +1183,25 @@ func doTestDownloadFile(t *testing.T) {
 		if int64(len(downloadedContent)) != createdFile.Bytes {
 			t.Errorf("expected downloaded size %d, got %d", createdFile.Bytes, len(downloadedContent))
 		}
+	})
+
+	// Test 1b: a name with characters Go's %q escapes (non-breaking space, tab)
+	// must still reach the client unchanged.
+	t.Run("DownloadFileWithNonASCIIName", func(t *testing.T) {
+		name := "report\u00a0Q3\tfinal.jsonl"
+		file := createTestFile(t, handler, ctx, name, "batch", testContent)
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/files/"+file.ID+"/content", nil)
+		req.SetPathValue(common.PathParamFileID, file.ID)
+		req = req.WithContext(ctx)
+
+		w := httptest.NewRecorder()
+		handler.DownloadFile(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusOK, w.Code, w.Body.String())
+		}
+		assertAttachmentFilename(t, w.Header().Get("Content-Disposition"), name)
 	})
 
 	// Test 2: Download non-existent file
@@ -1552,5 +1568,19 @@ func TestCreateFileBoundsRequestBody(t *testing.T) {
 				t.Errorf("read %d bytes, exceeding request bound", reader.bytesRead)
 			}
 		})
+	}
+}
+
+func assertAttachmentFilename(t *testing.T, header, want string) {
+	t.Helper()
+	disposition, params, err := mime.ParseMediaType(header)
+	if err != nil {
+		t.Fatalf("Content-Disposition %q does not parse: %v", header, err)
+	}
+	if disposition != "attachment" {
+		t.Errorf("Content-Disposition type = %q, want attachment", disposition)
+	}
+	if params["filename"] != want {
+		t.Errorf("Content-Disposition %q gives filename %q, want %q", header, params["filename"], want)
 	}
 }
