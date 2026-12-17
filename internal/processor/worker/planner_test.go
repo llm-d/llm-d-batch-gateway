@@ -17,9 +17,11 @@ limitations under the License.
 package worker
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -204,5 +206,57 @@ func TestReadPlanEntries_EmptyFile(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected 0 entries, got %d", len(entries))
+	}
+}
+
+func TestPlanFileRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		n    int
+	}{
+		{name: "one entry", n: 1},
+		{name: "255 entries, under the default read buffer", n: 255},
+		{name: "256 entries, exactly the default read buffer", n: 256},
+		{name: "257 entries, over the default read buffer", n: 257},
+		{name: "many buffers", n: 10_007},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			acc := newPlanAccumulator(root)
+			want := make([]planEntry, tt.n)
+			for i := range want {
+				want[i] = planEntry{Offset: int64(i) << 33, Length: uint32(i) + 1, PrefixHash: uint32(i)}
+			}
+			// append in reverse so Finalize has to sort them back
+			for i := tt.n - 1; i >= 0; i-- {
+				acc.Append("m", want[i])
+			}
+			if err := acc.Finalize([]string{"m"}); err != nil {
+				t.Fatalf("Finalize: %v", err)
+			}
+
+			path := filepath.Join(root, "plans", "m.plan")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			var wantRaw []byte
+			for _, e := range want {
+				b := e.marshalBinary()
+				wantRaw = append(wantRaw, b[:]...)
+			}
+			if !bytes.Equal(raw, wantRaw) {
+				t.Fatalf("plan file has %d bytes, want %d bytes of the sorted entries", len(raw), len(wantRaw))
+			}
+
+			got, err := readPlanEntries(path)
+			if err != nil {
+				t.Fatalf("readPlanEntries: %v", err)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("read %d entries that differ from the %d written", len(got), len(want))
+			}
+		})
 	}
 }
