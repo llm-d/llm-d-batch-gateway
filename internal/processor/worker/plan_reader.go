@@ -17,6 +17,7 @@ limitations under the License.
 package worker
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -57,9 +58,10 @@ func readPlanEntries(planFilePath string) ([]planEntry, error) {
 	numEntries := int(info.Size() / planEntrySize)
 	entries := make([]planEntry, 0, numEntries)
 
+	r := bufio.NewReader(f)
 	var buffer [planEntrySize]byte
 	for {
-		_, err := io.ReadFull(f, buffer[:])
+		_, err := io.ReadFull(r, buffer[:])
 		if err == io.EOF {
 			break
 		}

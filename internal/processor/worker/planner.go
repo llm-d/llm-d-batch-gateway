@@ -219,13 +219,15 @@ func (a *planAccumulator) Finalize(modelIDs []string) error {
 			return fmt.Errorf("create plan file %s: %w", safeModelID, err)
 		}
 
+		data := make([]byte, 0, len(entries)*planEntrySize)
 		for _, e := range entries {
 			buf := e.marshalBinary()
-			if _, err := f.Write(buf[:]); err != nil {
-				f.Close()
-				_ = os.Remove(tmpPath)
-				return fmt.Errorf("write plan entry for %s: %w", safeModelID, err)
-			}
+			data = append(data, buf[:]...)
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("write plan entry for %s: %w", safeModelID, err)
 		}
 
 		if err := f.Close(); err != nil {
