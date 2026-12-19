@@ -173,7 +173,7 @@ batch-gateway/
 - Redis 6+ or Valkey 8+ (only for async dispatch with `redis-sortedset`).
 - S3-compatible object storage, a GCS bucket, or local filesystem.
 - Docker or Podman (for containerized deployment).
-- Kubernetes 1.19+ and Helm 3.0+ (for Kubernetes deployment).
+- Kubernetes 1.21+ and Helm 3.0+ (for Kubernetes deployment).
 
 ### Local Development
 
