@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -563,6 +564,85 @@ func waitDone(t *testing.T, done <-chan struct{}, what string) {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatalf("%s did not return", what)
+	}
+}
+
+func TestRunJob_Resumable_AbortDuringActivationPG(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		for _, expiry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("committed=%v/expiry=%v", commit, expiry), func(t *testing.T) {
+				f := newActivationPG(t, "job-activation-abort-pg")
+				gate := &activationReplyGate{
+					ResumableStore: f.resumable, commit: commit,
+					onReturn: func() {}, reached: make(chan struct{}),
+				}
+				env := f.newEnv(gate)
+				runAbortAtGate(t, env, gate.reached, false, expiry)
+				row := f.row()
+				want := openai.BatchStatusValidating
+				if commit {
+					want = openai.BatchStatusInProgress
+				} else if expiry {
+					want = openai.BatchStatusExpired
+				}
+				if row.status.Status != want || row.resumable != commit || row.leased != commit {
+					t.Fatalf("row = %+v, want %s, resumable/leased=%v", row, want, commit)
+				}
+				if commit && row.entries != 2 {
+					t.Errorf("entries = %d, want 2 preserved after ambiguous activation", row.entries)
+				}
+			})
+		}
+	}
+}
+
+func TestRunJob_Resumable_AbortDuringRecoveryPG(t *testing.T) {
+	for _, expiry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expiry=%v", expiry), func(t *testing.T) {
+			f := newActivationPG(t, "job-recovery-abort-pg")
+			env := f.newEnv(f.resumable)
+			manifest, err := env.p.preProcessJob(f.ctx, env.jobInfo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.p.activateResumable(f.ctx, &jobExecutionParams{jobItem: env.jobItem, jobInfo: env.jobInfo}, manifest); err != nil {
+				t.Fatal(err)
+			}
+			gate := &resumeEntryReadGate{ResumableStore: f.resumable, reached: make(chan struct{})}
+			env = f.newEnv(gate)
+			runAbortAtGate(t, env, gate.reached, true, expiry)
+			row := f.row()
+			want := openai.BatchStatusInProgress
+			if expiry {
+				want = openai.BatchStatusExpired
+			}
+			if row.status.Status != want || row.resumable == expiry || row.leased == expiry {
+				t.Errorf("row = %+v, want %s, resumable/leased=%v", row, want, !expiry)
+			}
+		})
+	}
+}
+
+func TestRunJob_Resumable_PreprocessErrorAfterPersistedCancelPG(t *testing.T) {
+	f := newActivationPG(t, "job-preprocess-cancel-pg")
+	env := f.newEnv(f.resumable)
+	now := time.Now().Unix()
+	cancelling := mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling, CancellingAt: &now})
+	env.p.files.storage = &preprocessErrorFiles{BatchFilesClient: env.p.files.storage, onRead: func() error {
+		return f.batchDB.DBUpdate(f.ctx, &db.BatchItem{
+			BaseIndexes:  db.BaseIndexes{ID: f.jobID},
+			BaseContents: db.BaseContents{Status: cancelling},
+			Epoch:        1,
+		}, env.jobItem.Status)
+	}}
+	waitDone(t, env.runResumedJobAsync(t, &db.BatchJobPriority{ID: f.jobID, Epoch: 1, SLO: time.Now().Add(time.Minute)}), "runJob")
+	row := f.row()
+	if row.status.Status != openai.BatchStatusCancelled || row.status.CancelledAt == nil ||
+		row.status.CancellingAt == nil || *row.status.CancellingAt != now || row.resumable || row.leased || row.entries != 0 {
+		t.Errorf("row = %+v, want cancelled with no activation and preserved cancelling_at", row)
+	}
+	if env.jobItem.ExpectedResumable == nil || *env.jobItem.ExpectedResumable {
+		t.Error("persisted cancel must fence legacy writes against activation")
 	}
 }
 

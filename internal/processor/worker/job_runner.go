@@ -254,11 +254,10 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 			p.handleOwnershipLost(ctx, params)
 			return
 		}
-		// The API persists cancelling before watchCancel aborts the job.
-		// Use the same cancellation path as preprocessing so a fresh batch
-		// does not try to write failed using its stale validating status.
-		if errors.Is(batchctx.Cause(abortCtx), batchctx.ErrCancelled) {
-			p.handleJobError(ctx, params, batchctx.ErrCancelled)
+		// Route user cancellation, shutdown and SLO expiry through the same
+		// handlers as preprocessing and execution.
+		if cause := batchctx.Cause(abortCtx); cause != nil {
+			p.handleJobError(ctx, params, cause)
 			return
 		}
 		logger.Error(err, "Failed to activate or resume resumable batch")
@@ -520,7 +519,9 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 
 	default:
 		if failErr := p.handleFailed(ctx, params.updater, params.jobItem, params.requestCounts, params.jobInfo, err); failErr != nil {
-			logger.Error(failErr, "Failed to handle failed event")
+			if !errors.Is(failErr, db.ErrConflict) || !p.finishPersistedCancel(ctx, params) {
+				logger.Error(failErr, "Failed to handle failed event")
+			}
 		}
 	}
 }
@@ -640,7 +641,7 @@ func (p *Processor) handleOwnershipLost(ctx context.Context, params *jobExecutio
 	metrics.RecordJobProcessed(metrics.ResultLostOwnership, metrics.ReasonNone)
 }
 
-// finishPersistedCancel re-reads a fresh batch whose activation failed and
+// finishPersistedCancel re-reads a fresh batch whose preprocessing or activation failed and
 // finalizes a cancel that the API persisted on it. It reports whether the row
 // is cancelling, not activated, and still held by this claim. The read runs
 // after the refused write, so it sees the write that caused the refusal. The
@@ -650,7 +651,7 @@ func (p *Processor) finishPersistedCancel(ctx context.Context, params *jobExecut
 	defer readCancel()
 	current, err := p.poller.fetchJobItemByID(readCtx, params.jobItem.ID)
 	if err != nil {
-		logr.FromContextOrDiscard(ctx).Error(err, "Failed to read the batch after its activation failed")
+		logr.FromContextOrDiscard(ctx).Error(err, "Failed to read the batch after preprocessing or activation failed")
 		return false
 	}
 	if current == nil || current.ProcessorID != params.jobItem.ProcessorID || current.Epoch != params.jobItem.Epoch ||
@@ -658,6 +659,7 @@ func (p *Processor) finishPersistedCancel(ctx context.Context, params *jobExecut
 		return false
 	}
 	params.jobItem.Status = current.Status
+	params.jobItem.ExpectedResumable = ptr.To(false)
 	p.handleJobError(ctx, params, batchctx.ErrCancelled)
 	return true
 }

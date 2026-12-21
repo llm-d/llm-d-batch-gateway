@@ -534,6 +534,153 @@ type activationResultGate struct {
 	err     error
 }
 
+// runAbortAtGate waits until the selected phase is in flight before sending
+// shutdown, or lets the task's SLO expire while that phase is blocked.
+func runAbortAtGate(t *testing.T, env *durableJobEnv, reached <-chan struct{}, resumed, expiry bool) {
+	t.Helper()
+	root, shutdown := context.WithCancel(testLoggerCtx(t))
+	defer shutdown()
+	slo := time.Now().Add(time.Minute)
+	if expiry {
+		slo = time.Now().Add(time.Second)
+	}
+	if !env.p.acquire(root) {
+		t.Fatal("acquire worker")
+	}
+	done := make(chan struct{})
+	env.p.wg.Add(1)
+	go func() {
+		defer close(done)
+		env.p.runJob(root, &jobExecutionParams{
+			updater: NewStatusUpdater(env.dbClient), jobItem: env.jobItem, jobInfo: env.jobInfo,
+			task: &db.BatchJobPriority{ID: env.jobItem.ID, Epoch: env.jobItem.Epoch, SLO: slo, Resumable: resumed},
+		})
+	}()
+	select {
+	case <-reached:
+	case <-done:
+		t.Fatal("runJob returned before reaching the gate")
+	case <-time.After(10 * time.Second):
+		t.Fatal("runJob did not reach the gate")
+	}
+	if !expiry {
+		shutdown()
+	}
+	waitDone(t, done, "runJob")
+	if got := env.asyncClient.submitCount(); got != 0 {
+		t.Errorf("submitted requests = %d, want 0", got)
+	}
+}
+
+func testFreshActivationAbort(t *testing.T, expiry bool) {
+	t.Helper()
+	env := setupDurableJob(t, "job-activation-abort", []string{"unregistered-model", "test-model"})
+	env.jobItem.Resumable = false
+	if err := env.dbClient.DBStore(testLoggerCtx(t), env.jobItem); err != nil {
+		t.Fatal(err)
+	}
+	gate := &activationResultGate{
+		BatchFilesClient: env.p.files.storage,
+		key:              resumableResultKey(env.jobItem.ID, stableBatchRequestID(env.jobItem.ID, "req-1")),
+		reached:          make(chan struct{}),
+	}
+	env.p.files.storage = gate
+	runAbortAtGate(t, env, gate.reached, false, expiry)
+	want := openai.BatchStatusValidating
+	if expiry {
+		want = openai.BatchStatusExpired
+	}
+	status := durableJobStatus(t, env)
+	if status.Status != want {
+		t.Errorf("status = %q, want %q", status.Status, want)
+	}
+	if expiry && status.ExpiredAt == nil {
+		t.Error("missing expired timestamp")
+	}
+	if got := env.dbClient.(*spyBatchDB).StatusCalls(openai.BatchStatusFailed); got != 0 {
+		t.Errorf("failed writes = %d, want 0", got)
+	}
+}
+
+func TestRunJob_Resumable_FreshActivation_ShutdownLeavesJob(t *testing.T) {
+	testFreshActivationAbort(t, false)
+}
+
+func TestRunJob_Resumable_FreshActivation_ExpiryEndsExpired(t *testing.T) {
+	testFreshActivationAbort(t, true)
+}
+
+func TestRunJob_Resumable_ResumedRecovery_ShutdownLeavesJob(t *testing.T) {
+	env := setupDurableJob(t, "job-recovery-shutdown", []string{"test-model", "test-model"})
+	env.jobItem.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusInProgress})
+	env.jobItem.Epoch = 2
+	if err := env.dbClient.DBStore(testLoggerCtx(t), env.jobItem); err != nil {
+		t.Fatal(err)
+	}
+	env.stageResumedClaim(t, 2,
+		checkpointedLineEntry(t, env, env.jobItem.ID, "req-1", 0),
+		pendingLineEntry(env.jobItem.ID, "req-2", 1))
+	gate := &resumeEntryReadGate{ResumableStore: env.p.resumable, reached: make(chan struct{})}
+	env.p.resumable = gate
+	runAbortAtGate(t, env, gate.reached, true, false)
+	if got := durableJobStatus(t, env).Status; got != openai.BatchStatusInProgress {
+		t.Errorf("status = %q, want in_progress", got)
+	}
+	entries, err := env.resumable.ListBatchEntries(context.Background(), env.jobItem.ID, -1, 10)
+	if err != nil || len(entries) != 2 || entries[0].Status != db.ResumableEntryCompleted {
+		t.Errorf("checkpointed entries = %+v, err = %v", entries, err)
+	}
+}
+
+type preprocessErrorFiles struct {
+	filesapi.BatchFilesClient
+	onRead func() error
+}
+
+func (f *preprocessErrorFiles) Retrieve(context.Context, string, string) (io.ReadCloser, *filesapi.BatchFileMetadata, error) {
+	if err := f.onRead(); err != nil {
+		return nil, nil, err
+	}
+	return nil, nil, errors.New("input storage unavailable")
+}
+
+func TestRunJob_Resumable_FreshPreprocessErrorAfterPersistedCancel(t *testing.T) {
+	for _, otherOwner := range []bool{false, true} {
+		t.Run(fmt.Sprintf("other_owner=%v", otherOwner), func(t *testing.T) {
+			env := setupDurableJob(t, "job-preprocess-cancel", []string{"test-model"})
+			env.jobItem.Resumable = false
+			if err := env.dbClient.DBStore(testLoggerCtx(t), env.jobItem); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().Unix()
+			env.p.files.storage = &preprocessErrorFiles{BatchFilesClient: env.p.files.storage, onRead: func() error {
+				row := *env.jobItem
+				row.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling, CancellingAt: &now})
+				if otherOwner {
+					row.ProcessorID = "other-processor"
+					row.Epoch++
+				}
+				return env.dbClient.DBStore(context.Background(), &row)
+			}}
+			waitDone(t, env.runResumedJobAsync(t, &db.BatchJobPriority{ID: env.jobItem.ID, Epoch: 1, SLO: time.Now().Add(time.Minute)}), "runJob")
+			want := openai.BatchStatusCancelled
+			if otherOwner {
+				want = openai.BatchStatusCancelling
+			}
+			status := durableJobStatus(t, env)
+			if status.Status != want || status.CancellingAt == nil || *status.CancellingAt != now {
+				t.Errorf("status = %+v, want %s preserving cancelling_at", status, want)
+			}
+			if !otherOwner && status.CancelledAt == nil {
+				t.Error("missing cancelled timestamp")
+			}
+			if got := env.asyncClient.submitCount(); got != 0 {
+				t.Errorf("submitted requests = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func (g *activationResultGate) Store(ctx context.Context, fileName, folderName string, fileSizeLimit, lineNumLimit int64, reader io.Reader) (*filesapi.BatchFileMetadata, error) {
 	if fileName != g.key {
 		return g.BatchFilesClient.Store(ctx, fileName, folderName, fileSizeLimit, lineNumLimit, reader)
