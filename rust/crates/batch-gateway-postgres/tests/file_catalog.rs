@@ -1939,3 +1939,47 @@ async fn a_catalog_on_an_unmigrated_table_fails_to_open() {
         Err(FileCatalogInitError::Binding(_))
     ));
 }
+
+#[tokio::test]
+async fn catalogs_opened_together_agree_on_the_store() {
+    let pg = Postgres::start().await;
+    let first = StoreIdentity::s3("files-a");
+    let other = StoreIdentity::s3("files-b");
+    for (name, store) in [("same", &first), ("different", &other)] {
+        let files = pg.migrated(name).await.files;
+        let mut winner = pg.pool.begin().await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO {} (store_id) VALUES ($1)",
+            store_binding_table(&files)
+        )))
+        .bind(first.as_str())
+        .execute(&mut *winner)
+        .await
+        .unwrap();
+        let (result, ()) = tokio::join!(open(&pg, &files, store), async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let blocked: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                         WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                    )
+                    .fetch_one(&pg.pool)
+                    .await
+                    .unwrap();
+                    if blocked {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            winner.commit().await.unwrap();
+        });
+        if store == &first {
+            result.unwrap();
+        } else {
+            assert_store_mismatch(result, &first, store);
+        }
+    }
+}

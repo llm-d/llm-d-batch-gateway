@@ -111,16 +111,23 @@ impl PostgresFileCatalog {
     ) -> Result<Self, FileCatalogInitError> {
         let limit = i64::try_from(tenant_limit_bytes)
             .map_err(|_overflow| FileCatalogInitError::TenantLimitTooLarge(tenant_limit_bytes))?;
-        let bound: String = sqlx::query_scalar(AssertSqlSafe(format!(
+        let binding = store_binding_table(&files);
+        let bound: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
             "WITH bound AS (INSERT INTO {binding} (store_id) VALUES ($1) \
              ON CONFLICT (singleton) DO NOTHING RETURNING store_id) \
-             SELECT store_id FROM bound UNION ALL SELECT store_id FROM {binding} LIMIT 1",
-            binding = store_binding_table(&files)
+             SELECT store_id FROM bound UNION ALL SELECT store_id FROM {binding} LIMIT 1"
         )))
         .bind(store.as_str())
-        .fetch_one(db.pool())
+        .fetch_optional(db.pool())
         .await
         .map_err(FileCatalogInitError::Binding)?;
+        let bound = match bound {
+            Some(bound) => bound,
+            None => sqlx::query_scalar(AssertSqlSafe(format!("SELECT store_id FROM {binding}")))
+                .fetch_one(db.pool())
+                .await
+                .map_err(FileCatalogInitError::Binding)?,
+        };
         if bound != store.as_str() {
             return Err(FileCatalogInitError::StoreMismatch {
                 bound: StoreIdentity::new(bound),
