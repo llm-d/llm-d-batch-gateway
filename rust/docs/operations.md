@@ -350,6 +350,35 @@ Transport requirements:
   llm-d-async before the gateway worker; the producer refuses a schema older than version 2. It
   may share the gateway's Postgres server; use a separate database.
 
+### Media references
+
+Lines for `/v1/audio/transcriptions`, `/v1/audio/translations` and `/v1/images/edits` carry
+references that llm-d-async turns into multipart uploads. The audio endpoints must be listed in
+`batches.extra_endpoints`. The worker accepts these forms and fails the batch with
+`invalid_media` for anything else:
+
+| Field | Forms |
+|---|---|
+| audio `body.file` | `s3://bucket/key`, a base64 `data:` URL, or a signed GCS V4 `https` URL |
+| image edit `body.images[].image_url` | `s3://bucket/key` or a base64 `data:image/...` URL |
+
+- **`s3://` references** are read with llm-d-async's credentials. When the files store is S3, a
+  reference into its bucket must stay in the batch tenant's folder. Access to any other bucket is
+  up to the transform's `allowedBuckets`.
+- **Signed GCS URLs** need `provider` on the model's route, equal to the `provider` of the
+  llm-d-async `gcs_file_multipart` transform. The worker sends the URL as `gcs_uri` and the
+  provider in request metadata. The URL's host must be in `worker.dispatch.gcs_signed_url_hosts`
+  and in the transform's allowed hosts.
+- `gcloud storage sign-url` puts the bucket in the host, so its URLs need
+  `<bucket>.storage.googleapis.com` in both host lists. When it signs by impersonating a service
+  account, a URL lives at most 12 hours.
+- A signed URL must outlive the batch deadline, `created_at` + `completion_window`. V4 URLs live
+  at most seven days, so a longer window cannot use them. A URL that expires sooner, or a route
+  without a provider, fails that line with `invalid_request_error`; the rest of the batch runs.
+
+A signed URL grants access to its object. The worker never puts one in an error message, but it
+is stored in the input file and, until the request finishes, in the llm-d-async queue.
+
 ## Postgres
 
 - Version 13 or newer; `batch-gateway migrate` refuses older servers.

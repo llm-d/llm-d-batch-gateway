@@ -50,7 +50,7 @@ use batch_gateway_core::{
     files::{
         catalog::{BackendFailure, CatalogBackendError},
         contracts::FilePurpose,
-        model::{FileId, FileInfo, FileListQuery, FilePage},
+        model::{FileId, FileInfo, FileListQuery, FilePage, tenant_folder},
         service::{FileDownload, FileService, FileServiceError, FileUploadSession, NewFileContent},
     },
     ids::{OpensslRandom, random_token},
@@ -58,9 +58,11 @@ use batch_gateway_core::{
     pagination::SortOrder,
 };
 use batch_gateway_postgres::batches::worker::PostgresWorkerCatalog;
-use batch_gateway_worker::{gc::WorkerGc, spill::SpillStore};
+use batch_gateway_worker::{gc::WorkerGc, spill::SpillStore, worker::FilesBucket};
 use bytes::Bytes;
-use common::{Files, Gateway, Scenario, Transport, chat, line};
+use common::{
+    Files, Gateway, MODEL, Scenario, TENANT, TRANSCRIPTIONS, Transport, chat, line, wait_for,
+};
 use futures::stream::BoxStream;
 use redis::{AsyncCommands as _, aio::MultiplexedConnection};
 use sqlx::AssertSqlSafe;
@@ -349,18 +351,6 @@ async fn connect_redis(port: u16) -> MultiplexedConnection {
             }
             Err(error) => panic!("{error}"),
         }
-    }
-}
-
-/// Poll `check` until it holds; panics after [`WAIT`].
-async fn wait_for(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !check().await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -1910,4 +1900,195 @@ async fn batch_usage_distinguishes_missing_usage_from_cancelled_work() {
         }
         worker.stop().await;
     }
+}
+
+/// A signed GCS URL of `object`, signed now for `lifetime` seconds.
+async fn signed_url(gateway: &Gateway, object: &str, lifetime: u64) -> String {
+    let date: String =
+        sqlx::query_scalar(r#"SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"')"#)
+            .fetch_one(&gateway.pool)
+            .await
+            .unwrap();
+    format!(
+        "https://storage.googleapis.com/bkt/{object}?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=sa%2Fscope&X-Goog-Date={date}&X-Goog-Expires={lifetime}&X-Goog-SignedHeaders=host&X-Goog-Signature={}",
+        "ab".repeat(256)
+    )
+}
+
+/// A transcription request line of `model` for `file`.
+fn transcription(custom_id: &str, model: &str, file: &str) -> String {
+    serde_json::json!({
+        "custom_id": custom_id, "method": "POST", "url": TRANSCRIPTIONS,
+        "body": {"model": model, "file": file, "language": "en"},
+    })
+    .to_string()
+        + "\n"
+}
+
+async fn create_transcriptions(scenario: &Scenario<'_>, text: &str) -> BatchInfo {
+    scenario
+        .create_on(
+            TRANSCRIPTIONS,
+            text,
+            "24h",
+            PassThroughHeaders::default(),
+            None,
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_gcs_urls_are_queued_for_the_provider_and_short_ones_fail_alone() {
+    let stack = regression_stack().await;
+    let mut scenario = stack.gateway.scenario("gcs", &stack.transport()).await;
+    let queue = scenario.park();
+    scenario.config["routing"]["models"][MODEL]["provider"] = "whisper".into();
+    scenario.config["routing"]["models"]["bare"] = serde_json::json!({"queue": queue});
+    let long = signed_url(&stack.gateway, "a.wav", 172_800).await;
+    let short = signed_url(&stack.gateway, "b.wav", 3_600).await;
+    let text = [
+        transcription("long", MODEL, &long),
+        transcription("short", MODEL, &short),
+        transcription("s3", MODEL, "s3://media/c.wav"),
+        transcription("bare", "bare", &long),
+        transcription("unknown", "nowhere", &long),
+    ]
+    .concat();
+
+    let mut admin = stack.redis().await;
+    let _: () = redis::cmd("REPLICAOF")
+        .arg("127.0.0.1")
+        .arg(1)
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    let worker = scenario.worker().await;
+    let batch = create_transcriptions(&scenario, &text).await;
+    wait_for("refused submissions", async || {
+        worker.count("submits_unknown") >= 4
+    })
+    .await;
+    let _: () = redis::cmd("REPLICAOF")
+        .arg("NO")
+        .arg("ONE")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    wait_for("both sendable lines enqueued", async || {
+        scenario.lines_in(&batch.id, "enqueued").await == 2
+    })
+    .await;
+
+    let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+    let queued = upstream.envelopes(&scenario, &batch.id).await;
+    assert_eq!(queued.keys().collect::<Vec<_>>(), ["long", "s3"]);
+    assert_eq!(
+        queued["long"]["payload"],
+        serde_json::json!({"model": MODEL, "gcs_uri": long, "language": "en"}),
+        "a resubmitted line is still rewritten"
+    );
+    assert_eq!(queued["long"]["metadata"]["provider"], "whisper");
+    assert_eq!(queued["long"]["metadata"]["userid"], TENANT);
+    assert_eq!(queued["long"]["endpoint"], TRANSCRIPTIONS);
+    assert_eq!(
+        queued["s3"]["payload"],
+        serde_json::json!({"model": MODEL, "file": "s3://media/c.wav", "language": "en"})
+    );
+    assert_eq!(queued["s3"]["metadata"].get("provider"), None);
+
+    assert_eq!(upstream.answer_all().await, 2);
+    let batch = scenario.terminal(&batch.id, WAIT).await;
+    assert_eq!(batch.status, BatchStatus::Completed, "{batch:?}");
+    assert_eq!(
+        batch.request_counts,
+        RequestCounts {
+            total: 5,
+            completed: 2,
+            failed: 3
+        }
+    );
+    let errors: BTreeMap<String, (String, String)> = stack
+        .gateway
+        .read_lines(batch.error_file_id.as_ref().unwrap())
+        .await
+        .into_iter()
+        .map(|line| {
+            let error = line.error.unwrap();
+            (line.custom_id, (error.code, error.message))
+        })
+        .collect();
+    assert_eq!(errors["short"].0, "invalid_request_error");
+    assert!(
+        errors["short"]
+            .1
+            .contains("expires before the batch deadline")
+    );
+    assert_eq!(errors["bare"].0, "invalid_request_error");
+    assert!(errors["bare"].1.contains("no provider"));
+    assert_eq!(errors["unknown"].0, "model_not_found");
+    assert!(
+        errors
+            .values()
+            .all(|(_, message)| !message.contains("https://")),
+        "{errors:?}"
+    );
+    worker.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_outside_the_tenant_folder_or_the_host_list_fails_the_batch() {
+    let stack = regression_stack().await;
+    let mut scenario = stack.gateway.scenario("media", &stack.transport()).await;
+    let queue = scenario.park();
+    scenario.config["routing"]["models"][MODEL]["provider"] = "whisper".into();
+    let worker = scenario
+        .worker_with(|deps| {
+            deps.files_bucket = Some(FilesBucket {
+                bucket: "files".to_owned(),
+                prefix: Some("pfx".to_owned()),
+            });
+        })
+        .await;
+    let own = format!("s3://files/pfx/{}/a.wav", tenant_folder(TENANT));
+    let other = format!("s3://files/pfx/{}/a.wav", tenant_folder("other"));
+    let evil = signed_url(&stack.gateway, "a.wav", 172_800)
+        .await
+        .replace("storage.googleapis.com", "evil.example");
+    let text = [
+        transcription("own", MODEL, &own),
+        transcription("other", MODEL, &other),
+        transcription("evil", MODEL, &evil),
+    ]
+    .concat();
+    let batch = create_transcriptions(&scenario, &text).await;
+    let batch = scenario.terminal(&batch.id, WAIT).await;
+    assert_eq!(batch.status, BatchStatus::Failed, "{batch:?}");
+    let errors = batch.errors;
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| (error.line, error.code.as_str(), error.param.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (Some(2), "invalid_media", Some("body")),
+            (Some(3), "invalid_media", Some("body")),
+        ]
+    );
+    assert!(errors[0].message.contains("outside this tenant's files"));
+    assert!(errors[1].message.contains("gcs_signed_url_hosts"));
+    assert!(!errors[1].message.contains("evil.example"));
+    let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+    assert!(upstream.queued().await.is_empty());
+
+    let batch = create_transcriptions(&scenario, &transcription("own", MODEL, &own)).await;
+    wait_for("the tenant's own file queued", async || {
+        upstream.queued().await.len() == 1
+    })
+    .await;
+    upstream.answer_all().await;
+    assert_eq!(
+        scenario.terminal(&batch.id, WAIT).await.status,
+        BatchStatus::Completed
+    );
+    worker.stop().await;
 }

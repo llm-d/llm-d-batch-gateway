@@ -17,6 +17,7 @@ mod finalize;
 pub mod gc;
 mod ingest;
 mod input;
+mod media;
 pub mod metrics;
 mod output;
 mod results;

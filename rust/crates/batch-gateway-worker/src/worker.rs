@@ -28,6 +28,15 @@ use crate::{
     transport::{TransportError, Transports},
 };
 
+/// Where the files store keeps every tenant's objects in S3.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FilesBucket {
+    /// The bucket.
+    pub bucket: String,
+    /// Key prefix of every object, without a trailing `/`.
+    pub prefix: Option<String>,
+}
+
 /// What a worker is built on. The worker owns every part.
 pub struct WorkerDeps {
     /// Batch ownership.
@@ -45,6 +54,9 @@ pub struct WorkerDeps {
     /// file under `results.spill_prefix`. The copy is made by a server-side
     /// copy within this store, so it must be the same store.
     pub spill_store: Arc<dyn ObjectStore>,
+    /// The S3 bucket of the files store, where media references must stay in
+    /// the batch tenant's folder; `None` when the store is not S3.
+    pub files_bucket: Option<FilesBucket>,
     /// Where the worker records its metrics.
     pub metrics: WorkerMetrics,
     /// Hints that wake the claim loop and running batches before their
@@ -87,6 +99,8 @@ pub(crate) struct Context {
     pub(crate) pass_through_headers: HeaderAllowlist,
     /// Spilled bodies.
     pub(crate) spill: SpillStore,
+    /// The S3 bucket of the files store.
+    pub(crate) files_bucket: Option<FilesBucket>,
     /// Source of worker IDs, dispatch tokens and spill keys.
     pub(crate) random: OpensslRandom,
     /// Producers.
@@ -146,6 +160,7 @@ impl Worker {
                 sealer: deps.sealer,
                 pass_through_headers: deps.pass_through_headers,
                 spill,
+                files_bucket: deps.files_bucket,
                 random,
                 transports,
                 router,

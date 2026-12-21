@@ -298,6 +298,10 @@ worker:
     # Authenticated tenant in async metadata for quota gates and fairness.
     # Match the gate's attribute; null disables it (also under compat go).
     tenant_metadata_key: userid
+    # Exact hosts a signed GCS URL in body.file of an audio request may name.
+    # List <bucket>.storage.googleapis.com for virtual-hosted URLs; an empty
+    # list refuses signed URLs.
+    gcs_signed_url_hosts: [storage.googleapis.com]
   results:
     # Concurrent receive loops on the result queue.
     collectors: 1
@@ -330,6 +334,9 @@ worker:
         # Sent as x-llm-d-inference-objective, the InferenceObjective the
         # endpoint picker reads for priority. Unset by default.
         # inference_objective: batch
+        # Provider of the llm-d-async gcs_file_multipart transform. Required
+        # for signed GCS URLs in body.file of audio requests. Unset by default.
+        # provider: whisper
     # Route of every other model. Unset by default.
     # default_route:
     #   queue: batch-gateway:requests

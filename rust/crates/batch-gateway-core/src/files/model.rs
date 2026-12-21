@@ -196,6 +196,18 @@ pub struct FileListQuery {
 /// One page of visible files.
 pub type FilePage = Page<FileInfo>;
 
+/// Folder holding every byte-store object of the files of `tenant`: `t-` and
+/// the first 61 hex digits of SHA-256 over the tenant ID.
+#[must_use]
+pub fn tenant_folder(tenant: &str) -> String {
+    let digest = openssl::sha::sha256(tenant.as_bytes());
+    let mut folder = String::with_capacity(2 + 64);
+    folder.push_str("t-");
+    crate::ids::push_hex(&mut folder, &digest);
+    folder.truncate(2 + 61);
+    folder
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

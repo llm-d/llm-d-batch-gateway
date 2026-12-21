@@ -10,7 +10,7 @@ use batch_gateway_core::{
 };
 use serde::Deserialize;
 
-use crate::spill::parse_prefix;
+use crate::{media::PROVIDER_METADATA_KEY, spill::parse_prefix};
 
 /// Worker configuration. Durations are in milliseconds. An option of type
 /// `Option` is compat-dependent: unset, it takes the value
@@ -114,6 +114,9 @@ pub struct DispatchConfig {
     /// Authenticated tenant in async request metadata; `None` disables it.
     /// Match the quota gate's `attribute` (normally `userid`).
     pub tenant_metadata_key: Option<String>,
+    /// Exact hosts a signed GCS URL in the `file` of an audio request may
+    /// name; none refuses every signed URL.
+    pub gcs_signed_url_hosts: Vec<String>,
 }
 
 impl Default for DispatchConfig {
@@ -125,6 +128,7 @@ impl Default for DispatchConfig {
             body_cache_bytes: 32 << 20,
             trace_context_headers: None,
             tenant_metadata_key: Some("userid".to_owned()),
+            gcs_signed_url_hosts: vec!["storage.googleapis.com".to_owned()],
         }
     }
 }
@@ -205,6 +209,11 @@ pub struct RouteConfig {
     /// Inference objective sent with every request.
     #[serde(default)]
     pub inference_objective: Option<String>,
+    /// Provider of the llm-d-async `gcs_file_multipart` transform, sent with
+    /// audio requests whose `file` is a signed GCS URL. Without one, such
+    /// requests are refused.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 /// The llm-d-async transport.
@@ -300,6 +309,17 @@ pub enum ConfigError {
         "dispatch.tenant_metadata_key must use ASCII letters, digits, '.', '_' or '-', and must not be traceparent, tracestate or baggage"
     )]
     TenantMetadataKey,
+    /// The tenant would overwrite the provider in request metadata.
+    #[error("dispatch.tenant_metadata_key must not be `provider` when a route sets provider")]
+    ProviderMetadataKey,
+    /// A route names an empty provider.
+    #[error("routing providers must not be empty")]
+    EmptyProvider,
+    /// A signed URL host is not a bare host name.
+    #[error(
+        "dispatch.gcs_signed_url_hosts entry `{0}` must be a host name without scheme, port, path or wildcard"
+    )]
+    SignedUrlHost(String),
     /// A value that must be positive is zero.
     #[error("{0} must be positive")]
     Zero(&'static str),
@@ -447,6 +467,8 @@ pub(crate) struct Settings {
     pub(crate) trace_context_headers: bool,
     /// Metadata attribute carrying the authenticated tenant.
     pub(crate) tenant_metadata_key: Option<String>,
+    /// Hosts signed GCS URLs may name.
+    pub(crate) gcs_signed_url_hosts: Vec<String>,
     /// Send the tenant as fairness ID.
     pub(crate) fairness_id_from_tenant: bool,
     /// Receive loops.
@@ -572,6 +594,33 @@ impl WorkerConfig {
         {
             return Err(ConfigError::EmptyQueue);
         }
+        let mut providers = self
+            .routing
+            .default_route
+            .iter()
+            .chain(self.routing.models.values())
+            .filter_map(|route| route.provider.as_deref())
+            .peekable();
+        if providers.peek().is_some()
+            && self
+                .dispatch
+                .tenant_metadata_key
+                .as_deref()
+                .is_some_and(|key| key.eq_ignore_ascii_case(PROVIDER_METADATA_KEY))
+        {
+            return Err(ConfigError::ProviderMetadataKey);
+        }
+        if providers.any(str::is_empty) {
+            return Err(ConfigError::EmptyProvider);
+        }
+        if let Some(host) = self.dispatch.gcs_signed_url_hosts.iter().find(|host| {
+            host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        }) {
+            return Err(ConfigError::SignedUrlHost(host.clone()));
+        }
         let (result_queue, result_lease_ms) = match &self.transport {
             TransportConfig::Redis(redis) => (&redis.result_queue, redis.result_lease_ms),
             TransportConfig::Sql(sql) => (&sql.result_queue, sql.result_lease_ms),
@@ -622,6 +671,7 @@ impl WorkerConfig {
             body_cache_bytes: self.dispatch.body_cache_bytes,
             trace_context_headers: options.trace_context_headers,
             tenant_metadata_key: self.dispatch.tenant_metadata_key.clone(),
+            gcs_signed_url_hosts: self.dispatch.gcs_signed_url_hosts.clone(),
             fairness_id_from_tenant: options.fairness_id_from_tenant,
             collectors: positive(self.results.collectors, "results.collectors")?,
             receive_batch: non_zero(self.results.receive_batch, "results.receive_batch")?,
@@ -726,6 +776,45 @@ mod tests {
         assert_eq!(redis.result_lease_ms, 300_000);
         assert_eq!(redis.url.expose(), "redis://h/0");
         assert!(!format!("{config:?}").contains("redis://h/0"));
+    }
+
+    #[test]
+    fn providers_and_signed_url_hosts_are_validated() {
+        let with = |provider: &str, key: &str, hosts: &[&str]| {
+            let mut value = minimal();
+            value["routing"]["models"]["m"]["provider"] = provider.into();
+            value["dispatch"] =
+                serde_json::json!({"tenant_metadata_key": key, "gcs_signed_url_hosts": hosts});
+            settings_of(&parse(value).unwrap(), Compat::Native)
+        };
+        assert_eq!(
+            settings_of(&parse(minimal()).unwrap(), Compat::Native)
+                .unwrap()
+                .gcs_signed_url_hosts,
+            ["storage.googleapis.com"]
+        );
+        let hosts = ["bkt.storage.googleapis.com"];
+        assert_eq!(
+            with("whisper", "userid", &hosts)
+                .unwrap()
+                .gcs_signed_url_hosts,
+            hosts
+        );
+        assert!(with("whisper", "userid", &[]).is_ok());
+        assert!(matches!(
+            with("", "userid", &hosts),
+            Err(ConfigError::EmptyProvider)
+        ));
+        assert!(matches!(
+            with("whisper", "Provider", &hosts),
+            Err(ConfigError::ProviderMetadataKey)
+        ));
+        for host in ["", "https://h", "h:443", "h/b", "*.h", "h h", "h?x", "u@h"] {
+            assert!(
+                matches!(with("whisper", "userid", &[host]), Err(ConfigError::SignedUrlHost(bad)) if bad == host),
+                "{host}"
+            );
+        }
     }
 
     #[test]

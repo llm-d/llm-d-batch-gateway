@@ -18,7 +18,7 @@ use crate::{
     files::{
         catalog::{CatalogError, FileCatalog, FileCharge, FileCompletion, NewFile},
         contracts::{FilePurpose, InvalidField},
-        model::{FileId, FileInfo, FileUploadMetadata},
+        model::{FileId, FileInfo, FileUploadMetadata, tenant_folder},
         service::{FileServiceError, FileUploadSession, default::DefaultFileService},
         store::{FileStore, FileStoreWriter},
     },
@@ -405,30 +405,17 @@ fn new_file<C: FileCatalog, S: FileStore, R: RandomSource>(
 }
 
 /// Byte-store key of file `id` of `tenant`, as the Go gateway lays it out:
-/// `t-` and the first 61 hex digits of SHA-256 over the tenant ID, then the
-/// file ID with the filename's extension, `.jsonl` when it has none. An
+/// the [`tenant_folder`], then the file ID with the filename's extension, `.jsonl` when it has none. An
 /// extension holding a control character is replaced by `.jsonl`, since no
 /// object store accepts it in a key.
 fn storage_key(tenant: &str, id: &FileId, filename: &str) -> String {
-    let digest = openssl::sha::sha256(tenant.as_bytes());
     let name = filename.rsplit('/').next().unwrap_or(filename);
     let extension = name
         .rfind('.')
         .and_then(|dot| name.get(dot..))
         .filter(|ext| !ext.chars().any(|c| c.is_ascii_control()))
         .unwrap_or(".jsonl");
-    let mut key = String::with_capacity(2 + 61 + 1 + id.as_str().len() + extension.len());
-    key.push_str("t-");
-    if let Some(prefix) = digest.get(..30) {
-        crate::ids::push_hex(&mut key, prefix);
-    }
-    if let Some(&last) = digest.get(30) {
-        key.push(char::from(crate::ids::hex_nibble(last >> 4)));
-    }
-    key.push('/');
-    key.push_str(id.as_str());
-    key.push_str(extension);
-    key
+    format!("{}/{id}{extension}", tenant_folder(tenant))
 }
 
 /// Reject an empty filename or one containing NUL.

@@ -87,6 +87,8 @@ pub const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 pub const HOST: &str = "host.docker.internal";
 pub const REQUEST_QUEUE: &str = "requests";
 pub const OBJECTIVE: &str = "batch-e2e";
+/// An extra endpoint every scenario accepts.
+pub const TRANSCRIPTIONS: &str = "/v1/audio/transcriptions";
 pub const TENANT: &str = "tenant-e2e";
 pub const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 pub const TRACESTATE: &str = "vendor=e2e";
@@ -539,7 +541,7 @@ impl Gateway {
             OpensslRandom,
             self.sealer.clone(),
             BatchServiceConfig {
-                endpoints: EndpointAllowlist::default(),
+                endpoints: EndpointAllowlist::new([TRANSCRIPTIONS]).unwrap(),
                 completion_window: CompletionWindowBounds::new(
                     Duration::from_secs(1),
                     Duration::from_secs(86_400),
@@ -734,6 +736,7 @@ impl Scenario<'_> {
                 sealer: self.gateway.sealer.clone(),
                 pass_through_headers: HeaderAllowlist::new(["X-Batch-Pass"]).unwrap(),
                 spill_store: Arc::clone(&self.gateway.spill),
+                files_bucket: None,
                 metrics: metrics.clone(),
                 signals,
                 signal_source,
@@ -807,13 +810,26 @@ impl Scenario<'_> {
         headers: PassThroughHeaders,
         trace: Option<TraceContext>,
     ) -> BatchInfo {
+        self.create_on("/v1/chat/completions", lines, window, headers, trace)
+            .await
+    }
+
+    /// Create a batch for `endpoint` over an input file of `lines`.
+    pub async fn create_on(
+        &self,
+        endpoint: &str,
+        lines: &str,
+        window: &str,
+        headers: PassThroughHeaders,
+        trace: Option<TraceContext>,
+    ) -> BatchInfo {
         let input = self.upload(lines).await;
         self.service
             .create(
                 &self.gateway.owner,
                 CreateBatchRequest {
                     input_file_id: Some(input.to_string()),
-                    endpoint: Some("/v1/chat/completions".to_owned()),
+                    endpoint: Some(endpoint.to_owned()),
                     completion_window: Some(window.to_owned()),
                     metadata: None,
                     output_expires_after: None,
@@ -977,4 +993,16 @@ pub fn metric_value(registry: &prometheus::Registry, name: &str, labels: &[(&str
         }
     }
     total
+}
+
+/// Poll `check` until it holds; panics after a minute.
+pub async fn wait_for(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !check().await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

@@ -3,7 +3,10 @@
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::Router;
-use batch_gateway_config::services::{ServiceSet, ServiceSetError};
+use batch_gateway_config::{
+    sections::StoreConfig,
+    services::{ServiceSet, ServiceSetError},
+};
 use batch_gateway_core::{
     batches::signals::{BatchSignals, SignalSource},
     files::store::observed::{ObservedFileStore, StoreComponent},
@@ -18,7 +21,7 @@ use batch_gateway_worker::{
     gc::WorkerGc,
     metrics::WorkerMetrics,
     spill::SpillStore,
-    worker::{Worker, WorkerDeps, WorkerError},
+    worker::{FilesBucket, Worker, WorkerDeps, WorkerError},
 };
 use tokio::{
     net::TcpListener,
@@ -190,6 +193,17 @@ pub struct Running {
     db: Database,
 }
 
+/// The bucket of `store` when it is S3.
+fn files_bucket(store: &StoreConfig) -> Option<FilesBucket> {
+    match store {
+        StoreConfig::S3(settings) => Some(FilesBucket {
+            bucket: settings.bucket.clone(),
+            prefix: settings.prefix.clone(),
+        }),
+        StoreConfig::Filesystem(_) | StoreConfig::Gcs(_) => None,
+    }
+}
+
 /// Connect to Postgres and the byte store, open the catalogs, and start the
 /// observability listener and every configured role.
 ///
@@ -316,6 +330,7 @@ pub async fn start(config: &Config, validated: Validated) -> Result<Running, Sta
                     sealer: sealer.clone(),
                     pass_through_headers: validated.shared.pass_through_headers.clone(),
                     spill_store: object_store,
+                    files_bucket: files_bucket(&config.shared.store),
                     metrics: worker_metrics,
                     signals,
                     signal_source,

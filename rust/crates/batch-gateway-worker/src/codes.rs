@@ -29,6 +29,9 @@ pub(crate) const HEADERS_UNAVAILABLE: &str = "pass_through_headers_unavailable";
 /// The line's model has no route.
 pub(crate) const MODEL_NOT_FOUND: &str = "model_not_found";
 
+/// The line's request can no longer be sent as written.
+pub(crate) const INVALID_REQUEST: &str = "invalid_request_error";
+
 /// The transport refused the line's request on every attempt.
 pub(crate) const DISPATCH_FAILED: &str = "dispatch_failed";
 

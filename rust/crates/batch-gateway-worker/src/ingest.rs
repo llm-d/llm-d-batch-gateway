@@ -2,7 +2,7 @@
 //! does not depend on the file after it starts, then validate every line of
 //! the copy and record the lines in the ledger with their place in it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::SystemTime};
 
 use batch_gateway_core::{
     batches::{
@@ -11,11 +11,13 @@ use batch_gateway_core::{
     },
     files::service::FileServiceError,
 };
+use llm_d_async_producer::wire::UnixSeconds;
 
 use crate::{
     batch::{BatchRun, StepError},
     codes,
-    input::{InputLines, LineContent, LineErrorCode, validate},
+    input::{InputLines, LineContent, LineErrorCode, ValidLine, body, validate},
+    media::MediaRules,
     metrics::Counter,
 };
 
@@ -39,6 +41,27 @@ fn entry(code: &str, message: String, param: Option<&str>, line: Option<u64>) ->
         param: param.map(str::to_owned),
         line,
     }
+}
+
+/// Check the media `bytes`, a line [`validate`] accepted as `valid`,
+/// references.
+fn check_media(
+    run: &BatchRun<'_>,
+    rules: &MediaRules<'_>,
+    bytes: &[u8],
+    valid: &ValidLine,
+) -> Result<(), (LineErrorCode, String)> {
+    let body = body(bytes).ok_or_else(|| {
+        (
+            LineErrorCode::InvalidBody,
+            "body must be a JSON object".to_owned(),
+        )
+    })?;
+    let routed = run.context.router.route(valid.model.as_deref()).is_some();
+    let UnixSeconds(now) = UnixSeconds::from_system_time(SystemTime::now());
+    rules
+        .check(&body, routed, now)
+        .map_err(|error| (LineErrorCode::InvalidMedia, error.to_string()))
 }
 
 /// Copy the input file, then validate the copy and record its lines. Both
@@ -70,6 +93,12 @@ pub(crate) async fn ingest(run: &BatchRun<'_>) -> Result<Ingested, StepError> {
     }
     let content = context.spill.read_input(run.id()).await?;
     let mut lines = InputLines::new(content, limits.max_line_bytes);
+    let media = MediaRules::new(
+        &run.info.endpoint,
+        run.owner.tenant_id(),
+        context.files_bucket.as_ref(),
+        &context.settings.gcs_signed_url_hosts,
+    );
     let mut seen = HashSet::new();
     let mut errors = Vec::new();
     let mut pending = Vec::new();
@@ -93,9 +122,14 @@ pub(crate) async fn ingest(run: &BatchRun<'_>) -> Result<Ingested, StepError> {
             LineContent::TooLarge => 0,
         };
         let checked = match &line.content {
-            LineContent::Bytes(bytes) => {
-                validate(bytes, &run.info.endpoint).map_err(|error| (error.code, error.message))
-            }
+            LineContent::Bytes(bytes) => validate(bytes, &run.info.endpoint)
+                .map_err(|error| (error.code, error.message))
+                .and_then(|valid| {
+                    if let Some(rules) = &media {
+                        check_media(run, rules, bytes, &valid)?;
+                    }
+                    Ok(valid)
+                }),
             LineContent::TooLarge => Err((
                 LineErrorCode::LineTooLarge,
                 format!("the line is longer than {} bytes", limits.max_line_bytes),

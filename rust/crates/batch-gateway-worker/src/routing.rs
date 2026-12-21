@@ -22,6 +22,8 @@ pub(crate) struct Route {
     pub(crate) queue: usize,
     /// Inference objective, if configured.
     pub(crate) objective: Option<String>,
+    /// Provider of requests with a signed GCS URL, if configured.
+    pub(crate) provider: Option<String>,
 }
 
 /// Routes lines by model.
@@ -54,6 +56,7 @@ impl Router {
             Route {
                 queue,
                 objective: config.inference_objective.clone(),
+                provider: config.provider.clone(),
             }
         };
         let default = config.default_route.as_ref().map(&mut route);
@@ -121,6 +124,7 @@ mod tests {
         RouteConfig {
             queue: queue.to_owned(),
             inference_objective: objective.map(str::to_owned),
+            provider: None,
         }
     }
 
@@ -143,7 +147,8 @@ mod tests {
             router.route(Some("a")),
             Some(&Route {
                 queue: 1,
-                objective: Some("critical".to_owned())
+                objective: Some("critical".to_owned()),
+                provider: None,
             })
         );
         assert_eq!(router.route(Some("b")).unwrap().queue, 2);
@@ -152,6 +157,7 @@ mod tests {
         let fallback = Route {
             queue: 0,
             objective: Some("sheddable".to_owned()),
+            provider: None,
         };
         assert_eq!(router.route(Some("z")), Some(&fallback));
         assert_eq!(router.route(None), Some(&fallback));

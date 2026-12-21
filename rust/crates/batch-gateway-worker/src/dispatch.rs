@@ -57,6 +57,7 @@ use crate::{
     batch::{BatchRun, StepError, chain},
     codes,
     input::{InputLine, InputLines, LineContent, body},
+    media::{PROVIDER_METADATA_KEY, rewrite_signed_url},
     metrics::Counter,
     routing::{Route, no_route_message},
     trace,
@@ -131,6 +132,8 @@ struct Ready {
     queue: usize,
     /// The request.
     request: Request,
+    /// Its payload differs from the body in the input file.
+    rewritten: bool,
 }
 
 /// Lines to fail, grouped by error, with the model of each.
@@ -447,6 +450,25 @@ async fn chunk(
             );
             continue;
         };
+        let (payload, provider) = match rewrite_signed_url(
+            &run.info.endpoint,
+            &payload,
+            route.provider.is_some(),
+            &settings.gcs_signed_url_hosts,
+            run.info.timestamps.expires_at,
+        ) {
+            Ok(Some(rewritten)) => (rewritten, route.provider.clone()),
+            Ok(None) => (payload, None),
+            Err(error) => {
+                failures.add(
+                    codes::INVALID_REQUEST,
+                    error.to_string(),
+                    line.ordinal,
+                    line.model,
+                );
+                continue;
+            }
+        };
         let token = match &line.token {
             Some(token) if run.dispatch.reusable.get(&line.ordinal) == Some(token) => token.clone(),
             Some(_) if line.attempts >= settings.max_submit_attempts => {
@@ -470,6 +492,11 @@ async fn chunk(
         };
         let mut headers = base_headers.clone();
         context.router.apply_route_header(route, &mut headers);
+        let mut metadata = fields.clone();
+        let rewritten = provider.is_some();
+        if let Some(provider) = provider {
+            metadata.insert(PROVIDER_METADATA_KEY.to_owned(), provider);
+        }
         let id = RequestId::new(line.request_id.as_str()).map_err(StepError::RequestId)?;
         ready.push(Ready {
             ordinal: line.ordinal,
@@ -481,12 +508,13 @@ async fn chunk(
                 created,
                 deadline: UnixSeconds(run.info.timestamps.expires_at),
                 payload: Some(payload),
-                metadata: fields.clone(),
+                metadata,
                 headers,
                 endpoint: Some(run.info.endpoint.as_str().to_owned()),
                 model: line.model,
             },
             token,
+            rewritten,
         });
     }
     failures.record(run).await?;
@@ -525,6 +553,8 @@ struct ChunkLine {
     token: DispatchToken,
     /// Ledger request identifier.
     request_id: BatchRequestId,
+    /// Its payload differs from the body in the input file.
+    rewritten: bool,
 }
 
 /// Requests of one queue and the lines they belong to.
@@ -552,6 +582,7 @@ async fn submit(
             ordinal: line.ordinal,
             token: line.token,
             request_id: line.request_id,
+            rewritten: line.rewritten,
         });
     }
     let cache = context.settings.body_cache_bytes;
@@ -590,6 +621,7 @@ async fn submit(
                 ordinal,
                 token,
                 request_id,
+                rewritten,
             } = line;
             match outcomes.next() {
                 Some(SubmitOutcome::Enqueued) => {
@@ -614,7 +646,9 @@ async fn submit(
                 }
                 None => {}
             }
-            if let Some(payload) = request.payload.take() {
+            if let Some(payload) = request.payload.take()
+                && !rewritten
+            {
                 run.dispatch.keep_body(ordinal, payload, cache);
             }
         }

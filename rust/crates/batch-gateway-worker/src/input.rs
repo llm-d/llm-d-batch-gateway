@@ -205,6 +205,8 @@ pub(crate) enum LineErrorCode {
     InvalidModel,
     /// `body.stream` asks for a streamed response.
     StreamNotSupported,
+    /// `body` references media the gateway refuses.
+    InvalidMedia,
     /// The line is longer than the limit.
     LineTooLarge,
 }
@@ -221,6 +223,7 @@ impl LineErrorCode {
             Self::InvalidBody => "invalid_body",
             Self::InvalidModel => "invalid_model",
             Self::StreamNotSupported => "stream_not_supported",
+            Self::InvalidMedia => "invalid_media",
             Self::LineTooLarge => "line_too_large",
         }
     }
@@ -232,7 +235,7 @@ impl LineErrorCode {
             Self::InvalidCustomId | Self::DuplicateCustomId => Some("custom_id"),
             Self::InvalidMethod => Some("method"),
             Self::InvalidUrl => Some("url"),
-            Self::InvalidBody => Some("body"),
+            Self::InvalidBody | Self::InvalidMedia => Some("body"),
             Self::InvalidModel => Some("body.model"),
             Self::StreamNotSupported => Some("body.stream"),
         }
