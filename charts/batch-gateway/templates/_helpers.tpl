@@ -250,3 +250,75 @@ GC image string
 {{- printf "%s:%s" .Values.gc.image.repository $tag }}
 {{- end -}}
 {{- end }}
+
+{{/* ========== Schema Migration Helper ========== */}}
+
+{{/*
+initContainer that runs the binary's `migrate` subcommand before the main
+container starts. Only rendered for the postgresql backend. Concurrent runs
+across pods serialize inside PostgreSQL, so every replica can carry it. It
+gets the component's extra volumeMounts, so a connection URL that points at a
+mounted file (a CA bundle, for example) works here as in the main container.
+Usage: {{ include "batch-gateway.migrateInitContainer" (dict "root" . "component" .Values.apiserver "image" (include "batch-gateway.apiserver.image" .)) }}
+*/}}
+{{- define "batch-gateway.migrateInitContainer" -}}
+{{- if eq .root.Values.global.dbClient.type "postgresql" }}
+initContainers:
+- name: migrate
+  securityContext:
+    {{- toYaml .component.securityContext | nindent 4 }}
+  image: {{ .image }}
+  imagePullPolicy: {{ .component.image.pullPolicy }}
+  args:
+  - migrate
+  resources:
+    {{- toYaml .component.resources | nindent 4 }}
+  {{- if or .root.Values.global.secretName .component.volumeMounts }}
+  volumeMounts:
+  {{- if .root.Values.global.secretName }}
+  - name: secrets
+    mountPath: /etc/.secrets
+    readOnly: true
+  {{- end }}
+  {{- with .component.volumeMounts }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Update strategy of a Deployment or StatefulSet: .strategy from the values
+merged over .default, so a release whose values predate the key or set only
+part of it (helm upgrade --reuse-values) still gets a complete strategy.
+Set rollingUpdate explicitly so server-side apply owns the fields and can
+remove them on a later switch to Recreate or OnDelete.
+*/}}
+{{- define "batch-gateway.updateStrategy" -}}
+{{- $strategy := mergeOverwrite (deepCopy .default) (.strategy | default dict) -}}
+type: {{ $strategy.type }}
+{{- if eq $strategy.type "RollingUpdate" }}
+{{- with $strategy.rollingUpdate }}
+rollingUpdate:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Seconds in a duration written in whole hours, minutes and seconds, such as
+"30s", "2m" or "1m30s". Empty for any other form: the caller skips its check
+and the processor validates the value when it starts.
+*/}}
+{{- define "batch-gateway.durationSeconds" -}}
+{{- $d := toString . -}}
+{{- if regexMatch "^([0-9]+[hms])+$" $d -}}
+{{- $unit := dict "h" 3600 "m" 60 "s" 1 -}}
+{{- $total := 0 -}}
+{{- range regexFindAll "[0-9]+[hms]" $d -1 -}}
+{{- $n := regexFind "^[0-9]+" . -}}
+{{- $total = add $total (mul (atoi $n) (get $unit (trimPrefix $n .))) -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
+{{- end -}}

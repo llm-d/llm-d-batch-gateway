@@ -85,8 +85,8 @@ See [Processor Inference TLS](processor-inference-tls.md) for scenario-by-scenar
 
 ### 3.3 Database Connections
 
-- **Redis**: optional TLS via `global.dbClient.redis.enableTLS` in Helm values.
-- **PostgreSQL**: TLS is configured through the connection URL (e.g. `?sslmode=require`).
+- **PostgreSQL**: TLS is configured through the `postgresql-url` connection URL (for example, `?sslmode=require`).
+- **Redis/Valkey**: TLS is configured through the `redis-url` connection URL (for example, `rediss://`), and is used only by the `redis-sortedset` async transport.
 
 ## 4. Input Validation
 
@@ -174,7 +174,7 @@ Both support per-tier limits using identity attributes extracted by AuthPolicy. 
 
 - **Request IDs**: a UUID is generated for each request and propagated via the `x-request-id` header.
 - **Structured logging**: every log entry includes tenant ID, request ID, batch ID, and file ID where applicable.
-- **Distributed tracing**: OpenTelemetry integration with configurable OTLP endpoint. Redis and PostgreSQL operations are traced when enabled.
+- **Distributed tracing**: OpenTelemetry integration with configurable OTLP endpoint. PostgreSQL operations are traced when enabled.
 - **Metrics**: Prometheus metrics exposed on the observability port. See [Metrics](metrics.md).
 
 The observability port is always plain HTTP and should not be exposed externally. See [Networking](networking.md) for the port layout.

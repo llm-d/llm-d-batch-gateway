@@ -62,7 +62,8 @@ The system is designed to facilitate efficient processing of batch workloads in 
 2. **Batch Processor** ([`batch-gateway-processor`](cmd/batch-processor))
    - Pulls a batch job from a priority queue, and gets its associated file of inference requests.
    - Pre-processes the batch file and builds per-model execution plans.
-   - Sends downstream individual inference requests from the batch file, with per-model and global concurrency control.
+   - In `sync` mode, sends individual inference requests to the configured inference backend and applies per-endpoint and global concurrency control.
+   - In `async` mode, submits those requests to the llm-d-async request queue; llm-d-async controls dispatch pacing and backpressure.
    - Writes results to an output file.
    - Updates job status.
    - Listens to job events (e.g. cancellation) during job processing.
@@ -73,18 +74,19 @@ The system is designed to facilitate efficient processing of batch workloads in 
    - Backends available out of the box:
      - Job and file metadata, priority queue, events, and status: `PostgreSQL`.
       - Async request/result queue (when `dispatchMode=async`): `Redis`/`Valkey` sorted sets (default) or experimental PostgreSQL SQL transport.
-     - File storage: `S3`, `filesystem`.
+     - File storage: `S3`, `GCS`, or `filesystem`.
 
 4. **Batch Dispatcher** *(optional)* — implemented in [llm-d/llm-d-async](https://github.com/llm-d/llm-d-async)
    - An optional component that provides metrics-driven flow control for batch request dispatching.
    - Monitors downstream inference system metrics (e.g. queue depth, latency, utilization) and dynamically adjusts dispatch flow to minimize interference with interactive requests while meeting batch job SLOs.
    - Not required for batch processing — the batch processor includes built-in AIMD-based adaptive concurrency control.
    - The Batch Processor supports Redis sorted-set (default) or experimental PostgreSQL SQL transport for async request/result queues. SQL reuses the PostgreSQL URL configured for `db_client`; it does not require Redis for those queues.
+   - On both transports a result stays leased until the processor checkpoints it, so a processor that crashes before checkpointing does not lose the result; another processor recovers it without re-running inference. The SQL transport requires dispatchers on llm-d-async v1.1.0 or later. Older versions do not create the database fields needed to lease a result to one Processor, so Batch Gateway rejects them.
 
 ### Processing Flow
 
 ```text
-User → API Server → PostgreSQL (metadata) + queue backend (async only) + S3 (input file)
+User → API Server → PostgreSQL (metadata) + queue backend (async only) + file store (input file)
                          ↓
                    Priority Queue
                    (PostgreSQL)
@@ -98,13 +100,14 @@ User → API Server → PostgreSQL (metadata) + queue backend (async only) + S3 
                   - Write plans to local disk
                          ↓
               Execution
-                  - Launch per-model goroutines
-                  - Acquire global & per-model semaphores
+                  - Run the request source, dispatcher chain, and collector
+                  - sync only: acquire the global & per-endpoint semaphores
                   - Read requests from plan files
-                  - Send to llm-d Router
+                  - sync: send directly to the configured inference backend
+                  - async: submit to the llm-d-async request queue; llm-d-async applies its dispatch gates before forwarding to the inference backend
                   - Write results to output file
                          ↓
-                  Upload Results to S3
+                  Upload Results to the File Store
                          ↓
                   Update Job Status
 ```
@@ -133,8 +136,8 @@ batch-gateway/
 │   └── poc/                      # Proof-of-concept local demo
 ├── internal/                     # Private application code
 │   ├── apiserver/                # API server implementation
-│   ├── database/                 # Database clients (PostgreSQL, Redis)
-│   ├── files_store/              # File storage clients (S3, filesystem)
+│   ├── database/                 # Database clients (PostgreSQL)
+│   ├── files_store/              # File storage clients (filesystem, S3, GCS)
 │   ├── gc/                       # Garbage collector implementation
 │   ├── processor/                # Batch processor implementation
 │   ├── shared/                   # Shared types and utilities
@@ -168,9 +171,9 @@ batch-gateway/
 - Go 1.27.4 or later.
 - PostgreSQL 12+ (for metadata, priority queue, events, and optionally the async SQL transport).
 - Redis 6+ or Valkey 8+ (only for async dispatch with `redis-sortedset`).
-- S3-compatible object storage or local filesystem.
+- S3-compatible object storage, a GCS bucket, or local filesystem.
 - Docker or Podman (for containerized deployment).
-- Kubernetes 1.19+ and Helm 3.0+ (for Kubernetes deployment).
+- Kubernetes 1.21+ and Helm 3.0+ (for Kubernetes deployment).
 
 ### Local Development
 
@@ -277,6 +280,8 @@ Images are published to:
 ## API Usage
 
 The API server scopes each request to the tenant in the tenant header (`X-MaaS-Username` by default), which the auth proxy must set from the authenticated caller's identity. By default, a missing tenant header or a missing or invalid shared proxy token (`X-Gateway-Token` by default) results in `401`; see the [security guide](docs/guides/security.md#1-authentication). Set `allow_anonymous_tenant: true` only for non-production use without an auth proxy. It disables the token check and maps a missing tenant header to the `default` tenant.
+
+The following curl examples use the local-development example `cmd/apiserver/config.yaml`, which sets `allow_anonymous_tenant: true`. On a default deployment, add `X-MaaS-Username` and `X-Gateway-Token` headers to every call.
 
 ### Submit a Batch Job
 

@@ -54,7 +54,7 @@ The batch-processor supports these async producer transports:
 | Transport | Queue storage | Batch Gateway connection | Result recovery |
 | --- | --- | --- | --- |
 | `redis-sortedset` | Redis/Valkey sorted sets and lists | `redis-url` Secret key | Durable result claims and cross-processor recovery |
-| `sql` | PostgreSQL tables and leases | The shared `postgresql-url` Secret key | Immediate re-submission of unresolved entries; result recovery is not supported |
+| `sql` | PostgreSQL tables and leases | The shared `postgresql-url` Secret key | Durable result claims and cross-processor recovery |
 
 The SQL transport is provided by the upstream `producer-sql` module. It creates
 its `async_*` tables in the configured database and partitions requests across
@@ -62,12 +62,14 @@ processors using PostgreSQL leases. The Batch Gateway and the llm-d-async
 processor must use compatible upstream versions and the same PostgreSQL
 database URL.
 
-SQL result reads are destructive in the current upstream producer and do not
-provide Redis-style result acknowledgement. On Processor restart, unresolved
-entries are re-submitted immediately rather than deferred for a recovery
-window. A result consumed before its Batch Gateway checkpoint can therefore
-be lost and inference may run again, including for a result on the Processor's
-own route. SQL should not be treated as Redis-equivalent result recovery.
+SQL results are leased to the Processor that reads them and stay in
+`async_results` until the Batch Gateway checkpoints and acknowledges them. A
+lease that lapses before the acknowledgement makes the result deliverable
+again, so a replacement Processor recovers it from the previous submitter's
+route instead of re-running the inference. The claim columns arrive in the
+llm-d-async schema migration `0002`, which the llm-d-async processor applies
+at startup; upgrade the processors before the Batch Gateway, which refuses to
+start against an older schema.
 
 `redis-pubsub` and `gcp-pubsub` are llm-d-async transports, but are not
 currently producer transports supported by this Batch Gateway.
@@ -212,7 +214,7 @@ This is not needed for the 1:1 topology and is deferred to a future iteration.
 
 For a given inference pool, the batch-processor **produces** requests into the dispatcher's **request queue** for that pool; the dispatcher reads from it, gated by the dispatch budget.
 
-Note: The request queue is currently implemented by a **Redis SortedSet** that holds individual inference requests awaiting dispatch.
+Note: the default `redis-sortedset` transport implements the request queue as a **Redis SortedSet**. The `sql` transport instead stores requests in PostgreSQL tables with lease-based claims.
 
 ### Why the Producer Can Enqueue Liberally
 
@@ -273,7 +275,7 @@ The dispatcher requires no changes to support this integration, it already imple
 
 The result queue holds completed inference responses. The dispatcher writes results into this queue after receiving responses from the inference gateway; the batch-processor **consumes** results and routes them back to the appropriate job's output writer.
 
-Note: the result queue is currently implemented by a Redis list.
+Note: the default `redis-sortedset` transport implements the result queue as a Redis list. The `sql` transport stores results in PostgreSQL and leases them until the Processor checkpoint acknowledges delivery.
 
 ### Message Format
 

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
+	"k8s.io/utils/ptr"
 )
 
 // durableJobEnv bundles the processor and mock stores of a durable (async
@@ -462,8 +464,8 @@ func TestRunJob_Resumable_CompletesDurablePipeline(t *testing.T) {
 	if status.RequestCounts != wantCounts {
 		t.Fatalf("counts = %+v, want %+v", status.RequestCounts, wantCounts)
 	}
-	outFileID := stableFileID(jobID, metrics.FileTypeOutput)
-	errFileID := stableFileID(jobID, metrics.FileTypeError)
+	outFileID := stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput)
+	errFileID := stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError)
 	if status.OutputFileID == nil || *status.OutputFileID != outFileID {
 		t.Fatalf("output_file_id = %v, want %s", status.OutputFileID, outFileID)
 	}
@@ -663,14 +665,14 @@ func TestRunPollingLoop_ResumableRouting(t *testing.T) {
 
 		// Output artifact: the checkpointed object of the completed entry.
 		outLines := readArtifactLines(t, env,
-			ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+			ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 		if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 			t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 		}
 
 		// Error artifact: the pending entry as a not-executed cancelled line.
 		errLines := readArtifactLines(t, env,
-			ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+			ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 		if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 			t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
 		}
@@ -810,13 +812,13 @@ func TestRunJob_Resumable_PickupRouting(t *testing.T) {
 			}
 
 			outLines := readArtifactLines(t, env,
-				ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+				ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 			if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 				t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 			}
 
 			errLines := readArtifactLines(t, env,
-				ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+				ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 			if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 				t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
 			}
@@ -970,7 +972,7 @@ func TestRunJob_Resumable_ResumeSkipsCheckpointedEntries(t *testing.T) {
 
 	// Output artifact: both incarnations' objects, in input order.
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 2 {
 		t.Fatalf("output artifact lines = %d, want 2", len(outLines))
 	}
@@ -1036,7 +1038,7 @@ func TestRunJob_Resumable_IntegrityMismatchFailsTheJob(t *testing.T) {
 	if status.RequestCounts != wantCounts {
 		t.Fatalf("counts = %+v, want %+v (the checkpointed entry's counts)", status.RequestCounts, wantCounts)
 	}
-	outFileID := stableFileID(jobID, metrics.FileTypeOutput)
+	outFileID := stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput)
 	if status.OutputFileID == nil || *status.OutputFileID != outFileID {
 		t.Fatalf("output_file_id = %v, want the committed artifact %s", status.OutputFileID, outFileID)
 	}
@@ -1194,6 +1196,69 @@ func TestFinalizeResumableJob_RefinalizesIdempotently(t *testing.T) {
 	}
 }
 
+// TestAssembleResumableArtifacts_NewEpochAcceptsMoreCompleteSnapshot covers
+// the recovery boundary where one incarnation publishes partial artifacts but
+// loses ownership before the terminal status write. The next epoch may
+// checkpoint previously unresolved work; its more complete artifact must not
+// collide with the immutable object published by the losing epoch.
+func TestAssembleResumableArtifacts_NewEpochAcceptsMoreCompleteSnapshot(t *testing.T) {
+	const jobID = "job-resumable-new-snapshot"
+
+	env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+	first := checkpointedLineEntry(t, env, jobID, "req-1", 0)
+	env.jobItem.Epoch = 2
+	env.stageResumedClaim(t, 2, first, pendingLineEntry(jobID, "req-2", 1))
+
+	_, losingOutputID, _, err := env.p.assembleResumableArtifacts(
+		testLoggerCtx(t), env.jobItem, env.jobInfo, batch_types.ErrCodeBatchFailed)
+	if err != nil {
+		t.Fatalf("assemble losing snapshot: %v", err)
+	}
+
+	// A requeue advances the ownership epoch. The new owner finishes req-2,
+	// while req-1 retains its original checkpoint.
+	env.jobItem.Epoch = 3
+	second := checkpointedLineEntry(t, env, jobID, "req-2", 1)
+	env.stageResumedClaim(t, 3, first, second)
+
+	_, winningOutputID, _, err := env.p.assembleResumableArtifacts(
+		testLoggerCtx(t), env.jobItem, env.jobInfo, "")
+	if err != nil {
+		t.Fatalf("assemble winning snapshot: %v", err)
+	}
+	if winningOutputID == losingOutputID {
+		t.Fatalf("artifact ID did not advance with ownership epoch: %s", winningOutputID)
+	}
+
+	lines := readArtifactLines(t, env,
+		ucom.FileStorageName(winningOutputID, jobOutputStorageName(jobID)))
+	if len(lines) != 2 {
+		t.Fatalf("winning artifact lines = %d, want 2", len(lines))
+	}
+
+	// Selecting the epoch-3 snapshot through the fenced terminal write makes
+	// the epoch-2 object and its file record safe to remove.
+	env.resumable.SetBatchStatus(jobID, string(openai.BatchStatusFinalizing))
+	env.jobItem.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusFinalizing})
+	counts := &openai.BatchRequestCounts{Total: 2, Completed: 2}
+	if err := env.p.finalizeResumableStatus(testLoggerCtx(t), NewStatusUpdater(env.dbClient), env.jobItem,
+		openai.BatchStatusFinalizing, openai.BatchStatusCompleted, counts, winningOutputID, ""); err != nil {
+		t.Fatalf("select winning snapshot: %v", err)
+	}
+	folder, err := ucom.GetFolderNameByTenantID(env.jobInfo.TenantID)
+	if err != nil {
+		t.Fatalf("GetFolderNameByTenantID: %v", err)
+	}
+	losingKey := ucom.FileStorageName(losingOutputID, jobOutputStorageName(jobID))
+	if _, _, err := env.filesClient.Retrieve(context.Background(), losingKey, folder); err == nil {
+		t.Fatal("losing artifact object survived terminal selection")
+	}
+	files, _, _, err := env.fileDB.DBGet(context.Background(), &db.FileQuery{BaseQuery: db.BaseQuery{IDs: []string{losingOutputID}}}, true, 0, 1)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("losing artifact record: err=%v len=%d", err, len(files))
+	}
+}
+
 // TestFinalizeResumableJob_IntegrityFailureLeavesRowRetryable verifies that
 // a result object that no longer matches its checkpointed digest aborts the
 // artifact write (no partial object is committed) and returns the error
@@ -1237,7 +1302,7 @@ func TestFinalizeResumableJob_IntegrityFailureLeavesRowRetryable(t *testing.T) {
 	}
 
 	// The aborted output artifact was never committed.
-	outKey := ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID))
+	outKey := ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID))
 	if _, _, err := env.filesClient.Retrieve(context.Background(), outKey, folder); err == nil {
 		t.Fatal("aborted output artifact is visible in storage")
 	}
@@ -1326,7 +1391,7 @@ func TestFinalizeResumableJob_FinalizingRequestCounts(t *testing.T) {
 				checkpointedLineEntry(t, env, jobID, "req-1", 0),
 				rejectedLineEntry(t, env, jobID, "req-2", 1),
 			)
-			errKey := ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID))
+			errKey := ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID))
 			env.p.files.storage = &failingCommitFilesClient{
 				MockBatchFilesClient: env.p.files.storage.(*mockfiles.MockBatchFilesClient),
 				failKey:              errKey,
@@ -1377,7 +1442,7 @@ func TestFinalizeResumableJob_ErrorArtifactCommitFailureKeepsOutput(t *testing.T
 	)
 
 	// Fail only the error artifact's commit; the output artifact commits.
-	errKey := ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID))
+	errKey := ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID))
 	env.p.files.storage = &failingCommitFilesClient{
 		MockBatchFilesClient: env.p.files.storage.(*mockfiles.MockBatchFilesClient),
 		failKey:              errKey,
@@ -1394,7 +1459,7 @@ func TestFinalizeResumableJob_ErrorArtifactCommitFailureKeepsOutput(t *testing.T
 
 	// The committed output artifact survives in storage with its file record,
 	// instead of being orphaned by a degraded failed write.
-	outFileID := stableFileID(jobID, metrics.FileTypeOutput)
+	outFileID := stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput)
 	outLines := readArtifactLines(t, env, ucom.FileStorageName(outFileID, jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
@@ -1423,7 +1488,7 @@ func TestFinalizeResumableJob_ErrorArtifactCommitFailureKeepsOutput(t *testing.T
 	if status.OutputFileID == nil || *status.OutputFileID != outFileID {
 		t.Fatalf("output_file_id = %v, want the committed artifact %s", status.OutputFileID, outFileID)
 	}
-	if status.ErrorFileID == nil || *status.ErrorFileID != stableFileID(jobID, metrics.FileTypeError) {
+	if status.ErrorFileID == nil || *status.ErrorFileID != stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError) {
 		t.Fatalf("error_file_id = %v, want the error artifact", status.ErrorFileID)
 	}
 }
@@ -1491,7 +1556,7 @@ func TestFinalizeResumableJob_CancelDuringFinalization(t *testing.T) {
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	wantIDs := []string{stableBatchRequestID(jobID, "req-1"), stableBatchRequestID(jobID, "req-2")}
 	if len(outLines) != len(wantIDs) {
 		t.Fatalf("output artifact lines = %d, want %d", len(outLines), len(wantIDs))
@@ -1544,7 +1609,7 @@ func TestRunJob_Resumable_ArtifactFollowsInputOrderAcrossModels(t *testing.T) {
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	wantIDs := []string{
 		stableBatchRequestID(jobID, "req-1"),
 		stableBatchRequestID(jobID, "req-2"),
@@ -1629,13 +1694,13 @@ func TestRunJob_Resumable_MidRunCancelFinalizesThroughTheFence(t *testing.T) {
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 	}
 
 	errLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 	if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 		t.Fatalf("error artifact = %+v, want the req-2 line", errLines)
 	}
@@ -1690,13 +1755,13 @@ func TestRunJob_Resumable_MidRunExpiryFinalizesThroughTheFence(t *testing.T) {
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 	}
 
 	errLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 	if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 		t.Fatalf("error artifact = %+v, want the req-2 line", errLines)
 	}
@@ -1815,12 +1880,12 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 	// The checkpointed entry's object is the output artifact; the pending
 	// entry is a not-executed cancelled line.
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 	}
 	errLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 	if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 		t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
 	}
@@ -1885,12 +1950,12 @@ func TestRunJob_Resumable_ExpiryDuringPreprocessingFinalizesThroughTheFence(t *t
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 	}
 	errLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 	if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 		t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
 	}
@@ -1945,18 +2010,97 @@ func TestHandleJobError_Resumable_MidRunFailureFinalizesThroughTheFence(t *testi
 	}
 
 	outLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
 	if len(outLines) != 1 || outLines[0].ID != stableBatchRequestID(jobID, "req-1") {
 		t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 	}
 
 	errLines := readArtifactLines(t, env,
-		ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)))
+		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
 	if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
 		t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
 	}
 	if errLines[0].Error == nil || errLines[0].Error.Code != string(batch_types.ErrCodeBatchFailed) {
 		t.Fatalf("error line = %+v, want code %s", errLines[0], batch_types.ErrCodeBatchFailed)
+	}
+}
+
+// TestHandleJobError_Resumable_ReportsErrors verifies the errors list of a
+// resumed pickup that fails before recoverResumable builds the sink. Input
+// that no longer passes validation (for example its endpoint was removed from
+// the configuration during a rollout) is reported with its line, like a fresh
+// batch; any other error is reported as one generic batch_failed entry.
+func TestHandleJobError_Resumable_ReportsErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause error
+		want  *openai.BatchErrors
+	}{
+		{
+			name: "input line error",
+			cause: fmt.Errorf("validate request at line %d: %w", 2, &inputLineError{
+				line:  2,
+				param: "url",
+				err:   errors.New("invalid endpoint: /v1/custom"),
+			}),
+			want: &openai.BatchErrors{
+				Object: "list",
+				Data: []openai.BatchError{{
+					Code:    "invalid_request",
+					Message: "invalid endpoint: /v1/custom",
+					Param:   ptr.To("url"),
+					Line:    ptr.To(int64(2)),
+				}},
+			},
+		},
+		{
+			name:  "internal error",
+			cause: errors.New("open input file stream: connection refused"),
+			want: &openai.BatchErrors{
+				Object: "list",
+				Data: []openai.BatchError{{
+					Code:    "batch_failed",
+					Message: "The batch failed because of a system error.",
+				}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const jobID = "job-resumable-reports-errors"
+
+			env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+
+			env.jobItem.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusInProgress})
+			env.jobItem.Epoch = 2
+			if err := env.dbClient.DBStore(testLoggerCtx(t), env.jobItem); err != nil {
+				t.Fatalf("DBStore job item: %v", err)
+			}
+			env.stageResumedClaim(t, 2,
+				checkpointedLineEntry(t, env, jobID, "req-1", 0),
+				pendingLineEntry(jobID, "req-2", 1),
+			)
+
+			// No result sink: preprocessing fails before recoverResumable builds it.
+			env.p.handleJobError(testLoggerCtx(t), &jobExecutionParams{
+				updater: NewStatusUpdater(env.dbClient),
+				jobItem: env.jobItem,
+				jobInfo: env.jobInfo,
+				task:    &db.BatchJobPriority{ID: jobID, SLO: time.Now().Add(1 * time.Hour), Epoch: 2, Resumable: true},
+			}, tt.cause)
+
+			status := durableJobStatus(t, env)
+			if status.Status != openai.BatchStatusFailed {
+				t.Fatalf("status = %s, want failed", status.Status)
+			}
+			wantCounts := openai.BatchRequestCounts{Total: 2, Completed: 1, Failed: 1}
+			if status.RequestCounts != wantCounts {
+				t.Fatalf("counts = %+v, want %+v", status.RequestCounts, wantCounts)
+			}
+			if !reflect.DeepEqual(status.Errors, tt.want) {
+				t.Fatalf("errors = %s, want %s", mustJSON(t, status.Errors), mustJSON(t, tt.want))
+			}
+		})
 	}
 }
 
@@ -2028,7 +2172,7 @@ func TestRunJob_Resumable_PanicAfterCheckpointLeavesRowRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFolderNameByTenantID: %v", err)
 	}
-	outKey := ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID))
+	outKey := ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID))
 	if _, _, err := env.filesClient.Retrieve(context.Background(), outKey, folder); err == nil {
 		t.Fatal("aborted output artifact is visible in storage")
 	}
