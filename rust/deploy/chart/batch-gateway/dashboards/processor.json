@@ -386,7 +386,7 @@
       }
     },
     {
-      "title": "Result Deliveries (received / discarded / unparsable)",
+      "title": "Result Deliveries (received / discarded / unparsable / without token)",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
@@ -406,6 +406,10 @@
         {
           "expr": "sum(rate(batch_gateway_worker_results_unparsable_total{namespace=\"$namespace\"}[5m]))",
           "legendFormat": "unparsable"
+        },
+        {
+          "expr": "sum(rate(batch_gateway_worker_results_without_token_total{namespace=\"$namespace\"}[5m]))",
+          "legendFormat": "without token"
         }
       ],
       "fieldConfig": {

@@ -316,6 +316,8 @@ pub(crate) enum Counter {
     ResultsDiscarded,
     /// `batch_gateway_worker_results_unparsable_total`.
     ResultsUnparsable,
+    /// `batch_gateway_worker_results_without_token_total`.
+    ResultsWithoutToken,
     /// `batch_gateway_worker_bodies_spilled_total`.
     BodiesSpilled,
     /// `batch_gateway_worker_output_files_created_total`.
@@ -325,7 +327,7 @@ pub(crate) enum Counter {
 }
 
 /// Name and help of each [`Counter`], in declaration order.
-const COUNTERS: [(&str, &str); 13] = [
+const COUNTERS: [(&str, &str); 14] = [
     (
         "batch_gateway_worker_batches_claimed_total",
         "Batches claimed by the worker.",
@@ -365,6 +367,10 @@ const COUNTERS: [(&str, &str); 13] = [
     (
         "batch_gateway_worker_results_unparsable_total",
         "Results that did not parse.",
+    ),
+    (
+        "batch_gateway_worker_results_without_token_total",
+        "Results dropped because they carry no request token.",
     ),
     (
         "batch_gateway_worker_bodies_spilled_total",

@@ -120,6 +120,7 @@ buckets and the moment it moves are the same; deviations in what can happen are 
 | `batch_gateway_worker_results_recorded_total` | counter | | a result is checkpointed |
 | `batch_gateway_worker_results_discarded_total` | counter | | a duplicate, stale or unknown result is dropped |
 | `batch_gateway_worker_results_unparsable_total` | counter | | a result delivery cannot be parsed |
+| `batch_gateway_worker_results_without_token_total` | counter | | a result without a request token is dropped |
 | `batch_gateway_worker_bodies_spilled_total` | counter | | a response body is spilled to the object store |
 | `batch_gateway_worker_output_files_created_total` | counter | | an output or error file is created |
 | `batch_gateway_worker_pass_through_headers_dropped_total` | counter | | an opened pass-through header is not on the allowlist |

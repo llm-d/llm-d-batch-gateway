@@ -227,11 +227,16 @@ async fn record(
                 }
             }
             Ok(message) => {
+                let Some(token) = &message.request_token else {
+                    context.metrics.add(Counter::ResultsWithoutToken, 1);
+                    tracing::error!(
+                        request_id = message.id.as_str(),
+                        "dropping result without a request token: llm-d-async must be v0.10.0 or newer"
+                    );
+                    continue;
+                };
                 let request_id = message.id.as_str().parse::<BatchRequestId>().ok();
-                let token = message
-                    .request_token
-                    .as_ref()
-                    .and_then(|token| token.as_str().parse::<DispatchToken>().ok());
+                let token = token.as_str().parse::<DispatchToken>().ok();
                 let (Some(request_id), Some(token)) = (request_id, token) else {
                     context.metrics.add(Counter::ResultsDiscarded, 1);
                     tracing::warn!(

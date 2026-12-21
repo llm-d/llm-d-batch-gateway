@@ -346,6 +346,11 @@
     },
     {
       "check": "family_missing_on_left",
+      "family": "batch_gateway_worker_results_without_token_total",
+      "reason": "Rust-only: result deliveries without a request token."
+    },
+    {
+      "check": "family_missing_on_left",
       "family": "batch_gateway_worker_bodies_spilled_total",
       "reason": "Rust-only: response bodies spilled to the object store before checkpointing."
     },

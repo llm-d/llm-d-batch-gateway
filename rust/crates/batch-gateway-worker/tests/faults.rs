@@ -406,6 +406,27 @@ impl Upstream {
         members.iter().map(|member| identity(member)).collect()
     }
 
+    /// The envelopes queued now, by `custom_id` of `batch`.
+    async fn envelopes(
+        &mut self,
+        scenario: &Scenario<'_>,
+        batch: &BatchId,
+    ) -> BTreeMap<String, serde_json::Value> {
+        let members: Vec<String> = self.conn.zrange(&self.queue, 0, -1).await.unwrap();
+        let ids: BTreeMap<String, String> = ledger(scenario, batch)
+            .await
+            .into_iter()
+            .map(|(custom_id, request_id, ..)| (request_id, custom_id))
+            .collect();
+        members
+            .iter()
+            .map(|member| {
+                let envelope: serde_json::Value = serde_json::from_str(member).unwrap();
+                (ids[&identity(member).0].clone(), envelope["data"].clone())
+            })
+            .collect()
+    }
+
     /// Dequeue every queued request.
     async fn take(&mut self) -> Vec<(String, String)> {
         let popped: Vec<(String, f64)> = self.conn.zpopmin(&self.queue, 100_000).await.unwrap();
@@ -784,6 +805,51 @@ async fn poisoned_results_fail_only_their_own_lines() {
     assert!(message("p-3").contains("could not be recorded"));
     assert_eq!(message("p-4"), "upstream \u{fffd} said no");
     assert_eq!(worker.count("results_unparsable"), 1);
+    worker.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_without_a_token_is_counted_and_leaves_its_line_open() {
+    let stack = stack().await;
+    let mut scenario = stack
+        .gateway
+        .scenario("tokenless", &stack.transport())
+        .await;
+    let queue = scenario.park();
+    let worker = scenario.worker().await;
+    let batch = create(&scenario, &input("t", 1)).await;
+    let mut upstream = Upstream::new(stack.redis_port, &scenario, &queue).await;
+    wait_for("one enqueued line", async || {
+        scenario.lines_in(&batch.id, "enqueued").await == 1
+    })
+    .await;
+    let (id, token) = upstream.take().await.remove(0);
+
+    upstream
+        .push(vec![
+            serde_json::json!({"id": id, "status_code": 200, "payload": "{\"from\":\"unknown\"}"})
+                .to_string(),
+        ])
+        .await;
+    wait_for("the result is counted", async || {
+        worker.count("results_without_token") == 1
+    })
+    .await;
+    assert_eq!(worker.count("results_discarded"), 0);
+    assert_eq!(scenario.lines_in(&batch.id, "enqueued").await, 1);
+
+    upstream.push(vec![ok(&id, &token)]).await;
+    let batch = scenario.terminal(&batch.id, WAIT).await;
+    assert_eq!(batch.status, BatchStatus::Completed, "{batch:?}");
+    let output = stack
+        .gateway
+        .read_lines(batch.output_file_id.as_ref().unwrap())
+        .await;
+    assert_eq!(output.len(), 1);
+    assert_eq!(
+        output[0].response.as_ref().unwrap().body.get(),
+        r#"{"ok":true}"#
+    );
     worker.stop().await;
 }
 

@@ -203,6 +203,7 @@ Every family is defined in [metrics.md](metrics.md). Signals that mean something
 | `batch_gateway_worker_submits_rejected_total` | non-zero | The transport refuses requests; lines fail with `dispatch_failed` once attempts are used up |
 | `batch_gateway_worker_lines_failed_unrouted_total` | non-zero | Clients name a model missing from `worker.routing` |
 | `batch_gateway_worker_results_unparsable_total` | non-zero | llm-d-async writing results the producer cannot read (version skew) |
+| `batch_gateway_worker_results_without_token_total` | non-zero | A Redis llm-d-async processor older than v0.10.0 is writing results; its lines stay open until the batch expires |
 | `batch_gateway_worker_results_discarded_total` | steady rate | Duplicate deliveries or results of replaced tokens, usually after takeovers |
 | `batch_gateway_worker_pass_through_headers_dropped_total` | non-zero | Stored headers no longer on `batches.pass_through_headers` |
 | `batch_gateway_worker_listener_connected` | 0 for more than a few seconds | The worker cannot hold its `LISTEN` session; it polls, so claims, cancellations and (with `result_notifications`) results wait for their poll intervals |
@@ -321,7 +322,9 @@ reconciliation_timeout + abandon_margin` and at least `system_write_timeout + ab
 ## llm-d-async
 
 The producer is wire-compatible with llm-d-async v1.1.0 and is tested against the
-`ghcr.io/llm-d/llm-d-async:v1.1.0` image. Run the processor with:
+`ghcr.io/llm-d/llm-d-async:v1.1.0` image. On `redis`, every processor writing to the result route
+must be v0.10.0 or newer. Older ones omit the request token, and the gateway drops their results
+because it reuses request IDs under new tokens after a takeover. Run the processor with:
 
 - `--transport=redis-sortedset` or `--transport=sql`, matching `worker.transport.kind`, and a
   `--transport-config-file` whose queues include every queue named in `worker.routing`
