@@ -557,6 +557,7 @@ func doTestCreateFileUploadValidationErrors(t *testing.T) {
 			commitErr:   errors.New("injected commit failure"),
 			wantStatus:  http.StatusInternalServerError,
 			wantMessage: "Internal Server Error",
+			wantDeleted: true,
 		},
 	}
 
