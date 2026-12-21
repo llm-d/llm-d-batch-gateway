@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
   push:
-    branches: [rust-rewrite]
+    branches: [rust, rust-rewrite]
     paths: ['rust/**', 'internal/**', '.github/workflows/ci-rust-failpoints.yml']
   workflow_dispatch:
 

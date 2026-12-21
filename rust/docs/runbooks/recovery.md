@@ -19,7 +19,7 @@ prometheusRule:
   enabled: true
   labels: {release: prometheus} # Match your Prometheus rule selector.
   # Override when publishing runbooks at a different location.
-  runbookBaseUrl: https://github.com/wseaton/llm-d-batch-gateway/blob/rust-rewrite/rust/docs/runbooks/recovery.md
+  runbookBaseUrl: https://github.com/llm-d/llm-d-batch-gateway/blob/rust/rust/docs/runbooks/recovery.md
 ```
 
 Both objects are opt-in. Prometheus needs to scrape each GC replica, with

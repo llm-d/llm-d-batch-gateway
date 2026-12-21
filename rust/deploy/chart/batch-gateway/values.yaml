@@ -234,7 +234,7 @@ prometheusRule:
   enabled: false
   labels: {}
   interval: 30s
-  runbookBaseUrl: https://github.com/wseaton/llm-d-batch-gateway/blob/rust-rewrite/rust/docs/runbooks/recovery.md
+  runbookBaseUrl: https://github.com/llm-d/llm-d-batch-gateway/blob/rust/rust/docs/runbooks/recovery.md
   progressUnavailable:
     seconds: 120
     for: 2m
