@@ -527,21 +527,9 @@ pub async fn check(
     db: &Database,
     tables: &SchemaTables,
 ) -> Result<SchemaVersion, SchemaCheckError> {
-    let journal: bool =
-        sqlx::query_scalar("SELECT to_regclass('batch_gateway_handoff') IS NOT NULL")
-            .fetch_one(db.pool())
-            .await
-            .map_err(SchemaCheckError::Database)?;
-    if journal {
-        let inactive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM batch_gateway_handoff WHERE active_side = 'go' AND files_table = $1 AND batches_table = $2)")
-            .bind(tables.files.as_str()).bind(tables.batches.as_str())
-            .fetch_one(db.pool()).await.map_err(SchemaCheckError::Database)?;
-        if inactive {
-            return Err(SchemaCheckError::HandoffToGo);
-        }
-    }
     let sql = format!(
-        "SELECT number, min_compatible FROM {HISTORY_TABLE} \
+        "SELECT number, min_compatible, to_regclass('batch_gateway_handoff') IS NOT NULL \
+         FROM {HISTORY_TABLE} \
          WHERE files_table = '{files}' AND batches_table = '{batches}' \
          ORDER BY number DESC LIMIT 1",
         files = tables.files,
@@ -564,6 +552,21 @@ pub async fn check(
         database: MigrationNumber(row.try_get(0).map_err(SchemaCheckError::Database)?),
         min_compatible: MigrationNumber(row.try_get(1).map_err(SchemaCheckError::Database)?),
     };
+    let journal: bool = row.try_get(2).map_err(SchemaCheckError::Database)?;
+    if journal {
+        let inactive: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM batch_gateway_handoff \
+             WHERE active_side = 'go' AND files_table = $1 AND batches_table = $2)",
+        )
+        .bind(tables.files.as_str())
+        .bind(tables.batches.as_str())
+        .fetch_one(db.pool())
+        .await
+        .map_err(SchemaCheckError::Database)?;
+        if inactive {
+            return Err(SchemaCheckError::HandoffToGo);
+        }
+    }
     match fit(version.database, version.min_compatible, LATEST_MIGRATION) {
         Fit::Current => Ok(version),
         Fit::Ahead => {

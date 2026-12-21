@@ -308,6 +308,32 @@ async fn newer_migrations_are_accepted_only_when_compatible() {
 }
 
 #[tokio::test]
+async fn a_schema_handed_off_to_go_is_refused_until_handed_back() {
+    let pg = Postgres::start().await;
+    let tables = pg.migrated("handoff").await;
+    let other = pg.migrated("handoff_other").await;
+    exec(
+        &pg.pool,
+        &tables,
+        "CREATE TABLE batch_gateway_handoff (singleton BOOLEAN PRIMARY KEY, active_side TEXT NOT NULL, \
+         files_table TEXT NOT NULL, batches_table TEXT NOT NULL); \
+         INSERT INTO batch_gateway_handoff VALUES (true, 'go', '{f}', '{b}')",
+    )
+    .await;
+    let error = migrations::check(&pg.db, &tables).await.unwrap_err();
+    assert!(matches!(error, SchemaCheckError::HandoffToGo), "{error:?}");
+    migrations::check(&pg.db, &other).await.unwrap();
+
+    exec(
+        &pg.pool,
+        &tables,
+        "UPDATE batch_gateway_handoff SET active_side = 'rust'",
+    )
+    .await;
+    migrations::check(&pg.db, &tables).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_database_behind_the_binary_is_refused_until_migrated() {
     let pg = Postgres::start().await;
     let tables = pg.migrated("behind").await;
