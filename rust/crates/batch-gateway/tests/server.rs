@@ -936,12 +936,17 @@ async fn migrate_applies_reports_and_verifies_the_schema() {
             stdout.contains("pending 0001 baseline (breaking, transaction)"),
             "{flag}: {stdout}"
         );
+        for pending in [
+            "pending 0002 ledger_dispatch_order_index (compatible, autocommit)",
+            "pending 0003 durable_progress_timestamps (compatible, transaction)",
+            "pending 0004 batch_usage (compatible, transaction)",
+            "pending 0005 batch_quota (compatible, transaction)",
+            "pending 0006 batch_quota_history (breaking, transaction)",
+        ] {
+            assert!(stdout.contains(pending), "{flag}: {stdout}");
+        }
         assert!(
-            stdout.contains("pending 0002 ledger_dispatch_order_index (compatible, autocommit)"),
-            "{flag}: {stdout}"
-        );
-        assert!(
-            stdout.contains("schema at none, binary supports 0002: 2 pending"),
+            stdout.contains("schema at none, binary supports 0006: 6 pending"),
             "{flag}: {stdout}"
         );
     }
@@ -953,11 +958,15 @@ async fn migrate_applies_reports_and_verifies_the_schema() {
         stdout,
         "applied 0001 baseline (breaking, transaction)\n\
          applied 0002 ledger_dispatch_order_index (compatible, autocommit)\n\
-         schema at 0002, binary supports 0002: current\n"
+         applied 0003 durable_progress_timestamps (compatible, transaction)\n\
+         applied 0004 batch_usage (compatible, transaction)\n\
+         applied 0005 batch_quota (compatible, transaction)\n\
+         applied 0006 batch_quota_history (breaking, transaction)\n\
+         schema at 0006, binary supports 0006: current\n"
     );
     let (code, stdout) = migrate(&text, &[]);
     assert_eq!(code, Some(0), "{stdout}");
-    assert_eq!(stdout, "schema at 0002, binary supports 0002: current\n");
+    assert_eq!(stdout, "schema at 0006, binary supports 0006: current\n");
 
     let (code, stdout) = migrate(&text, &["--status"]);
     assert_eq!(code, Some(0), "{stdout}");

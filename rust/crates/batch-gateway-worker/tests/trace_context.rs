@@ -226,6 +226,11 @@ async fn stored(scenario: &Scenario<'_>, id: &BatchId) -> (Option<String>, Optio
     .unwrap()
 }
 
+/// The `metadata` every message carries: the tenant, for the quota gate.
+fn tenant_metadata() -> BTreeMap<String, String> {
+    BTreeMap::from([("userid".to_owned(), TENANT.to_owned())])
+}
+
 /// Check the messages of a traced and an untraced batch when spans are not
 /// exported: the traced batch's lines carry its stored context verbatim in
 /// both `metadata` and `headers`, the untraced batch's lines carry none,
@@ -237,8 +242,10 @@ fn assert_export_off(traced: &[&serde_json::Value], untraced: &[&serde_json::Val
         ("traceparent".to_owned(), TRACEPARENT.to_owned()),
         ("tracestate".to_owned(), TRACESTATE.to_owned()),
     ]);
+    let mut metadata = trace.clone();
+    metadata.extend(tenant_metadata());
     for data in traced {
-        assert_eq!(fields(data, "metadata"), trace, "{data}");
+        assert_eq!(fields(data, "metadata"), metadata, "{data}");
         let mut expected = trace.clone();
         expected.extend([
             ("x-batch-pass".to_owned(), "kept".to_owned()),
@@ -254,7 +261,7 @@ fn assert_export_off(traced: &[&serde_json::Value], untraced: &[&serde_json::Val
         assert_eq!(fields(data, "headers"), expected, "{data}");
     }
     for data in untraced {
-        assert_eq!(fields(data, "metadata"), BTreeMap::new(), "{data}");
+        assert_eq!(fields(data, "metadata"), tenant_metadata(), "{data}");
         assert_eq!(
             fields(data, "headers"),
             BTreeMap::from([
@@ -333,10 +340,11 @@ async fn compat_go_sends_the_context_in_metadata_only_unless_set() {
     let transport = Transport::Redis {
         port: stack.redis_port,
     };
-    let trace = BTreeMap::from([
+    let mut metadata = BTreeMap::from([
         ("traceparent".to_owned(), TRACEPARENT.to_owned()),
         ("tracestate".to_owned(), TRACESTATE.to_owned()),
     ]);
+    metadata.extend(tenant_metadata());
     let routing = BTreeMap::from([
         ("x-batch-pass".to_owned(), "kept".to_owned()),
         (
@@ -369,11 +377,11 @@ async fn compat_go_sends_the_context_in_metadata_only_unless_set() {
         }
         assert_eq!((traced.len(), untraced.len()), (3, 3));
         for data in traced {
-            assert_eq!(fields(data, "metadata"), trace, "{data}");
+            assert_eq!(fields(data, "metadata"), metadata, "{data}");
             assert_eq!(fields(data, "headers"), routing, "{data}");
         }
         for data in untraced {
-            assert_eq!(fields(data, "metadata"), BTreeMap::new(), "{data}");
+            assert_eq!(fields(data, "metadata"), tenant_metadata(), "{data}");
             assert_eq!(fields(data, "headers"), routing, "{data}");
         }
     }

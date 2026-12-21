@@ -42,7 +42,7 @@ use batch_gateway_worker::{
 use bytes::Bytes;
 use common::{
     Gateway, MODEL, OBJECTIVE, Recorder, Scenario, TENANT, TRACEPARENT, TRACESTATE, Transport,
-    chat, chat_for, line, one_line,
+    chat, chat_for, line, one_line, wait_for,
 };
 use futures::StreamExt as _;
 use object_store::{ObjectStoreExt as _, path::Path};
@@ -288,11 +288,10 @@ async fn happy_path(gateway: &Gateway, transport: &Transport, recorder: &Recorde
         "claimed once, then fenced off by the terminal write"
     );
     for state in ["pending", "assigned", "enqueued", "done"] {
-        assert_eq!(
-            scenario.lines_in(&batch.id, state).await,
-            0,
-            "the ledger is deleted"
-        );
+        wait_for("the ledger to be deleted", async || {
+            scenario.lines_in(&batch.id, state).await == 0
+        })
+        .await;
     }
     assert_eq!(worker.terminal("completed"), 1);
     assert_processor_metrics(&worker, recorder, &bodies);
@@ -958,11 +957,11 @@ async fn large_bodies_spill(gateway: &Gateway, transport: &Transport, recorder: 
     assert_eq!(batch.status, BatchStatus::Completed, "{batch:?}");
     assert_outputs(&scenario, recorder, &batch, &bodies).await;
     assert_eq!(worker.count("bodies_spilled"), 3);
-    assert_eq!(
-        gateway.store_dir.count_files("spill-spill"),
-        0,
-        "spilled bodies are deleted with the ledger"
-    );
+    wait_for(
+        "the spilled bodies to be deleted with the ledger",
+        async || gateway.store_dir.count_files("spill-spill") == 0,
+    )
+    .await;
     worker.stop().await;
 }
 
