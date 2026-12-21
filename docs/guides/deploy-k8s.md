@@ -41,20 +41,12 @@ The sections below walk through each step manually for understanding and customi
     - **AuthPolicy** on the batch-route performs authentication only (kubernetesTokenReview, no authorization check) — unauthenticated requests are rejected with 401
     - **RateLimitPolicy** on the batch-route enforces per-user request rate limiting (e.g. 20 req/min), keyed by Kubernetes username (user or ServiceAccount) from TokenReview — excess requests are rejected with 429
     - Authenticated request is forwarded to **batch-gateway apiserver**, which stores the batch job
-3. **Processor** dequeues the batch job and sends inference requests to the **Internal Gateway** (`batch-internal-gateway`, ClusterIP HTTP :80) with the user's original token (via `passThroughHeaders: [Authorization]`)
-4. The Internal Gateway matches `/{ns}/{model}/v1/*` → **batch-llm-route** (HTTPRoute)
+3. **Processor** dequeues the batch job and submits requests to the **llm-d-async** queue with the user's original token (via `passThroughHeaders: [Authorization]`)
+4. **llm-d-async** sends the request to the Internal Gateway, which matches `/{ns}/{model}/v1/*` → **batch-llm-route** (HTTPRoute)
     - **AuthPolicy** on the batch-llm-route performs authentication and authorization (SubjectAccessReview — checks if the original user can `get inferencepools/<model-name>`, where `<model-name>` is extracted from the URL path, not the backend InferencePool object name) — if the user lacks permission, the request is rejected with 403
     - No **TokenRateLimitPolicy** on the batch-llm-route — batch inference requests bypass per-user token rate limiting
-5. Request is routed to **InferencePool** → **EPP** (endpoint picker) → **vLLM** model server, and the response is returned to the Processor, which adds the response to the batch job's output file
-    - The Processor sets the `x-llm-d-inference-objective: batch-sheddable` header, which assigns the request to the **batch priority band (priority -1)** in EPP's flow control. This band is **sheddable** — when the backend is saturated, batch requests are rejected immediately instead of queued, and the Processor retries with backoff
-
-**Async dispatch flow** (when `ENABLE_DISPATCHER=true`):
-
-Steps 1–2 are the same as above. Steps 3–5 change:
-
-3. **Processor** dequeues the batch job and sends inference requests to a **Redis queue** (keyed by `inferencePoolName`) instead of making HTTP calls directly. The user's Authorization header is included in the queue message (via `passThroughHeaders`)
-4. **async-processor** ([llm-d-async](https://github.com/llm-d/llm-d-async)) reads from the Redis queue and sends the request to the **Internal Gateway** with the user's original token (pass-through headers)
-5. The Internal Gateway routes through **batch-llm-route** → **InferencePool** → **EPP** → **vLLM** as before. The async-processor writes the result back to a Redis result queue, which the Processor reads to complete the batch job
+5. Request is routed to **InferencePool** → **EPP** (endpoint picker) → **vLLM** model server. llm-d-async writes the result to its result queue, which the Processor reads to complete the batch job.
+    - The configured per-model inference objective assigns the request to the batch priority band in EPP flow control.
 
 **Online inference flow**:
 1. Client sends an inference request (e.g. `POST /{ns}/{model}/v1/chat/completions`) to the External Gateway with a Kubernetes token
@@ -187,8 +179,7 @@ export MODEL_NAME=random
 export INTERACTIVE_FLOW_CONTROL_OBJECTIVE=interactive-default
 export BATCH_FLOW_CONTROL_OBJECTIVE=batch-sheddable
 
-# Async dispatcher (optional — set ENABLE_DISPATCHER=true to use)
-export ENABLE_DISPATCHER=false
+# Async dispatcher is required by the async-only Batch Gateway.
 export DISPATCHER_VERSION=v1.0.0
 ```
 
@@ -432,7 +423,7 @@ helm upgrade --install "${LLMD_POOL_NAME}" \
 
 > **Flow control overlay**: The flow-control overlay sets `pluginsConfigFile: flow-control-plugins.yaml` and configures the `EndpointPickerConfig` with the `flowControl` feature gate, two priority bands (interactive: 100, batch: -1), and a concurrency-based saturation detector. See [Flow Control Setup](flow-control-setup.md) for details.
 >
-> **Disabling flow control**: To deploy without flow control, omit the `-f .../overlays/flow-control.yaml` line above and skip the InferenceObjective creation step below. Also omit `processor.config.modelGateways.<model>.inferenceObjective` when installing batch-gateway (step 3.8).
+> **Disabling flow control**: To deploy without flow control, omit the `-f .../overlays/flow-control.yaml` line above and skip the InferenceObjective creation step below. Also omit `processor.config.asyncDispatch.models.<model>.inferenceObjective` when installing Batch Gateway.
 
 </details>
 
@@ -881,71 +872,18 @@ kubectl create secret generic batch-gateway-secrets \
 
 ### 3.9 Install Batch Gateway
 
-Choose **one** of the two dispatch modes below (sync or async).
+Batch Gateway uses async dispatch through llm-d-async. Existing synchronous
+deployments must be drained before upgrading; see the [async dispatch
+migration guide](async-dispatch-migration.md).
 
-#### 3.9.1 Option 1: Sync dispatch (default)
-
-<details>
-<summary>Sync dispatch: processor sends inference requests directly to the Internal Gateway</summary>
-
-```bash
-# Discover the Internal Gateway's Service (ClusterIP, HTTP :80)
-INTERNAL_GW_SVC=$(kubectl get svc -n ${BATCH_INTERNAL_GATEWAY_NAMESPACE} \
-    -l "gateway.networking.k8s.io/gateway-name=${BATCH_INTERNAL_GATEWAY_NAME}" \
-    -o jsonpath='{.items[0].metadata.name}')
-
-# Model gateway URL: route through the Internal Gateway (which has AuthPolicy but no TokenRateLimitPolicy)
-MODEL_GW_URL="http://${INTERNAL_GW_SVC}.${BATCH_INTERNAL_GATEWAY_NAMESPACE}.svc.cluster.local/${LLM_NAMESPACE}/${MODEL_NAME}"
-
-helm upgrade --install batch-gateway ./charts/batch-gateway \
-    --namespace ${BATCH_NAMESPACE} \
-    --set "global.secretName=batch-gateway-secrets" \
-    --set "global.dbClient.type=postgresql" \
-    --set "global.fileClient.type=s3" \
-    --set "global.fileClient.s3.endpoint=http://seaweedfs.${BATCH_NAMESPACE}.svc.cluster.local:${SEAWEEDFS_S3_PORT}" \
-    --set "global.fileClient.s3.region=${S3_REGION}" \
-    --set "global.fileClient.s3.bucket=${S3_BUCKET}" \
-    --set "global.fileClient.s3.accessKeyId=${S3_ACCESS_KEY}" \
-    --set "global.fileClient.s3.prefix=${S3_BUCKET}" \
-    --set "global.fileClient.s3.usePathStyle=true" \
-    --set "global.fileClient.s3.autoCreateBucket=true" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.url=${MODEL_GW_URL}" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.requestTimeout=5m" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.maxRetries=3" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.initialBackoff=1s" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.maxBackoff=60s" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.inferenceObjective=${BATCH_FLOW_CONTROL_OBJECTIVE}" \
-    --set "apiserver.config.batchAPI.passThroughHeaders={Authorization}" \
-    --set apiserver.tls.enabled=true \
-    --set apiserver.tls.certManager.enabled=true \
-    --set apiserver.tls.certManager.issuerName=selfsigned-issuer \
-    --set apiserver.tls.certManager.issuerKind=ClusterIssuer \
-    --set "apiserver.tls.certManager.dnsNames={batch-gateway-apiserver,batch-gateway-apiserver.${BATCH_NAMESPACE}.svc.cluster.local,localhost}"
-```
-
-> - **`modelGateways.<model>.inferenceObjective`**: Set to the `InferenceObjective` CRD name for batch traffic (`batch-sheddable`). The processor sends this as the `x-llm-d-inference-objective` header (and its deprecated alias) on every inference request, which EPP's flow control uses to assign the request to the batch priority band (priority -1). Without this, batch requests default to priority 0 and compete equally with interactive traffic.
-> - **`modelGateways.<model>.url`**: The processor uses this URL to send inference requests. It points to the **Internal Gateway's** model endpoint (via in-cluster Service DNS), not the External Gateway or the model server directly. The Internal Gateway enforces AuthPolicy (model access check) but bypasses TokenRateLimitPolicy, so batch inference is not token-rate-limited.
-> - **`passThroughHeaders`**: Set to `[Authorization]` so the processor forwards the end user's bearer token on inference calls. Without this, the Internal Gateway cannot attribute inference traffic to the original caller and model-level authorization checks will fail.
-> - **No `tlsInsecureSkipVerify`**: The Internal Gateway uses plain HTTP (ClusterIP :80), so TLS verification is not needed for the processor → model gateway connection.
-> - **`apiserver.tls.certManager.*`**: Enables TLS for the batch API server using cert-manager. In this demo, the DestinationRule uses `insecureSkipVerify: true` because the certificate is self-signed. For production, use a trusted CA and set `insecureSkipVerify: false`.
-> - **File storage**: This example uses S3-compatible storage (SeaweedFS). To use a PVC instead, replace the `s3` options with:
->   ```
->   --set "global.fileClient.type=fs"
->   --set "global.fileClient.fs.basePath=/tmp/batch-gateway"
->   --set "global.fileClient.fs.pvcName=batch-gateway-files"
->   ```
->   and create a PVC with `ReadWriteMany` access mode. Note that `ReadWriteMany` requires a storage class that supports RWX (e.g. NFS, CephFS, EFS). Block storage (e.g. gp2, gp3) does not support RWX.
-
-</details>
-
-#### 3.9.2 Option 2: Async dispatch
+#### 3.9.1 Async dispatch
 
 Uses [llm-d-async](https://github.com/llm-d/llm-d-async). The async-processor uses a dispatch gate to control when requests are sent to the model server. This example uses the `prometheus-budget` gate. See [llm-d-async dispatch gates](https://github.com/llm-d/llm-d-async#per-queue-dispatch-gates) for other gate types (`redis`, `endpoint-scrape`, `prometheus-query`, etc.).
 
 The `prometheus-budget` gate requires **Prometheus** scraping EPP and vLLM metrics.
 
-> - **`dispatchMode: async`** + **`inferencePoolName`**: The processor sends requests to Redis queues (`llm-d-async:requests:<pool>`) instead of making HTTP calls. This replaces `modelGateways.<model>.url`/`requestTimeout`/`maxRetries`/etc.
-> - **`igw_base_url`**: The async-processor sends inference requests through the Internal Gateway (same path as sync). Pass-through headers (including Authorization) are forwarded, so AuthPolicy works.
+> - **`inferencePoolName`**: The processor sends requests to Redis queues (`llm-d-async:requests:<pool>`) instead of making HTTP calls. The async processor owns the downstream URL, retries, and TLS settings.
+> - **`igw_base_url`**: The async-processor sends inference requests through the Internal Gateway. Pass-through headers (including Authorization) are forwarded, so AuthPolicy works.
 > - **`gate_type: prometheus-budget`**: Computes a dispatch budget from EPP flow control metrics (primary) with vLLM metrics fallback. Requires `prometheusURL` and `gate_params.pool`.
 
 <details>
@@ -1130,7 +1068,7 @@ kubectl rollout status deployment/${DISPATCHER_RELEASE}-llm-d-async \
 <details>
 <summary>Install batch-gateway with async dispatch</summary>
 
-The helm install uses the same `global.*`, `apiserver.tls.*`, and storage args as sync, but replaces the `modelGateways` section:
+The Helm install uses the `global.*`, `apiserver.tls.*`, and storage args above and configures an async model-to-pool mapping:
 
 ```bash
 helm upgrade --install batch-gateway ./charts/batch-gateway \
@@ -1145,10 +1083,9 @@ helm upgrade --install batch-gateway ./charts/batch-gateway \
     --set "global.fileClient.s3.prefix=${S3_BUCKET}" \
     --set "global.fileClient.s3.usePathStyle=true" \
     --set "global.fileClient.s3.autoCreateBucket=true" \
-    --set "processor.config.dispatchMode=async" \
     --set "processor.config.asyncDispatch.resultPollTimeout=30s" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.inferencePoolName=${LLMD_POOL_NAME}" \
-    --set "processor.config.modelGateways.${MODEL_NAME}.inferenceObjective=${BATCH_FLOW_CONTROL_OBJECTIVE}" \
+    --set "processor.config.asyncDispatch.models.${MODEL_NAME}.inferencePoolName=${LLMD_POOL_NAME}" \
+    --set "processor.config.asyncDispatch.models.${MODEL_NAME}.inferenceObjective=${BATCH_FLOW_CONTROL_OBJECTIVE}" \
     --set "apiserver.config.batchAPI.passThroughHeaders={Authorization}" \
     --set apiserver.tls.enabled=true \
     --set apiserver.tls.certManager.enabled=true \
@@ -1302,13 +1239,12 @@ echo "=== Flow Control ==="
 kubectl get inferenceobjective -n ${LLM_NAMESPACE}
 # Expected: interactive-default (priority 100), batch-sheddable (priority -1)
 
-# If ENABLE_DISPATCHER=true:
 echo "=== Async Dispatcher ==="
 kubectl get pods -n ${BATCH_NAMESPACE} -l app.kubernetes.io/name=llm-d-async
 # Expected: dispatcher-llm-d-async (1/1 Running)
 kubectl get configmap batch-gateway-processor-config -n ${BATCH_NAMESPACE} \
-    -o jsonpath='{.data}' | grep dispatch_mode
-# Expected: dispatch_mode: "async"
+    -o jsonpath='{.data}' | grep async_dispatch
+# Expected: async_dispatch contains the configured model-to-pool mappings
 ```
 
 ## 4. Test

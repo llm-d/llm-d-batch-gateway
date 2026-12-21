@@ -2,6 +2,10 @@ suite: endpoint removal
 templates:
   - templates/apiserver-configmap.yaml
   - templates/processor-configmap.yaml
+set:
+  processor.config.asyncDispatch.models:
+    test-model:
+      inferencePoolName: test-pool
 tests:
   - it: should retain processor support while the API server inherits a reduced global list
     set:

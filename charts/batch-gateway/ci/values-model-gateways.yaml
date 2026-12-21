@@ -1,5 +1,5 @@
-# Exercises: modelGateways template path with range loop (processor-configmap.yaml:72-101)
-# Includes inferenceObjective on one model to cover the per-model conditional (line 77-78)
+# Exercises: asyncDispatch.models template path with range loop.
+# Includes inferenceObjective on one model to cover the per-model conditional.
 global:
   fileClient:
     fs:
@@ -7,18 +7,10 @@ global:
 
 processor:
   config:
-    dispatchMode: sync
-    modelGateways:
-      "llama-3":
-        url: "http://gie-a-epp:8081"
-        inferenceObjective: "batch-sheddable-a"
-        requestTimeout: "5m"
-        maxRetries: 3
-        initialBackoff: "1s"
-        maxBackoff: "60s"
-      "mistral":
-        url: "http://gie-b-epp:8081"
-        requestTimeout: "2m"
-        maxRetries: 1
-        initialBackoff: "1s"
-        maxBackoff: "30s"
+    asyncDispatch:
+      models:
+        "llama-3":
+          inferencePoolName: "pool-a"
+          inferenceObjective: "batch-sheddable-a"
+        "mistral":
+          inferencePoolName: "pool-b"

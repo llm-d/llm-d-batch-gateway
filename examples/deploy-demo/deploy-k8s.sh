@@ -60,7 +60,7 @@ ENABLE_FLOW_CONTROL="${ENABLE_FLOW_CONTROL:-true}"
 INTERACTIVE_FLOW_CONTROL_OBJECTIVE="${INTERACTIVE_FLOW_CONTROL_OBJECTIVE:-interactive-default}"
 BATCH_FLOW_CONTROL_OBJECTIVE="${BATCH_FLOW_CONTROL_OBJECTIVE:-batch-sheddable}"
 
-# Async dispatcher (llm-d-async) — ENABLE_DISPATCHER is set in common.sh
+# Async dispatcher (llm-d-async) is always deployed.
 DISPATCHER_RELEASE="${DISPATCHER_RELEASE:-dispatcher}"
 DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.0.0}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}}"
@@ -859,23 +859,9 @@ verify_dispatcher_config() {
     config_yaml=$(kubectl get configmap "${BATCH_INSTANCE_NAME}-processor-config" -n "${BATCH_NAMESPACE}" \
         -o jsonpath='{.data.config\.yaml}' 2>/dev/null || echo "")
 
-    # 1. Processor dispatch mode
-    step "Checking batch processor dispatch mode..."
-    local dispatch_mode
-    dispatch_mode=$(echo "${config_yaml}" | yq '.dispatch_mode // ""')
-    if [ "${dispatch_mode}" = "async" ]; then
-        log "Processor configured with dispatch_mode: async"
-    else
-        warn "Processor dispatch_mode is '${dispatch_mode}', expected 'async'"
-        errors=$((errors + 1))
-    fi
-
-    # 2. Processor inferencePoolName
+    # 1. Processor inferencePoolName
     step "Checking batch processor inferencePoolName..."
     local models_path=".async_dispatch.models"
-    case "${BATCH_RELEASE_VERSION}" in
-        v0.3.0|v0.4.0) models_path=".model_gateways" ;;
-    esac
     local pool_name
     pool_name=$(echo "${config_yaml}" | MODEL_NAME="${MODEL_NAME}" yq "${models_path}[strenv(MODEL_NAME)].inference_pool_name // \"\"")
     if [ "${pool_name}" = "${LLMD_POOL_NAME}" ]; then
@@ -922,43 +908,16 @@ deploy_batch_gateway_k8s() {
     banner "Installing Batch Gateway"
 
     local model_key="${MODEL_NAME//./\\.}"
-    local model_config="processor.config.modelGateways"
+    local model_config="processor.config.asyncDispatch.models"
     local helm_args=(
         --set "apiserver.config.batchAPI.passThroughHeaders={Authorization}"
     )
 
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        # Async dispatch: processor sends requests via Redis to async-processor
-        model_config="processor.config.asyncDispatch.models"
-        # These released charts predate asyncDispatch.models.
-        case "${BATCH_RELEASE_VERSION}" in
-            v0.3.0|v0.4.0) model_config="processor.config.modelGateways" ;;
-        esac
-        helm_args+=(
-            --set "processor.config.dispatchMode=async"
-            --set "processor.config.asyncDispatch.resultPollTimeout=30s"
-            --set "${model_config}.${model_key}.inferencePoolName=${LLMD_POOL_NAME}"
-        )
-        log "Async dispatch enabled: processor will route through llm-d-async (pool: ${LLMD_POOL_NAME})"
-    else
-        # Sync dispatch: processor sends requests directly through Internal Gateway
-        local internal_gw_svc
-        internal_gw_svc=$(kubectl get svc -n "${BATCH_INTERNAL_GATEWAY_NAMESPACE}" \
-            -l "gateway.networking.k8s.io/gateway-name=${BATCH_INTERNAL_GATEWAY_NAME}" \
-            -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
-        [ -z "${internal_gw_svc}" ] && die "No service found for Internal Gateway '${BATCH_INTERNAL_GATEWAY_NAME}'."
-        local model_url="http://${internal_gw_svc}.${BATCH_INTERNAL_GATEWAY_NAMESPACE}.svc.cluster.local/${LLM_NAMESPACE}/${MODEL_NAME}"
-        log "Model URL (via Internal Gateway): ${model_url}"
-
-        helm_args+=(
-            --set "processor.config.dispatchMode=sync"
-            --set "processor.config.modelGateways.${model_key}.url=${model_url}"
-            --set "processor.config.modelGateways.${model_key}.requestTimeout=${GW_REQUEST_TIMEOUT}"
-            --set "processor.config.modelGateways.${model_key}.maxRetries=${GW_MAX_RETRIES}"
-            --set "processor.config.modelGateways.${model_key}.initialBackoff=${GW_INITIAL_BACKOFF}"
-            --set "processor.config.modelGateways.${model_key}.maxBackoff=${GW_MAX_BACKOFF}"
-        )
-    fi
+    helm_args+=(
+        --set "processor.config.asyncDispatch.resultPollTimeout=30s"
+        --set "${model_config}.${model_key}.inferencePoolName=${LLMD_POOL_NAME}"
+    )
+    log "Async dispatch enabled: processor will route through llm-d-async (pool: ${LLMD_POOL_NAME})"
 
     if [ "${ENABLE_FLOW_CONTROL}" = "true" ]; then
         helm_args+=(
@@ -1131,9 +1090,7 @@ cmd_install() {
 
     case "${BATCH_RELEASE_VERSION}" in
         v0.1.0|v0.2.0)
-            if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-                die "${BATCH_RELEASE_VERSION} does not support async dispatch. Set ENABLE_DISPATCHER=false or use a newer chart."
-            fi
+            die "${BATCH_RELEASE_VERSION} does not support async dispatch. Use a newer chart."
             ;;
     esac
 
@@ -1177,16 +1134,12 @@ cmd_install() {
     create_batch_llm_route
     apply_batch_llm_auth_policy
     deploy_batch_gateway_k8s
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        deploy_dispatcher
-    fi
+    deploy_dispatcher
     apply_batch_auth_policy
     apply_batch_request_rate_limit
 
     # verify
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        verify_dispatcher_config
-    fi
+    verify_dispatcher_config
     if [ "${ENABLE_FLOW_CONTROL}" = "true" ]; then
         verify_flow_control_config
     fi
@@ -1203,9 +1156,7 @@ cmd_install() {
     else
         log "  Batch Gateway version: latest (local chart)"
     fi
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        log "  Async dispatcher: ${DISPATCHER_RELEASE} (${DISPATCHER_IMAGE})"
-    fi
+    log "  Async dispatcher: ${DISPATCHER_RELEASE} (${DISPATCHER_IMAGE})"
     log "Run '$0 test' to verify."
 }
 
@@ -1271,9 +1222,7 @@ EOF
         "${inference_payload}" \
         || test_failures=$?
 
-    if [ "${ENABLE_DISPATCHER}" = "true" ]; then
-        verify_dispatcher_runtime "${DISPATCHER_RELEASE}-llm-d-async" "${LLMD_POOL_NAME}"
-    fi
+    verify_dispatcher_runtime "${DISPATCHER_RELEASE}-llm-d-async" "${LLMD_POOL_NAME}"
 
     if [ "${ENABLE_FLOW_CONTROL}" = "true" ]; then
         verify_flow_control_runtime
@@ -1402,14 +1351,12 @@ usage() {
     echo "  BATCH_RELEASE_VERSION  Install released OCI chart (e.g. v1.0.0)"
     echo "  ENABLE_FLOW_CONTROL   Enable Router EPP flow control (default: true)"
     echo "  BATCH_FLOW_CONTROL_OBJECTIVE InferenceObjective name for batch (default: batch-sheddable)"
-    echo "  ENABLE_DISPATCHER      Use normal HTTP sync by default (false); true opts into async dispatch"
     echo "  DISPATCHER_VERSION     llm-d-async version (default: v1.0.0)"
     echo "  UNINSTALL_ALL          Set to 1 to also remove Kuadrant/Istio/cert-manager and CRDs (ephemeral clusters only)"
     echo ""
     echo "Examples:"
     echo "  $0 install"
     echo "  MODEL_NAME=my-model LLMD_VERSION=v0.8.1 $0 install"
-    echo "  ENABLE_DISPATCHER=true $0 install"
     exit "${1:-0}"
 }
 

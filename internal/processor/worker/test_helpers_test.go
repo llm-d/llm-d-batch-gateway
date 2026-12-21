@@ -100,6 +100,52 @@ type fakeAsyncInferenceClient struct {
 	results     chan *inference.GenerateResponse
 }
 
+// bridgedAsyncInferenceClient adapts the older synchronous test doubles to the
+// async-only processor pipeline. It keeps the HTTP-client assertions useful
+// while the production processor uses only AsyncInferenceClient.
+type bridgedAsyncInferenceClient struct {
+	inner   inference.InferenceClient
+	results chan *inference.GenerateResponse
+}
+
+var _ inference.AsyncInferenceClient = (*bridgedAsyncInferenceClient)(nil)
+
+func (c *bridgedAsyncInferenceClient) Submit(ctx context.Context, req *inference.GenerateRequest) *inference.ClientError {
+	resp, clientErr := c.inner.Generate(ctx, req)
+	if clientErr != nil {
+		resp = &inference.GenerateResponse{
+			RequestID:    req.RequestID,
+			StatusCode:   clientErr.StatusCode,
+			Response:     clientErr.ResponseBody,
+			ErrorCode:    string(clientErr.Category),
+			ErrorMessage: clientErr.Message,
+		}
+	}
+	if resp != nil {
+		if resp.StatusCode == 0 && resp.ErrorCode == "" && resp.ErrorMessage == "" {
+			resp.StatusCode = 200
+		}
+		resp.RequestID = req.RequestID
+	}
+	select {
+	case c.results <- resp:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (c *bridgedAsyncInferenceClient) GetResult(ctx context.Context) (*inference.GenerateResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case resp := <-c.results:
+		return resp, nil
+	}
+}
+
+func (c *bridgedAsyncInferenceClient) Cancel(context.Context, []string) error { return nil }
+func (c *bridgedAsyncInferenceClient) Close() error                           { return nil }
+
 var _ inference.AsyncInferenceClient = (*fakeAsyncInferenceClient)(nil)
 
 func (c *fakeAsyncInferenceClient) Submit(ctx context.Context, req *inference.GenerateRequest) *inference.ClientError {
@@ -388,7 +434,7 @@ func mustNewProcessorWithID(t *testing.T, cfg *config.ProcessorConfig, clients *
 	if err != nil {
 		t.Fatalf("worker semaphore: %v", err)
 	}
-	p.globalSem, err = semaphore.New(cfg.Concurrency.Global, nil)
+	p.globalSem, err = semaphore.New(cfg.Concurrency.Global, nil) //nolint:staticcheck // legacy synchronous test fixture
 	if err != nil {
 		t.Fatalf("global semaphore: %v", err)
 	}
@@ -399,6 +445,7 @@ func mustNewProcessorWithID(t *testing.T, cfg *config.ProcessorConfig, clients *
 func validProcessorClients(t testing.TB) *clientset.Clientset {
 	t.Helper()
 	batchDB := newMockBatchDBClient()
+	asyncClient := &fakeAsyncInferenceClient{results: make(chan *inference.GenerateResponse, 64)}
 	return &clientset.Clientset{
 		BatchDB:         batchDB,
 		BatchProgressDB: batchDB,
@@ -406,7 +453,7 @@ func validProcessorClients(t testing.TB) *clientset.Clientset {
 		File:            mockfiles.NewMockBatchFilesClient(t.TempDir()),
 		Queue:           mockdb.NewMockBatchPriorityQueueClient(),
 		Event:           mockdb.NewMockBatchEventChannelClient(),
-		Inference:       inference.NewSingleClientResolver(&fakeInferenceClient{}),
+		AsyncInference:  inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{"*": func() inference.AsyncInferenceClient { return asyncClient }}),
 		Resumable:       mockdb.NewMockResumableStore(),
 	}
 }
@@ -431,6 +478,13 @@ func newTestProcessorEnv(t *testing.T, cfg *config.ProcessorConfig, inferClient 
 	dbClient := newMockBatchDBClient()
 	pqClient := mockdb.NewMockBatchPriorityQueueClient()
 
+	asyncClient := &bridgedAsyncInferenceClient{
+		inner:   inferClient,
+		results: make(chan *inference.GenerateResponse, 64),
+	}
+	resolver := inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+		"*": func() inference.AsyncInferenceClient { return asyncClient },
+	})
 	p, err := NewProcessor(cfg, &clientset.Clientset{
 		BatchDB:         dbClient,
 		BatchProgressDB: dbClient,
@@ -438,7 +492,7 @@ func newTestProcessorEnv(t *testing.T, cfg *config.ProcessorConfig, inferClient 
 		File:            mockfiles.NewMockBatchFilesClient(t.TempDir()),
 		Queue:           pqClient,
 		Event:           mockdb.NewMockBatchEventChannelClient(),
-		Inference:       inference.NewSingleClientResolver(inferClient),
+		AsyncInference:  resolver,
 		Resumable:       mockdb.NewMockResumableStore(),
 	}, "test-processor", testLogger(t))
 	if err != nil {
@@ -448,12 +502,19 @@ func newTestProcessorEnv(t *testing.T, cfg *config.ProcessorConfig, inferClient 
 	if err != nil {
 		t.Fatalf("worker semaphore: %v", err)
 	}
-	p.globalSem, err = semaphore.New(cfg.Concurrency.Global, nil)
+	p.globalSem, err = semaphore.New(cfg.Concurrency.Global, nil) //nolint:staticcheck // legacy synchronous test fixture
 	if err != nil {
 		t.Fatalf("global semaphore: %v", err)
 	}
 	initTestEndpointLimits(t, p, cfg)
 	p.poller = NewPoller(pqClient, dbClient)
+	p.broadcasters = newBroadcasterRegistry(resolver, testLogger(t), nil)
+	broadcasterCtx, cancelBroadcasters := context.WithCancel(context.Background())
+	p.broadcasters.Run(broadcasterCtx)
+	t.Cleanup(func() {
+		cancelBroadcasters()
+		p.broadcasters.Wait()
+	})
 
 	return &testProcessorEnv{
 		p:        p,
@@ -784,6 +845,8 @@ func readAtExact(t *testing.T, f *os.File, off int64, n uint32) []byte {
 
 // initTestEndpointLimits creates per-endpoint AIMD+AdaptiveSemaphore pairs for
 // each unique client in the processor's resolver.
+//
+//nolint:staticcheck // legacy synchronous test fixture retained for compatibility tests
 func initTestEndpointLimits(t *testing.T, p *Processor, cfg *config.ProcessorConfig) {
 	t.Helper()
 	if p.inference == nil {

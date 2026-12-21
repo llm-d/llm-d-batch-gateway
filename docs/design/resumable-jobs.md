@@ -25,10 +25,8 @@ the checkpointed objects directly into the output artifact. A replacement
 processor picks up a disrupted batch from its checkpoints and only re-runs the
 requests whose results were never committed.
 
-`dispatch_mode` selects only the request transport — `sync` dispatches
-directly over HTTP with AIMD-controlled concurrency, `async` submits to
-llm-d-async queues — and is orthogonal to durability: the checkpointing,
-ownership, and finalization machinery is identical.
+Batch requests are dispatched through llm-d-async queues. Checkpointing,
+ownership, and finalization provide durability across processor restarts.
 
 ```
 apiserver:  create batch (validating, resumable = FALSE)
@@ -169,9 +167,10 @@ result accounting:
 - The resumable pipeline is the only pipeline; there is no
   `resumable.enabled` flag. A processor without a resumable store fails
   construction.
-- `dispatch_mode` is pure transport selection and may be set per deployment
-  or flipped in a rolling upgrade: any processor can claim and resume any
-  batch either way.
+- Async queue dispatch is the only supported transport. Existing
+  synchronous deployments must be drained before the async-only release is
+  deployed; a direct HTTP request cannot be safely converted into a queued
+  request during a rolling replacement.
 - PostgreSQL is the only supported DB backend.
 - No restrictions on processor replicas or `numWorkers`: ownership is leased
   and fenced per batch, so any replica count works.

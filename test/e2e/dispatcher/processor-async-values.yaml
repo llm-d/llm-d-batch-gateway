@@ -1,6 +1,5 @@
 processor:
   config:
-    dispatchMode: async
     # Carry the job tenant to Async gates; the quota fixture below keys on it.
     tenantMetadataKey: userid
     modelGateways: null

@@ -32,7 +32,7 @@ The system is designed to facilitate efficient processing of batch workloads in 
 - **Progress Tracking**: Real-time job status progress updates.
 - **Job Management and Control**: Enables to manage and control batch jobs, before, during, and after their processing.
 - **Model-Aware Scheduling**: Groups and orders requests by model and system-prompt hash for prefix cache optimization, keeping KV-cache entries hot and avoiding eviction-triggered prefill reconstruction.
-- **Adaptive Concurrency Control**: AIMD-based flow control dynamically adjusts batch request dispatch rate based on downstream success/failure signals, protecting interactive traffic without manual tuning.
+- **Async Dispatch**: Batch requests use llm-d-async queues and downstream dispatch budgets, protecting interactive traffic without local inference semaphores.
 
 ### System Design
 
@@ -62,8 +62,7 @@ The system is designed to facilitate efficient processing of batch workloads in 
 2. **Batch Processor** ([`batch-gateway-processor`](cmd/batch-processor))
    - Pulls a batch job from a priority queue, and gets its associated file of inference requests.
    - Pre-processes the batch file and builds per-model execution plans.
-   - In `sync` mode, sends individual inference requests to the configured inference backend and applies per-endpoint and global concurrency control.
-   - In `async` mode, submits those requests to the llm-d-async request queue; llm-d-async controls dispatch pacing and backpressure.
+   - Sends downstream individual inference requests from the batch file through llm-d-async request queues; llm-d-async controls dispatch pacing and backpressure.
    - Writes results to an output file.
    - Updates job status.
    - Listens to job events (e.g. cancellation) during job processing.
@@ -73,13 +72,13 @@ The system is designed to facilitate efficient processing of batch workloads in 
    - Supports pluggable backends.
    - Backends available out of the box:
      - Job and file metadata, priority queue, events, and status: `PostgreSQL`.
-      - Async request/result queue (when `dispatchMode=async`): `Redis`/`Valkey` sorted sets (default) or experimental PostgreSQL SQL transport.
+      - Async request/result queue: `Redis`/`Valkey` sorted sets (default) or experimental PostgreSQL SQL transport.
      - File storage: `S3`, `GCS`, or `filesystem`.
 
-4. **Batch Dispatcher** *(optional)* — implemented in [llm-d/llm-d-async](https://github.com/llm-d/llm-d-async)
-   - An optional component that provides metrics-driven flow control for batch request dispatching.
+4. **Batch Dispatcher** — implemented in [llm-d/llm-d-async](https://github.com/llm-d/llm-d-async)
+   - Provides metrics-driven flow control for every batch request.
    - Monitors downstream inference system metrics (e.g. queue depth, latency, utilization) and dynamically adjusts dispatch flow to minimize interference with interactive requests while meeting batch job SLOs.
-   - Not required for batch processing — the batch processor includes built-in AIMD-based adaptive concurrency control.
+   - Required for batch processing. The Batch Processor does not send inference requests directly.
    - The Batch Processor supports Redis sorted-set (default) or experimental PostgreSQL SQL transport for async request/result queues. SQL reuses the PostgreSQL URL configured for `db_client`; it does not require Redis for those queues.
    - On both transports a result stays leased until the processor checkpoints it, so a processor that crashes before checkpointing does not lose the result; another processor recovers it without re-running inference. The SQL transport requires dispatchers on llm-d-async v1.1.0 or later. Older versions do not create the database fields needed to lease a result to one Processor, so Batch Gateway rejects them.
 
@@ -100,12 +99,10 @@ User → API Server → PostgreSQL (metadata) + queue backend (async only) + fil
                   - Write plans to local disk
                          ↓
               Execution
-                  - Run the request source, dispatcher chain, and collector
-                  - sync only: acquire the global & per-endpoint semaphores
                   - Read requests from plan files
-                  - sync: send directly to the configured inference backend
-                  - async: submit to the llm-d-async request queue; llm-d-async applies its dispatch gates before forwarding to the inference backend
-                  - Write results to output file
+                  - Submit to llm-d-async request queues
+                  - llm-d-async gates and sends to llm-d-router
+                  - Checkpoint returned results
                          ↓
                   Upload Results to the File Store
                          ↓
@@ -249,8 +246,9 @@ For detailed instructions, see [Development Guide](docs/guides/development.md).
 #### Production Deployment
 
 ```bash
-# Install all components (apiserver, processor, gc) with defaults
-helm install batch-gateway ./charts/batch-gateway
+# Install all components with an async model-to-pool mapping
+helm install batch-gateway ./charts/batch-gateway \
+  --set "processor.config.asyncDispatch.models.my-model.inferencePoolName=my-pool"
 
 # Scale processor replicas
 helm install batch-gateway ./charts/batch-gateway \
@@ -474,7 +472,7 @@ limitations under the License.
 ## Related Projects
 
 - [llm-d-router](https://github.com/llm-d/llm-d-router) - llm-d inference router.
-- [llm-d-async](https://github.com/llm-d/llm-d-async) - Metrics-driven batch dispatch flow control (optional).
+- [llm-d-async](https://github.com/llm-d/llm-d-async) - Metrics-driven batch dispatch flow control for all batch inference requests.
 
 ## Support
 

@@ -96,25 +96,6 @@
       }
     },
     {
-      "title": "Inflight Concurrency Utilization",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
-      "targets": [
-        {
-          "expr": "sum(processor_inflight_requests{namespace=\"$namespace\"}) / sum(processor_max_inflight_concurrency{namespace=\"$namespace\"})",
-          "legendFormat": "utilization"
-        },
-        {
-          "expr": "sum(processor_inflight_requests{namespace=\"$namespace\"})",
-          "legendFormat": "in-flight"
-        },
-        {
-          "expr": "sum(processor_max_inflight_concurrency{namespace=\"$namespace\"})",
-          "legendFormat": "max"
-        }
-      ]
-    },
-    {
       "title": "Per-Model Inflight Requests",
       "type": "timeseries",
       "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },

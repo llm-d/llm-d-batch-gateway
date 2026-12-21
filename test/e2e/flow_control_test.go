@@ -785,28 +785,15 @@ func scrapeEPPMetrics(t *testing.T, deployment string) string {
 // decides which inference objective a model gets. The precedence in
 // inferenceObjectiveFor mirrors config.ProcessorConfig.InferenceObjectiveFor.
 type processorObjectiveConfig struct {
-	DispatchMode  string `yaml:"dispatch_mode"`
 	AsyncDispatch struct {
 		Models map[string]struct {
 			InferenceObjective string `yaml:"inference_objective"`
 		} `yaml:"models"`
 	} `yaml:"async_dispatch"`
-	GlobalInferenceGateway *struct {
-		InferenceObjective string `yaml:"inference_objective"`
-	} `yaml:"global_inference_gateway"`
-	ModelGateways map[string]struct {
-		InferenceObjective string `yaml:"inference_objective"`
-	} `yaml:"model_gateways"`
 }
 
 func (c *processorObjectiveConfig) inferenceObjectiveFor(model string) string {
-	if c.DispatchMode == "async" {
-		return c.AsyncDispatch.Models[model].InferenceObjective
-	}
-	if c.GlobalInferenceGateway != nil {
-		return c.GlobalInferenceGateway.InferenceObjective
-	}
-	return c.ModelGateways[model].InferenceObjective
+	return c.AsyncDispatch.Models[model].InferenceObjective
 }
 
 // getProcessorConfigObjective reads the deployed processor ConfigMap and

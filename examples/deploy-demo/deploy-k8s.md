@@ -31,8 +31,8 @@ bash examples/deploy-demo/deploy-k8s.sh install
 | Internal Gateway | ClusterIP gateway for batch processor → LLM inference (bypasses rate limits, preserves AuthPolicy) |
 | InferenceObjective | Router InferenceObjective CRDs — priority-based dispatch (interactive=100, batch=-1). Enabled by default (`ENABLE_FLOW_CONTROL=true`) |
 | batch-gateway | apiserver + processor + gc (Helm chart) |
-| async-processor | Optional llm-d-async dispatcher for async dispatch mode (`ENABLE_DISPATCHER=true`). Routes requests through Redis queues → Internal Gateway → EPP |
-| Prometheus | Scrapes EPP + vLLM metrics for the async dispatch budget (when `ENABLE_DISPATCHER=true`) |
+| async-processor | Required llm-d-async dispatcher. Routes requests through Redis queues → Internal Gateway → EPP |
+| Prometheus | Scrapes EPP + vLLM metrics for the async dispatch budget |
 
 #### Routing & Policies
 
@@ -55,18 +55,20 @@ Batch-route has no authorization — model-level authz is enforced downstream wh
 
 | Mode | Command |
 |------|---------|
-| Local chart (default HTTP sync) | `bash examples/deploy-demo/deploy-k8s.sh install` |
-| Async dispatch (opt-in) | `ENABLE_DISPATCHER=true bash examples/deploy-demo/deploy-k8s.sh install` |
-| Older commit chart (HTTP sync) | `BATCH_DEV_VERSION=1f925ff ENABLE_FLOW_CONTROL=false bash examples/deploy-demo/deploy-k8s.sh install` |
+| Local chart (async dispatch) | `bash examples/deploy-demo/deploy-k8s.sh install` |
+| Older commit chart | Use only a release that supports async dispatch |
 | Released OCI chart | `BATCH_RELEASE_VERSION=v0.5.0 bash examples/deploy-demo/deploy-k8s.sh install` |
-| Custom images (HTTP sync) | `BATCH_IMAGE_TAG=v0.2.0` <br> `BATCH_APISERVER_REPO=ghcr.io/llm-d/batch-gateway-apiserver` <br> `BATCH_PROCESSOR_REPO=ghcr.io/llm-d/batch-gateway-processor` <br> `BATCH_GC_REPO=ghcr.io/llm-d/batch-gateway-gc` <br> `bash examples/deploy-demo/deploy-k8s.sh install` |
-| Explicit HTTP sync (no dispatcher) | `ENABLE_DISPATCHER=false bash examples/deploy-demo/deploy-k8s.sh install` |
+| Custom images | `BATCH_IMAGE_TAG=<tag>` <br> `BATCH_APISERVER_REPO=ghcr.io/llm-d/batch-gateway-apiserver` <br> `BATCH_PROCESSOR_REPO=ghcr.io/llm-d/batch-gateway-processor` <br> `BATCH_GC_REPO=ghcr.io/llm-d/batch-gateway-gc` <br> `bash examples/deploy-demo/deploy-k8s.sh install` |
 
 > `BATCH_RELEASE_VERSION` and `BATCH_DEV_VERSION` cannot be used together. See [Environment Variables](#environment-variables) for common parameters.
 
-By default, the demo explicitly sets `processor.config.dispatchMode=sync` and uses normal HTTP routing through `modelGateways`. Setting `ENABLE_DISPATCHER=true` opts into async dispatch, which uses `processor.config.asyncDispatch.models` for model-to-pool mappings and flow-control objectives. API clients and the direct inference HTTP path are unchanged.
+The demo always uses `processor.config.asyncDispatch.models` for model-to-pool mappings and
+flow-control objectives. Deploy `llm-d-async` before the Batch Gateway
+processor.
 
-Released charts `v0.3.0` and `v0.4.0` use the older async `modelGateways` layout; the script handles those exact versions. Charts `v0.1.0` and `v0.2.0` require `ENABLE_DISPATCHER=false` because they do not support async dispatch. For `v0.1.0`, also set `ENABLE_FLOW_CONTROL=false` because its objective configuration predates per-model objectives. Arbitrary older commit charts or mismatched image/chart versions are not auto-detected.
+Older charts that do not support async dispatch are not compatible with this
+deployment script. Use the migration guide when upgrading an existing sync
+deployment.
 
 ### test
 
@@ -74,7 +76,8 @@ Released charts `v0.3.0` and `v0.4.0` use the older async `modelGateways` layout
 bash examples/deploy-demo/deploy-k8s.sh test
 ```
 
-Use the same environment overrides for `install` and `test`, including `ENABLE_DISPATCHER=true` for an async deployment and `BATCH_RELEASE_VERSION` for a released chart.
+Use the same environment overrides for `install` and `test`, including
+`BATCH_RELEASE_VERSION` for a released chart.
 
 Creates temporary ServiceAccounts (authorized + unauthorized) with short-lived tokens and runs the following test groups:
 
@@ -167,6 +170,5 @@ Use that only on **ephemeral or dedicated** demo clusters. See [issue #309](http
 | `ISTIO_VERSION` | `1.29.2` | Istio Helm chart version |
 | `ENABLE_FLOW_CONTROL` | `true` | Enable Router EPP priority-based flow control |
 | `BATCH_FLOW_CONTROL_OBJECTIVE` | `batch-sheddable` | InferenceObjective name for batch requests (priority -1) |
-| `ENABLE_DISPATCHER` | `false` | Use normal HTTP sync dispatch by default; set `true` to deploy llm-d-async and Prometheus for async dispatch |
 | `DISPATCHER_VERSION` | `v1.0.0` | llm-d-async version (image tag and chart version) |
 | `UNINSTALL_ALL` | `0` | Set to `1` to remove Kuadrant, Istio, cert-manager, CRDs (ephemeral clusters only) |

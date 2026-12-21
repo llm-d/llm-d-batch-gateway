@@ -5,12 +5,12 @@ set -uo pipefail
 # Removes all resources for a single scenario namespace.
 #
 # Usage:
-#   KUBE_CONTEXT=my-ctx SCENARIO=2 ./benchmarks/teardown.sh
+#   KUBE_CONTEXT=my-ctx SCENARIO=5 ./benchmarks/teardown.sh
 #   KUBE_CONTEXT=my-ctx SCENARIO=all ./benchmarks/teardown.sh
 #
 # Required env vars:
 #   KUBE_CONTEXT       — kubectl context
-#   SCENARIO           — scenario number (0-6), or "all" to tear down all namespaces
+#   SCENARIO           — scenario number (0, 1, or 5), or "all" to tear down all namespaces
 #
 # Optional:
 #   NAMESPACE          — override auto-generated namespace

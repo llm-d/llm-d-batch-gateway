@@ -628,16 +628,30 @@ func TestRunJob_Success_CompletesAndCleansArtifacts(t *testing.T) {
 	resumable := mockdb.NewMockResumableStore()
 	resumable.SeedBatch(jobID, "test-processor", 1)
 	mirrorResumableStatusWrites(dbClient, resumable)
+	asyncClient := &bridgedAsyncInferenceClient{
+		inner:   &mockInferenceClient{},
+		results: make(chan *inference.GenerateResponse, 64),
+	}
+	resolver := inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+		"*": func() inference.AsyncInferenceClient { return asyncClient },
+	})
 
 	p := mustNewProcessor(t, cfg, &clientset.Clientset{
-		BatchDB:   dbClient,
-		FileDB:    fileDBClient,
-		File:      mockfiles.NewMockBatchFilesClient(filesRoot),
-		Event:     mockdb.NewMockBatchEventChannelClient(),
-		Queue:     mockdb.NewMockBatchPriorityQueueClient(),
-		Inference: inference.NewSingleClientResolver(&mockInferenceClient{}),
-		Resumable: &rowSyncedResumable{MockResumableStore: resumable, rows: dbClient},
+		BatchDB:        dbClient,
+		FileDB:         fileDBClient,
+		File:           mockfiles.NewMockBatchFilesClient(filesRoot),
+		Event:          mockdb.NewMockBatchEventChannelClient(),
+		Queue:          mockdb.NewMockBatchPriorityQueueClient(),
+		AsyncInference: resolver,
+		Resumable:      &rowSyncedResumable{MockResumableStore: resumable, rows: dbClient},
 	})
+	broadcasterCtx, cancelBroadcasters := context.WithCancel(ctx)
+	p.broadcasters = newBroadcasterRegistry(resolver, testLogger(t), nil)
+	p.broadcasters.Run(broadcasterCtx)
+	defer func() {
+		cancelBroadcasters()
+		p.broadcasters.Wait()
+	}()
 
 	jobInfo := &batch_types.JobInfo{
 		JobID:    jobID,

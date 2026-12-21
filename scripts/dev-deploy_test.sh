@@ -71,7 +71,11 @@ if [[ "${1:-}" == "--case" ]]; then
                 printf '%s\n' '{"metadata":{"namespace":"default"},"spec":{"selector":{"app":"redis"},"ports":[{"name":"redis","protocol":"TCP","port":6379,"targetPort":6379}]}}'
                 ;;
             'apply -f -')
-                builtin command jq -e '.kind == "Service" and .metadata.name == "redis-master-nodeport" and .metadata.namespace == "default" and .spec.type == "NodePort" and .spec.selector == {"app":"redis"} and .spec.ports == [{"name":"redis","protocol":"TCP","port":6379,"targetPort":6379,"nodePort":30479}]' >/dev/null
+                local nodeport_name="redis-master-nodeport"
+                if [[ "${EXCHANGE_CLIENT_TYPE:-redis}" == "valkey" ]]; then
+                    nodeport_name="redis-valkey-primary-nodeport"
+                fi
+                builtin command jq -e --arg nodeport_name "${nodeport_name}" '.kind == "Service" and .metadata.name == $nodeport_name and .metadata.namespace == "default" and .spec.type == "NodePort" and .spec.selector == {"app":"redis"} and .spec.ports == [{"name":"redis","protocol":"TCP","port":6379,"targetPort":6379,"nodePort":30479}]' >/dev/null
                 ;;
         esac
     }
@@ -201,15 +205,7 @@ assert_no_log() {
 }
 
 for existing in false true; do
-    run_case "default sync (existing release: ${existing})" ok EXISTING_RELEASE="${existing}"
-    assert_log 'processor.config.dispatchMode=sync'
-    assert_log 'processor.config.asyncDispatch=null'
-    assert_log 'processor.config.modelGateways.sim-model.url=http://vllm-sim.default.svc.cluster.local:8000'
-    assert_log 'processor.config.modelGateways.sim-model-b.url=http://vllm-sim-b.default.svc.cluster.local:8000'
-    assert_no_log 'dispatcher'
-    assert_no_log 'docker buildx imagetools inspect'
-
-    run_case "explicit async (existing release: ${existing})" ok ENABLE_DISPATCHER=true EXISTING_RELEASE="${existing}"
+    run_case "default async (existing release: ${existing})" ok EXISTING_RELEASE="${existing}"
     assert_log 'helm upgrade --install dispatcher '
     assert_log 'helm upgrade --install dispatcher-scrape '
     assert_log 'helm upgrade --install dispatcher-prom '
@@ -229,7 +225,6 @@ for existing in false true; do
     assert_log 'apiserver.image.tag=gateway-test'
     assert_log 'processor.image.tag=gateway-test'
     assert_log 'gc.image.tag=gateway-test'
-    assert_no_log 'processor.config.dispatchMode=sync'
     assert_no_log 'processor.config.modelGateways.'
     assert_no_log 'helm get values'
     # Exactly one gateway install/upgrade, after all dispatcher Helm calls.
@@ -250,7 +245,7 @@ done
 DIGEST=sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c
 MEDIA_VALUES='/test/e2e/dispatcher/helm-values-media.yaml'
 run_case 'all four releases use the same resolved main image' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_IMAGE= \
+    ENABLE_DISPATCHER_MEDIA=true DISPATCHER_IMAGE= \
     RUNTIME_IMAGE_ID="docker-pullable://ghcr.io/llm-d/llm-d-async@${DIGEST}"
 assert_log 'install_media_echo'
 assert_log "docker buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/llm-d/llm-d-async:main"
@@ -261,34 +256,33 @@ assert_log 'kubectl get pod dispatcher-media-pod --namespace default -o jsonpath
 assert_log '/test/e2e/dispatcher/processor-media-values.yaml'
 
 run_case 'explicit DISPATCHER_IMAGE applies to media too' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true
+    ENABLE_DISPATCHER_MEDIA=true
 assert_log "${MEDIA_VALUES} --set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test@${DIGEST}"
 
 MEDIA_SOURCE="${TEST_TMP}/llm-d-async"
 mkdir -p "${MEDIA_SOURCE}/charts/llm-d-async"
 touch "${MEDIA_SOURCE}/charts/llm-d-async/Chart.yaml"
 run_case 'DISPATCHER_SOURCE build runs in the media release too' ok \
-    ENABLE_DISPATCHER=true ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE="${MEDIA_SOURCE}"
+    ENABLE_DISPATCHER_MEDIA=true DISPATCHER_SOURCE="${MEDIA_SOURCE}"
 assert_log "${MEDIA_VALUES} --set-string ap.image.repository=ghcr.io/llm-d/llm-d-async --set-string ap.image.tag=dev-local --set-string ap.imagePullPolicy=Never"
 assert_no_log 'docker buildx imagetools inspect'
 
 run_case 'registry resolution failure stops before cluster work' resolve-error \
-    ENABLE_DISPATCHER=true RESOLVE_FAIL=true
+    RESOLVE_FAIL=true
 run_case 'missing buildx rejected before cluster work' buildx-error \
-    ENABLE_DISPATCHER=true BUILDX_MISSING=true
+    BUILDX_MISSING=true
 run_case 'invalid resolved digest stops before cluster work' invalid-digest-error \
-    ENABLE_DISPATCHER=true MOCK_DIGEST=invalid
+    MOCK_DIGEST=invalid
 assert_no_log 'ensure_cluster'
 for bad in "ghcr.io/llm-d/llm-d-async@${DIGEST}" 'ghcr.io/llm-d/llm-d-async:' 'localhost:5000/async'; do
     run_case "dispatcher image without a tag rejected: ${bad}" 'DISPATCHER_IMAGE must include a tag' \
-        ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
+        DISPATCHER_IMAGE="${bad}"
 done
 for bad in 'x:t@' 'x:t@sha256:abc' "x:t@${DIGEST}@${DIGEST}" "x:t@${DIGEST^^}"; do
     run_case "malformed dispatcher digest rejected: ${bad}" 'DISPATCHER_IMAGE digest must be sha256:' \
-        ENABLE_DISPATCHER=true DISPATCHER_IMAGE="${bad}"
+        DISPATCHER_IMAGE="${bad}"
 done
 run_case 'digest parsing preserves gateway image tag' ok \
-    ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
     RUNTIME_IMAGE_ID="docker-pullable://localhost:5000/async@${DIGEST}"
 assert_log "--set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=v1.0.0@${DIGEST}"
@@ -298,7 +292,6 @@ assert_log 'processor.image.tag=gateway-test'
 assert_log 'gc.image.tag=gateway-test'
 
 run_case 'runtime digest mismatch rejected' runtime-digest-error \
-    ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
     RUNTIME_IMAGE_ID='docker-pullable://localhost:5000/async@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 assert_no_log 'helm install batch-gateway '
@@ -307,7 +300,6 @@ assert_no_log 'helm upgrade batch-gateway '
 # Same digest, different tag: what a chart that ignores the requested tag renders.
 RUNTIME_IMAGE_EXPECTED_IN_ERROR="localhost:5000/async:v0.9.0@${DIGEST}"
 run_case 'runtime image mismatch rejected' runtime-image-error \
-    ENABLE_DISPATCHER=true \
     DISPATCHER_IMAGE="localhost:5000/async:v1.0.0@${DIGEST}" \
     RUNTIME_IMAGE="${RUNTIME_IMAGE_EXPECTED_IN_ERROR}" \
     RUNTIME_IMAGE_ID="docker-pullable://localhost:5000/async@${DIGEST}"
@@ -317,14 +309,7 @@ assert_no_log 'helm upgrade batch-gateway '
 run_case 'router EPP OCI wiring' ok GIE_TEST_MODE=oci
 run_case 'router EPP local checkout wiring' ok GIE_TEST_MODE=local
 
-run_case 'sync Router EPP' ok ENABLE_DISPATCHER=false ENABLE_GIE=true
-assert_log 'processor.config.dispatchMode=sync'
-assert_log 'processor.config.modelGateways.sim-model.url=http://epp-sim-model-epp.default.svc.cluster.local:8081'
-assert_log 'processor.config.modelGateways.sim-model-b.url=http://epp-sim-model-b-epp.default.svc.cluster.local:8081'
-assert_log 'processor.config.modelGateways.sim-model.inferenceObjective=batch-sheddable-sim-model'
-assert_no_log 'dispatcher'
-
-run_case 'standalone still reconfigures gateway' ok STANDALONE=true ENABLE_DISPATCHER=false
+run_case 'standalone reconfigures gateway' ok STANDALONE=true
 assert_log 'helm get values batch-gateway'
 assert_log 'jq del(.processor.config.modelGateways, .processor.config.globalInferenceGateway, .processor.config.asyncDispatch)'
 assert_log '--reset-values --values'
@@ -334,22 +319,21 @@ assert_log 'kubectl rollout restart statefulset/batch-gateway-processor --namesp
 assert_log 'kubectl rollout status statefulset/batch-gateway-processor --namespace default --timeout=60s'
 assert_no_log 'deployment/batch-gateway-processor'
 
-run_case 'combined GIE/async rejected' 'make dev-deploy-gie' ENABLE_DISPATCHER=true ENABLE_GIE=true
-run_case 'invalid dispatcher flag rejected' 'must be true or false' ENABLE_DISPATCHER=typo
-for setting in USE_KIND=false NAMESPACE=custom EXCHANGE_CLIENT_TYPE=valkey REDIS_RELEASE=custom \
+run_case 'combined GIE/async accepted' ok ENABLE_GIE=true
+for setting in USE_KIND=false NAMESPACE=custom REDIS_RELEASE=custom \
     VLLM_SIM_NAME=custom VLLM_SIM_B_NAME=custom VLLM_SIM_MODEL=custom VLLM_SIM_B_MODEL=custom \
-    JAEGER_NAME=custom PROMETHEUS_NAME=custom KIND_EXPERIMENTAL_PROVIDER=podman \
-    DISPATCHER_SOURCE=/nonexistent; do
-    run_case "async rejects ${setting}" 'ENABLE_DISPATCHER=false' ENABLE_DISPATCHER=true "${setting}"
-    run_case "sync accepts ${setting}" ok ENABLE_DISPATCHER=false "${setting}"
+    JAEGER_NAME=custom PROMETHEUS_NAME=custom; do
+    run_case "async rejects ${setting}" 'Async dev fixtures require' "${setting}"
 done
+run_case 'async accepts valkey' ok EXCHANGE_CLIENT_TYPE=valkey
+run_case 'async rejects non-docker kind provider' 'requires Docker-backed kind' KIND_EXPERIMENTAL_PROVIDER=podman
+run_case 'async rejects missing dispatcher source chart' 'DISPATCHER_SOURCE must contain' DISPATCHER_SOURCE=/nonexistent
 for tool in jq nc docker; do
-    run_case "async missing ${tool}" 'Missing required tools' ENABLE_DISPATCHER=true MISSING_TOOL="${tool}"
-    run_case "sync preserves prerequisite check for ${tool}" ok ENABLE_DISPATCHER=false MISSING_TOOL="${tool}"
+    run_case "async missing ${tool}" 'Missing required tools' MISSING_TOOL="${tool}"
 done
-run_case 'async Docker daemon unavailable' 'requires running Docker' ENABLE_DISPATCHER=true DOCKER_DOWN=true
-run_case 'standalone rejects custom namespace early' 'ENABLE_DISPATCHER=false' STANDALONE=true NAMESPACE=custom
-run_case 'standalone rejects GIE early' 'make dev-deploy-gie' STANDALONE=true ENABLE_GIE=true
+run_case 'async Docker daemon unavailable' 'requires running Docker' DOCKER_DOWN=true
+run_case 'standalone rejects custom namespace early' 'Async dev fixtures require' STANDALONE=true NAMESPACE=custom
+run_case 'standalone accepts GIE' ok STANDALONE=true ENABLE_GIE=true
 run_case 'standalone rejects the SQL transport early' 'DISPATCHER_TRANSPORT=sql make dev-deploy' STANDALONE=true DISPATCHER_TRANSPORT=sql
 
 if [[ "${FAILURES}" != 0 ]]; then

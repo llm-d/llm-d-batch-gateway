@@ -16,12 +16,13 @@ Related:
 
 This document describes the design of the request and result queues that connect the **batch-processor** to the **batch dispatcher** ([llm-d-async](https://github.com/llm-d/llm-d-async)). At this time we always assume that each target inference pool corresponds to a single connector. In other words, we assume that there will never be 2 queues targeting the same inference pool at once; we reserve this for future extensions, if needed.
 
-The batch-processor supports two mutually exclusive dispatch modes, selected via `dispatch_mode`:
-
-- **`sync`** (default): The executor dispatches inference requests directly to the inference gateway via HTTP, using the existing AIMD + semaphore flow control.
-- **`async`** (opt-in): The executor enqueues individual requests into **the dispatcher's request queue**; **the dispatcher pulls and forwards** them to the inference gateway based on the [dispatch budget](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-budget.md). A **result consumer** in the batch-processor reads completed responses from **the dispatcher's result queue** and routes them back to the appropriate job's output writer.
-
-This document describes the **async** dispatch mode and its queue design.
+The batch-processor uses async dispatch. The executor enqueues individual
+requests into **the dispatcher's request queue**; **the dispatcher
+pulls and forwards** them to the inference gateway based on the [dispatch
+budget](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-budget.md).
+A **result consumer** in the batch-processor reads completed responses from
+**the dispatcher's result queue** and routes them back to the appropriate
+job's output writer.
 
 This document uses **producer** and **consumer** from the batch-processor's perspective, consistent with the batch-gateway codebase (cf. `ECProducerSendEvents`, `ECConsumerGetChannel`). The batch-processor is the **producer** of the request queue and the **consumer** of the result queue.
 
@@ -29,11 +30,13 @@ This document uses **producer** and **consumer** from the batch-processor's pers
 
 ## Problem Statement
 
-The batch-processor currently sends requests directly to the inference gateway with no awareness of inference pool saturation beyond HTTP 429 backpressure and AIMD-based concurrency control. This reactive approach has limitations:
+The batch processor must not send inference requests directly. It submits
+requests to a shared dispatcher so inference pool saturation is handled before
+requests reach the gateway.
 
-- **Late feedback**: The processor only learns about overload after sending a request and getting a 429, wasting a round-trip and consuming gateway resources.
-- **No coordination with online traffic**: The processor cannot preemptively yield capacity to interactive requests — it reacts only after the gateway is already saturated.
-- **No cross-processor coordination**: Multiple batch-processor replicas independently manage their own concurrency limits without a shared view of system load.
+- **Early feedback**: The dispatcher computes a dispatch budget from downstream capacity before forwarding requests.
+- **Online coordination**: The dispatcher can yield capacity to interactive requests through Router and endpoint metrics.
+- **Cross-processor coordination**: Multiple processors share the request and result queues.
 
 The dispatcher solves these by acting as a system-load-aware gatekeeper that meters batch requests into the gateway based on real-time Prometheus metrics (EPP fullness, vLLM saturation).
 
@@ -43,7 +46,11 @@ The dispatcher solves these by acting as a system-load-aware gatekeeper that met
 
 <img src="diagrams/dispatcher-queues.png" width="50%" alt="dispatch queue diagram" />
 
-Inside the batch-processor, async dispatch is not a separate execution path: it is the **`AsyncDispatcher` leaf** of the same channel-based execution pipeline used for sync dispatch (see [Batch Processor Design — Execution](batch_processor_architecture.md#execution)). In this mode the pipeline runs *without* the `AIMDDispatcher` stage, so the batch-processor holds no per-request semaphores — flow control is delegated entirely to the dispatcher's dispatch budget. (In sync mode, semaphore-based concurrency control lives solely in the `AIMDDispatcher` stage.)
+Inside the batch-processor, async dispatch is the **`AsyncDispatcher` leaf**
+of the channel-based execution pipeline (see [Batch Processor Design —
+Execution](batch_processor_architecture.md#execution)). The processor holds no
+per-request inference semaphores; flow control is delegated to the
+dispatcher's dispatch budget.
 
 ---
 
@@ -103,23 +110,21 @@ names, and result-poll settings.
 
 ### Batch-Processor Configuration
 
-The batch-processor selects the dispatch backend via `dispatch_mode: sync | async`. In the default `sync` mode, it dispatches directly via HTTP using the existing AIMD + semaphore flow. In opt-in `async` mode, the executor enqueues to the dispatcher's request queue and collects results from the result queue.
+The batch-processor uses async dispatch. The executor enqueues to the
+dispatcher's request queue and collects results from the result queue.
 
-Each model resolves to an `inference_pool_name` that derives the queue pair. The config uses `dispatch_mode` on `ProcessorConfig` and `inference_pool_name` on each `ModelGatewayConfig` entry (see [#430](https://github.com/llm-d/llm-d-batch-gateway/pull/430)):
+Each model resolves to an `inference_pool_name` that derives the queue pair.
 
 ```yaml
-dispatch_mode: "async"
 async_dispatch:
   transport: "redis-sortedset"       # or "sql"
   result_poll_timeout: "5s"
   poll_interval: "1s"                # SQL polling interval
   max_connections: 8                 # SQL store pool per processor (SQL only)
-model_gateways:
+models:
   "llama-3":
-    url: "http://gateway-a:8000"              # used in sync mode
-    inference_pool_name: "pool-a"             # used in async mode → llm-d-async:requests:pool-a
+    inference_pool_name: "pool-a"
   "mistral":
-    url: "http://gateway-b:8000"
     inference_pool_name: "pool-b"
 ```
 
@@ -261,7 +266,10 @@ Enqueuing is the job of the **`AsyncDispatcher`**, the leaf stage of the executi
 2. Records the request in a per-job `PendingRequests` map, keyed by request ID, so the collector can match the result later.
 3. Submits it to the request queue (e.g., `llm-d-async:requests:{pool_name}`) via the llm-d-async producer — **fire-and-forget**: the submit returns immediately and the result arrives asynchronously.
 
-As described above, the producer does not need to throttle enqueue operations. In async mode there are **no per-endpoint or global semaphores** in the batch-processor (the pipeline runs without the `AIMDDispatcher` stage) — the dispatcher's dispatch budget handles flow control downstream. In sync mode, the AIMD + semaphore flow is retained, confined to the `AIMDDispatcher` stage.
+As described above, the producer does not need to throttle enqueue operations.
+There are **no per-endpoint or global inference semaphores** in the
+batch-processor — the dispatcher's dispatch budget handles flow control
+downstream.
 
 ### Dispatcher (reads from request queue)
 
@@ -337,16 +345,17 @@ After the submit phase, the `AsyncDispatcher` waits for all pending requests to 
 
 ### Concurrency Control Interaction
 
-With the dispatcher handling flow control, the batch-processor's concurrency model simplifies:
+With the dispatcher handling flow control, the batch-processor's concurrency model is:
 
-| Concern | Sync mode (direct dispatch) | Async mode (dispatcher) |
-|---------|--------------------------|-----------------|
-| Inference pool saturation | AIMD on 429/5xx (reactive) | Dispatch budget (proactive) |
-| Per-endpoint concurrency | Adaptive semaphore | Dispatcher gates per pool |
-| Global concurrency | Fixed semaphore | Not needed — queue is a passive buffer |
-| Cross-processor coordination | None | Shared queue + single dispatcher |
+| Concern | Async mode (dispatcher) |
+|---------|-------------------------|
+| Inference pool saturation | Dispatch budget |
+| Per-endpoint concurrency | Dispatcher gates per pool |
+| Global concurrency | Queue and dispatcher budget |
+| Cross-processor coordination | Shared queue and result routes |
 
-In async mode, the AIMD controller and semaphores are not used — the dispatcher gates requests before they reach the inference gateway, and the batch-processor's role is "enqueuer + result collector." In sync mode, the existing concurrency model (AIMD + semaphores + direct HTTP dispatch) is retained; these semaphores live **solely in the `AIMDDispatcher` stage** of the execution pipeline (no other pipeline stage holds semaphores). The two modes select different leaf dispatchers in the same pipeline and are mutually exclusive at config level (`dispatch_mode: sync | async`).
+The dispatcher gates requests before they reach the inference gateway, and the
+batch-processor's role is "enqueuer + result collector."
 
 ---
 

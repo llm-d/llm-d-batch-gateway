@@ -88,9 +88,6 @@ func NewProcessor(
 	if cfg.NumWorkers <= 0 {
 		return nil, fmt.Errorf("worker semaphore (NumWorkers=%d): %w", cfg.NumWorkers, semaphore.ErrCap)
 	}
-	if cfg.Concurrency.Global <= 0 {
-		return nil, fmt.Errorf("global semaphore (concurrency.global=%d): %w", cfg.Concurrency.Global, semaphore.ErrCap)
-	}
 	// The resumable pipeline is the only pipeline: activation, entry
 	// checkpointing, and fenced finalization are required to run any batch.
 	if clients.Resumable == nil {
@@ -196,55 +193,11 @@ func (p *Processor) initConcurrencyControls(logger logr.Logger, stopAccepting co
 		return nil
 	}
 
-	cc := &p.cfg.Concurrency
-	p.globalSem, err = semaphore.New(cc.Global, makeGuard("global-concurrency"))
-	if err != nil {
-		return fmt.Errorf("global semaphore (concurrency.global=%d): %w", cc.Global, err)
-	}
-
-	clients := p.inference.Clients()
-	p.endpointLimits = make(map[inference.InferenceClient]*endpointLimit, len(clients))
-	for _, client := range clients {
-		epLabel := p.inference.ClientLabel(client)
-		epSem, epErr := semaphore.NewAdaptive(cc.PerEndpoint, makeGuard("endpoint-concurrency"))
-		if epErr != nil {
-			return fmt.Errorf("endpoint semaphore (concurrency.per_endpoint=%d): %w", cc.PerEndpoint, epErr)
-		}
-		var epAIMD *semaphore.AIMDController
-		if cc.AIMD.Enabled {
-			epAIMD = semaphore.NewAIMDController(
-				semaphore.AIMDConfig{
-					MinLimit:         cc.AIMD.Min,
-					MaxLimit:         cc.PerEndpoint,
-					BackoffFactor:    cc.AIMD.BackoffFactor,
-					AdditiveIncrease: cc.AIMD.AdditiveIncrease,
-				},
-				cc.PerEndpoint,
-				func(limit int) { epSem.SetLimit(limit) },
-				logger.WithValues("endpoint", epLabel),
-			)
-			metrics.SetAIMDConcurrencyLimit(epLabel, float64(cc.PerEndpoint))
-		}
-		p.endpointLimits[client] = &endpointLimit{sem: epSem, aimd: epAIMD, label: epLabel}
-	}
-	const highCardinalityThreshold = 50
-	if cc.AIMD.Enabled && len(clients) > highCardinalityThreshold {
-		logger.Info("AIMD metrics may cause high cardinality: "+
-			"each endpoint creates up to 5 time series (1 gauge + 1 increase counter + 3 decrease counters by signal); "+
-			"verify your TSDB can handle the load or reduce the number of distinct gateway endpoints in config",
-			"num_endpoints", len(clients),
-			"estimated_series", len(clients)*5,
-		)
-	}
 	logger.V(logging.INFO).Info(
-		"Processor run started",
+		"Processor run started (async dispatch)",
 		"loopInterval", p.cfg.PollInterval,
 		"configuredWorkers", p.cfg.NumWorkers,
 		"effectiveWorkers", effectiveWorkers,
-		"concurrency.global", cc.Global,
-		"concurrency.per_endpoint", cc.PerEndpoint,
-		"concurrency.aimd.enabled", cc.AIMD.Enabled,
-		"num_endpoints", len(clients),
 	)
 	return nil
 }
@@ -504,11 +457,8 @@ func (p *Processor) validate() error {
 	if p.event == nil {
 		return fmt.Errorf("event channel client is missing")
 	}
-	if p.inference == nil && p.asyncInference == nil {
-		return fmt.Errorf("inference client is missing")
-	}
-	if p.inference != nil && p.asyncInference != nil {
-		return fmt.Errorf("sync and async inference clients are mutually exclusive")
+	if p.asyncInference == nil {
+		return fmt.Errorf("async inference client is missing; synchronous dispatch was removed")
 	}
 	return p.files.validate()
 }

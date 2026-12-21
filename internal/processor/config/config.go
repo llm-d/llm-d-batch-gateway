@@ -36,23 +36,21 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// ConcurrencyConfig groups all dispatch-rate and concurrency control knobs.
+// ConcurrencyConfig holds recovery concurrency. The other fields remain only
+// for compatibility with older configuration files.
 type ConcurrencyConfig struct {
-	// Global limits total in-flight inference requests across all workers.
-	// Acts as a fixed ceiling — the sum of all per-endpoint concurrency
-	// is bounded by this value.
+	// Deprecated: retained for compatibility with older configuration files.
+	// Async dispatch uses llm-d-async budgets instead.
 	Global int `yaml:"global"`
 
-	// PerEndpoint is the initial and maximum concurrency per inference endpoint.
-	// Models sharing the same gateway endpoint share one semaphore controlled
-	// by this value.
+	// Deprecated: retained for compatibility with older configuration files.
 	PerEndpoint int `yaml:"per_endpoint"`
 
 	// Recovery limits concurrent job recoveries during startup.
 	// Each recovery can involve DB lookups, S3 uploads, and status updates.
 	Recovery int `yaml:"recovery"`
 
-	// AIMD holds adaptive concurrency control parameters.
+	// Deprecated: retained for compatibility with older configuration files.
 	AIMD AIMDConfig `yaml:"aimd"`
 }
 
@@ -77,13 +75,7 @@ type AIMDConfig struct {
 	AdditiveIncrease int `yaml:"additive_increase"`
 }
 
-// DispatchMode selects the inference dispatch backend.
-type DispatchMode string
-
 const (
-	DispatchModeSync  DispatchMode = "sync"
-	DispatchModeAsync DispatchMode = "async"
-
 	// DefaultWorkDirSizeLimit matches the default Kubernetes emptyDir sizeLimit
 	// in the Helm chart. Deployments which override that chart value must pass
 	// the same value through work_dir_size_limit.
@@ -103,14 +95,14 @@ const (
 	DefaultMaxInputFileSizeBytes int64 = 200 << 20
 )
 
-// RouteKeyMethod selects how model_gateways lookup keys are derived from a
-// request model ID.
+// RouteKeyMethod is retained to detect the legacy synchronous routing setting.
+// Async-only validation accepts only the empty value.
 type RouteKeyMethod string
 
 const (
-	// RouteKeyMethodBare (default, empty) keys lookups by the bare model ID.
+	// RouteKeyMethodBare is the only supported value for async dispatch.
 	RouteKeyMethodBare RouteKeyMethod = ""
-	// RouteKeyMethodTenant scopes lookups as "<tenantID>/<modelID>".
+	// RouteKeyMethodTenant is a legacy synchronous value and is rejected.
 	RouteKeyMethodTenant RouteKeyMethod = "tenant"
 )
 
@@ -151,7 +143,6 @@ type AsyncModelConfig struct {
 }
 
 // AsyncDispatchConfig holds configuration for the llm-d-async dispatch backend.
-// Only used when DispatchMode == "async".
 type AsyncDispatchConfig struct {
 	// Transport selects the llm-d-async queue backend. The supported values are
 	// "redis-sortedset" and "sql".
@@ -176,7 +167,7 @@ type AsyncDispatchConfig struct {
 	MaxConnections int `yaml:"max_connections"`
 
 	// Models maps model names to their async dispatch targets.
-	// Required when DispatchMode == "async".
+	// Required for async dispatch.
 	Models map[string]AsyncModelConfig `yaml:"models"`
 
 	// GCSSignedURLHosts limits the hosts accepted in body.file GCS URLs.
@@ -213,7 +204,7 @@ type ResumableConfig struct {
 
 type ProcessorConfig struct {
 	// ExtraEndpoints adds deployment-specific inference paths to the default OpenAI endpoint allowlist.
-	// The multipart media endpoints (openai.IsMultipartMediaEndpoint) require dispatch_mode async.
+	// Multipart media endpoints require the llm-d-async multipart transform.
 	ExtraEndpoints []string `yaml:"extra_endpoints"`
 
 	// TaskWaitTime is the timeout parameter used when dequeueing from the priority queue
@@ -281,12 +272,8 @@ type ProcessorConfig struct {
 	// Ignored when GlobalInferenceGateway is set.
 	ModelGateways map[string]ModelGatewayConfig `yaml:"model_gateways"`
 
-	// RouteKeyMethod selects how model_gateways lookup keys are derived.
-	// "tenant" scopes lookups by the job's tenant ID: requests resolve
-	// gateways under "<tenantID>/<modelID>", so identically-named models of
-	// different tenants route to their own backends on a shared apiserver.
-	// The forwarded request body is left untouched (the runtime still sees
-	// the bare model name). Empty (default) keeps bare-model lookups.
+	// RouteKeyMethod is a legacy synchronous setting. Any non-empty value is
+	// rejected because async model pools are keyed by model ID.
 	RouteKeyMethod RouteKeyMethod `yaml:"route_key_method"`
 
 	// DefaultOutputExpirationSeconds is the default TTL for batch output/error files in seconds.
@@ -308,8 +295,7 @@ type ProcessorConfig struct {
 	// (redis-quota or sql-quota). Set it to "userid" to match llm-d-async's
 	// default quota attribute; with that key, llm-d-async's default merge policy
 	// also stamps the tenant ID into its fairness header. Trace context keys
-	// (traceparent, tracestate) are rejected. Empty (default) omits it. Sync
-	// dispatch ignores it.
+	// (traceparent, tracestate) are rejected. Empty (default) omits it.
 	TenantMetadataKey string `yaml:"tenant_metadata_key"`
 
 	// EnablePprof enables pprof profiling endpoints on the observability server.
@@ -321,12 +307,7 @@ type ProcessorConfig struct {
 	// FileClient holds configuration for the shared file storage client (fs, s3, or gcs).
 	FileClientCfg sharedcfg.FileClientConfig `yaml:"file_client"`
 
-	// DispatchMode selects the inference dispatch backend.
-	// "sync" (default): direct HTTP via InferenceClient.
-	// "async": submit via llm-d-async producer, collect from result queue.
-	DispatchMode DispatchMode `yaml:"dispatch_mode"`
-
-	// AsyncDispatchConfig holds llm-d-async dispatch settings. Only used when DispatchMode == "async".
+	// AsyncDispatchConfig holds llm-d-async dispatch settings.
 	AsyncDispatchConfig AsyncDispatchConfig `yaml:"async_dispatch"`
 
 	// Resumable holds the tunables of the resumable pipeline that async
@@ -381,41 +362,24 @@ type BucketConfig struct {
 	BucketCount  int     `yaml:"count"`
 }
 
-// IsAsync returns true when the processor is configured for async dispatch.
-func (c *ProcessorConfig) IsAsync() bool {
-	return c.DispatchMode == DispatchModeAsync
-}
-
 // InferenceObjectiveFor returns the inference objective configured on the
 // gateway that will handle requests for modelID.
 // Returns "" when no objective is configured, which means the header is not sent.
 func (c *ProcessorConfig) InferenceObjectiveFor(modelID string) string {
-	if c.IsAsync() {
-		if m, ok := c.AsyncDispatchConfig.Models[modelID]; ok {
-			return m.InferenceObjective
-		}
-		return ""
-	}
-	if c.GlobalInferenceGateway != nil {
-		return c.GlobalInferenceGateway.InferenceObjective
-	}
-	if gw, ok := c.ModelGateways[modelID]; ok {
-		return gw.InferenceObjective
+	if m, ok := c.AsyncDispatchConfig.Models[modelID]; ok {
+		return m.InferenceObjective
 	}
 	return ""
 }
 
 // AsyncProviderFor returns the provider metadata configured for an async model.
 func (c *ProcessorConfig) AsyncProviderFor(modelID string) string {
-	if !c.IsAsync() {
-		return ""
-	}
 	return c.AsyncDispatchConfig.Models[modelID].Provider
 }
 
 // LoadFromYAML loads the configuration from a YAML file.
-// Callers should start from NewConfig() so that concurrency/AIMD defaults
-// are already set; YAML values then override only what is explicitly specified.
+// Callers should start from NewConfig() so that async transport defaults are
+// already set; YAML values then override only what is explicitly specified.
 func (pc *ProcessorConfig) LoadFromYAML(filePath string) error {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -428,8 +392,8 @@ func (pc *ProcessorConfig) LoadFromYAML(filePath string) error {
 }
 
 // NewConfig returns a new ProcessorConfig with default values.
-// Dispatch targets are intentionally left nil: configure a global or per-model
-// gateway, or explicitly select async and configure async_dispatch.models.
+// Async dispatch targets are intentionally left nil and must be configured in
+// async_dispatch.models.
 // TaskWaitTime has to be shorter than poll interval.
 func NewConfig() *ProcessorConfig {
 	return &ProcessorConfig{
@@ -485,7 +449,6 @@ func NewConfig() *ProcessorConfig {
 		DefaultOutputExpirationSeconds: 90 * 24 * 60 * 60, // 90 days
 		ProgressUpdateInterval:         15 * time.Second,  // 15 seconds
 
-		DispatchMode: DispatchModeSync,
 		AsyncDispatchConfig: AsyncDispatchConfig{
 			Transport:         inference.AsyncTransportRedisSortedSet,
 			MaxConnections:    inference.DefaultSQLMaxConns,
@@ -576,9 +539,11 @@ func (c *ProcessorConfig) Validate() error {
 	}
 
 	switch c.RouteKeyMethod {
-	case RouteKeyMethodBare, RouteKeyMethodTenant:
+	case RouteKeyMethodBare:
+	case RouteKeyMethodTenant:
+		return fmt.Errorf("route_key_method is not supported with async-only dispatch; async model pools are keyed by model ID")
 	default:
-		return fmt.Errorf("route_key_method must be empty or %q, got %q", RouteKeyMethodTenant, c.RouteKeyMethod)
+		return fmt.Errorf("route_key_method must be empty, got %q", c.RouteKeyMethod)
 	}
 
 	// The async client injects W3C trace context into the same metadata map
@@ -589,19 +554,11 @@ func (c *ProcessorConfig) Validate() error {
 		}
 	}
 
-	if err := c.validateGateways(); err != nil {
+	if err := c.validateAsyncDispatchConfig(); err != nil {
 		return err
 	}
 	// Media endpoints reach multipart-only backends; only async dispatch, through
 	// llm-d-async's s3_multipart transform, can send them multipart bodies.
-	if !c.IsAsync() {
-		for _, e := range c.ExtraEndpoints {
-			if openai.IsMultipartMediaEndpoint(openai.Endpoint(e)) {
-				return fmt.Errorf("extra_endpoints: %s requires dispatch_mode %q", e, DispatchModeAsync)
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -647,38 +604,6 @@ func (c *ProcessorConfig) EffectiveNumWorkers() (int, error) {
 	return int(maxWorkersByDisk), nil
 }
 
-func (c *ProcessorConfig) validateGateways() error {
-	switch c.DispatchMode {
-	case DispatchModeSync, DispatchMode(""):
-		c.DispatchMode = DispatchModeSync
-		if c.GlobalInferenceGateway == nil && len(c.ModelGateways) == 0 {
-			return fmt.Errorf("either global_inference_gateway or model_gateways must be configured")
-		}
-		if c.GlobalInferenceGateway != nil && len(c.ModelGateways) > 0 {
-			return fmt.Errorf("global_inference_gateway and model_gateways are mutually exclusive")
-		}
-		return c.validateSyncDispatchConfig()
-	case DispatchModeAsync:
-		return c.validateAsyncDispatchConfig()
-	default:
-		return fmt.Errorf("dispatch_mode must be %q or %q, got %q", DispatchModeSync, DispatchModeAsync, c.DispatchMode)
-	}
-}
-
-func (c *ProcessorConfig) validateSyncDispatchConfig() error {
-	if c.GlobalInferenceGateway != nil {
-		if err := validateGatewayConfig("global_inference_gateway", *c.GlobalInferenceGateway); err != nil {
-			return err
-		}
-	}
-	for model, gw := range c.ModelGateways {
-		if err := validateGatewayConfig(fmt.Sprintf("model_gateways[%s]", model), gw); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 	transport, err := inference.NormalizeAsyncTransport(c.AsyncDispatchConfig.Transport)
 	if err != nil {
@@ -694,10 +619,13 @@ func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 		return fmt.Errorf("async_dispatch.poll_interval must be > 0")
 	}
 	if c.GlobalInferenceGateway != nil {
-		return fmt.Errorf("global_inference_gateway is not supported with dispatch_mode %q; use async_dispatch.models instead or explicitly set dispatch_mode: sync", DispatchModeAsync)
+		return fmt.Errorf("global_inference_gateway is not supported; use async_dispatch.models instead")
+	}
+	if len(c.ModelGateways) > 0 {
+		return fmt.Errorf("model_gateways is not supported; use async_dispatch.models instead")
 	}
 	if len(c.AsyncDispatchConfig.Models) == 0 {
-		return fmt.Errorf("async_dispatch.models must be configured when dispatch_mode is %q; configure async mappings or explicitly set dispatch_mode: sync to use global_inference_gateway or model_gateways", DispatchModeAsync)
+		return fmt.Errorf("async_dispatch.models must be configured")
 	}
 	usesProviderMetadata := false
 	for model, m := range c.AsyncDispatchConfig.Models {
@@ -729,35 +657,13 @@ func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 }
 
 func (cc *ConcurrencyConfig) validate() error {
-	if cc.Global <= 0 {
-		return fmt.Errorf("concurrency.global must be > 0")
-	}
-	if cc.PerEndpoint <= 0 {
-		return fmt.Errorf("concurrency.per_endpoint must be > 0")
-	}
-	if cc.PerEndpoint > cc.Global {
-		return fmt.Errorf("concurrency.per_endpoint (%d) must be <= concurrency.global (%d)", cc.PerEndpoint, cc.Global)
-	}
 	if cc.Recovery <= 0 {
 		return fmt.Errorf("concurrency.recovery must be > 0")
-	}
-	if cc.AIMD.Enabled {
-		if cc.AIMD.Min <= 0 {
-			return fmt.Errorf("concurrency.aimd.min must be > 0")
-		}
-		if cc.AIMD.BackoffFactor <= 0 || cc.AIMD.BackoffFactor >= 1 {
-			return fmt.Errorf("concurrency.aimd.backoff_factor must be in (0, 1), got %f", cc.AIMD.BackoffFactor)
-		}
-		if cc.AIMD.AdditiveIncrease <= 0 {
-			return fmt.Errorf("concurrency.aimd.additive_increase must be > 0")
-		}
-		if cc.AIMD.Min > cc.PerEndpoint {
-			return fmt.Errorf("concurrency.aimd.min (%d) must be <= concurrency.per_endpoint (%d)", cc.AIMD.Min, cc.PerEndpoint)
-		}
 	}
 	return nil
 }
 
+//nolint:unused // retained to parse and validate legacy synchronous configuration during migration
 func validateGatewayConfig(prefix string, gw ModelGatewayConfig) error {
 	if gw.URL == "" {
 		return fmt.Errorf("%s.url cannot be empty", prefix)
@@ -817,6 +723,8 @@ func validateGatewayConfig(prefix string, gw ModelGatewayConfig) error {
 }
 
 // resolveGatewayAPIKey resolves the API key for a single gateway config entry.
+//
+//nolint:unused // retained for legacy synchronous configuration compatibility
 func resolveGatewayAPIKey(name string, gw ModelGatewayConfig) (string, error) {
 	switch {
 	case gw.APIKeyFile != "":
@@ -836,6 +744,7 @@ func resolveGatewayAPIKey(name string, gw ModelGatewayConfig) (string, error) {
 	}
 }
 
+//nolint:unused // retained for legacy synchronous configuration compatibility
 func toGatewayClientConfig(gw ModelGatewayConfig, apiKey string) inference.GatewayClientConfig {
 	return inference.GatewayClientConfig{
 		URL:                   gw.URL,
@@ -864,50 +773,21 @@ type ResolvedGateways struct {
 func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 	result := &ResolvedGateways{}
 
-	if cfg.IsAsync() {
-		models := make(map[string]inference.AsyncModelPoolConfig, len(cfg.AsyncDispatchConfig.Models))
-		for model, m := range cfg.AsyncDispatchConfig.Models {
-			models[model] = inference.AsyncModelPoolConfig{
-				PoolName:         m.InferencePoolName,
-				RequestQueueName: m.RequestQueueName,
-				ResultQueueName:  m.ResultQueueName,
-			}
+	models := make(map[string]inference.AsyncModelPoolConfig, len(cfg.AsyncDispatchConfig.Models))
+	for model, m := range cfg.AsyncDispatchConfig.Models {
+		models[model] = inference.AsyncModelPoolConfig{
+			PoolName:         m.InferencePoolName,
+			RequestQueueName: m.RequestQueueName,
+			ResultQueueName:  m.ResultQueueName,
 		}
-		result.Async = &inference.AsyncClientConfig{
-			Transport:         cfg.AsyncDispatchConfig.Transport,
-			MaxConnections:    cfg.AsyncDispatchConfig.MaxConnections,
-			Models:            models,
-			ResultPollTimeout: cfg.AsyncDispatchConfig.ResultPollTimeout,
-			PollInterval:      cfg.AsyncDispatchConfig.PollInterval,
-		}
-		return result, nil
 	}
 
-	if cfg.GlobalInferenceGateway != nil {
-		apiKey, err := resolveGatewayAPIKey("global_inference_gateway", *cfg.GlobalInferenceGateway)
-		if err != nil {
-			return nil, err
-		}
-		if apiKey == "" {
-			if key, err := ucom.ReadSecretFile(ucom.SecretKeyInferenceAPI); err == nil {
-				apiKey = key
-			}
-		}
-		gc := toGatewayClientConfig(*cfg.GlobalInferenceGateway, apiKey)
-		result.Global = &gc
+	result.Async = &inference.AsyncClientConfig{
+		Transport:         cfg.AsyncDispatchConfig.Transport,
+		MaxConnections:    cfg.AsyncDispatchConfig.MaxConnections,
+		Models:            models,
+		ResultPollTimeout: cfg.AsyncDispatchConfig.ResultPollTimeout,
+		PollInterval:      cfg.AsyncDispatchConfig.PollInterval,
 	}
-
-	if len(cfg.ModelGateways) > 0 {
-		resolved := make(map[string]inference.GatewayClientConfig, len(cfg.ModelGateways))
-		for model, gw := range cfg.ModelGateways {
-			apiKey, err := resolveGatewayAPIKey(model, gw)
-			if err != nil {
-				return nil, err
-			}
-			resolved[model] = toGatewayClientConfig(gw, apiKey)
-		}
-		result.PerModel = resolved
-	}
-
 	return result, nil
 }

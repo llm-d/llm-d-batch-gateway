@@ -1,7 +1,9 @@
 {{- if .Values.processor.enabled -}}
-{{- $dispatchMode := default "sync" .Values.processor.config.dispatchMode -}}
-{{- if and (eq $dispatchMode "async") (empty .Values.processor.config.asyncDispatch.models) -}}
-{{- fail "processor.config.asyncDispatch.models must be configured when dispatchMode is async" -}}
+{{- if empty .Values.processor.config.asyncDispatch.models -}}
+{{- fail "processor.config.asyncDispatch.models must be configured because async dispatch is the only supported mode" -}}
+{{- end -}}
+{{- if .Values.processor.config.routeKeyMethod -}}
+{{- fail "processor.config.routeKeyMethod is not supported with async-only dispatch; async model pools are keyed by model ID" -}}
 {{- end -}}
 apiVersion: v1
 kind: ConfigMap
@@ -31,14 +33,7 @@ data:
     input_file_disk_budget_percent: {{ .Values.processor.config.inputFileDiskBudgetPercent }}
     input_file_max_size_bytes: {{ .Values.global.maxInputFileSizeBytes | int64 }}
     concurrency:
-      global: {{ .Values.processor.config.concurrency.global }}
-      per_endpoint: {{ .Values.processor.config.concurrency.perEndpoint }}
       recovery: {{ .Values.processor.config.concurrency.recovery }}
-      aimd:
-        enabled: {{ .Values.processor.config.concurrency.aimd.enabled }}
-        min: {{ .Values.processor.config.concurrency.aimd.min }}
-        backoff_factor: {{ .Values.processor.config.concurrency.aimd.backoffFactor }}
-        additive_increase: {{ .Values.processor.config.concurrency.aimd.additiveIncrease }}
 
     terminate_on_observability_failure: {{ .Values.processor.config.terminateOnObservabilityFailure }}
     shutdown_timeout: {{ .Values.processor.config.shutdownTimeout | quote }}
@@ -54,7 +49,6 @@ data:
     progress_update_interval: {{ .Values.processor.config.progressUpdateInterval | quote }}
     {{- end }}
 
-    dispatch_mode: {{ $dispatchMode | quote }}
     {{- if .Values.processor.config.asyncDispatch }}
     async_dispatch:
       transport: {{ default "redis-sortedset" .Values.processor.config.asyncDispatch.transport | quote }}
@@ -95,75 +89,11 @@ data:
       finalize_concurrency: {{ .Values.processor.config.resumable.finalizeConcurrency }}
       finalize_timeout: {{ .Values.processor.config.resumable.finalizeTimeout | quote }}
 
-    {{- with .Values.processor.config.globalInferenceGateway }}
-    global_inference_gateway:
-      url: {{ .url | quote }}
-      {{- if .inferenceObjective }}
-      inference_objective: {{ .inferenceObjective | quote }}
-      {{- end }}
-      request_timeout: {{ .requestTimeout | quote }}
-      max_retries: {{ .maxRetries }}
-      initial_backoff: {{ .initialBackoff | quote }}
-      max_backoff: {{ .maxBackoff | quote }}
-      tls_insecure_skip_verify: {{ .tlsInsecureSkipVerify | default false }}
-      {{- if .apiKeyName }}
-      api_key_name: {{ .apiKeyName | quote }}
-      {{- end }}
-      {{- if .apiKeyFile }}
-      api_key_file: {{ .apiKeyFile | quote }}
-      {{- end }}
-      {{- if .tlsCaCertFile }}
-      tls_ca_cert_file: {{ .tlsCaCertFile | quote }}
-      {{- end }}
-      {{- if .tlsClientCertFile }}
-      tls_client_cert_file: {{ .tlsClientCertFile | quote }}
-      {{- end }}
-      {{- if .tlsClientKeyFile }}
-      tls_client_key_file: {{ .tlsClientKeyFile | quote }}
-      {{- end }}
-    {{- end }}
-
-    {{- if .Values.processor.config.modelGateways }}
-    model_gateways:
-      {{- range $model, $cfg := .Values.processor.config.modelGateways }}
-      {{ $model | quote }}:
-        {{- if $cfg.url }}
-        url: {{ $cfg.url | quote }}
-        request_timeout: {{ $cfg.requestTimeout | quote }}
-        max_retries: {{ $cfg.maxRetries }}
-        initial_backoff: {{ $cfg.initialBackoff | quote }}
-        max_backoff: {{ $cfg.maxBackoff | quote }}
-        tls_insecure_skip_verify: {{ $cfg.tlsInsecureSkipVerify | default false }}
-        {{- end }}
-        {{- if $cfg.inferenceObjective }}
-        inference_objective: {{ $cfg.inferenceObjective | quote }}
-        {{- end }}
-        {{- if $cfg.apiKeyName }}
-        api_key_name: {{ $cfg.apiKeyName | quote }}
-        {{- end }}
-        {{- if $cfg.apiKeyFile }}
-        api_key_file: {{ $cfg.apiKeyFile | quote }}
-        {{- end }}
-        {{- if $cfg.tlsCaCertFile }}
-        tls_ca_cert_file: {{ $cfg.tlsCaCertFile | quote }}
-        {{- end }}
-        {{- if $cfg.tlsClientCertFile }}
-        tls_client_cert_file: {{ $cfg.tlsClientCertFile | quote }}
-        {{- end }}
-        {{- if $cfg.tlsClientKeyFile }}
-        tls_client_key_file: {{ $cfg.tlsClientKeyFile | quote }}
-        {{- end }}
-      {{- end }}
-    {{- end }}
-
     {{- if .Values.processor.config.sendFairnessHeader }}
     send_fairness_header: true
     {{- end }}
     {{- if .Values.processor.config.tenantMetadataKey }}
     tenant_metadata_key: {{ .Values.processor.config.tenantMetadataKey | quote }}
-    {{- end }}
-    {{- if .Values.processor.config.routeKeyMethod }}
-    route_key_method: {{ .Values.processor.config.routeKeyMethod | quote }}
     {{- end }}
     default_output_expiration_seconds: {{ .Values.processor.config.defaultOutputExpirationSeconds }}
 
