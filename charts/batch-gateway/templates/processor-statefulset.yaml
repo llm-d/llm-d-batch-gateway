@@ -1,4 +1,11 @@
 {{- if .Values.processor.enabled -}}
+{{- $grace := int (.Values.processor.terminationGracePeriodSeconds | default 60) -}}
+{{- /* An unset shutdownTimeout leaves the binary's 30s default. A form durationSeconds does not read is not checked. */ -}}
+{{- $timeout := .Values.processor.config.shutdownTimeout | default "30s" -}}
+{{- $shutdown := include "batch-gateway.durationSeconds" $timeout -}}
+{{- if and $shutdown (lt $grace (int $shutdown)) -}}
+{{- fail (printf "processor.terminationGracePeriodSeconds (%d) must be at least processor.config.shutdownTimeout (%s)" $grace $timeout) -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -9,6 +16,8 @@ spec:
   replicas: {{ .Values.processor.replicaCount }}
   serviceName: {{ include "batch-gateway.processor.fullname" . }}
   podManagementPolicy: Parallel
+  updateStrategy:
+    {{- include "batch-gateway.updateStrategy" (dict "strategy" .Values.processor.updateStrategy "default" (dict "type" "RollingUpdate" "rollingUpdate" (dict "partition" 0))) | nindent 4 }}
   selector:
     matchLabels:
       {{- include "batch-gateway.processor.selectorLabels" . | nindent 6 }}
@@ -25,7 +34,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      terminationGracePeriodSeconds: {{ .Values.processor.terminationGracePeriodSeconds | default 60 }}
+      terminationGracePeriodSeconds: {{ $grace }}
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
