@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 )
 
 // Schema shipped before the queue columns existed.
@@ -37,7 +38,7 @@ func TestLegacyRowsAfterMigration(t *testing.T) {
 	defer pool.Close()
 
 	// batch_entries must go first: its foreign key blocks dropping batch_items,
-	// and ensureSchema recreates it with the constraint once the client runs.
+	// and the migration recreates it with the constraint.
 	if _, err := pool.Exec(ctx, "DROP TABLE IF EXISTS batch_entries"); err != nil {
 		t.Fatalf("drop entries: %v", err)
 	}
@@ -71,10 +72,12 @@ func TestLegacyRowsAfterMigration(t *testing.T) {
 		}
 	}
 
+	migratetest.Adopt(t, url)
+
 	cfg := &PostgreSQLConfig{Url: url}
 	batchDB, err := NewPostgresBatchDBClient(ctx, cfg)
 	if err != nil {
-		t.Fatalf("NewPostgresBatchDBClient (migration): %v", err)
+		t.Fatalf("NewPostgresBatchDBClient: %v", err)
 	}
 	t.Cleanup(func() { _ = batchDB.Close() })
 	queue, err := NewPostgresBatchQueueClient(ctx, cfg, "processor-0")

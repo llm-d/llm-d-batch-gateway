@@ -638,7 +638,7 @@ func shedCount(outcomes map[string]float64) float64 {
 }
 
 // waitForEPPSaturation polls until the EPP's flow-control pool saturation
-// gauge exceeds 1 (the pool is past the configured queue-depth threshold).
+// gauge reaches 1 (the pool is at the configured queue-depth threshold).
 func waitForEPPSaturation(t *testing.T, deployment string, timeout time.Duration) {
 	t.Helper()
 
@@ -651,7 +651,7 @@ func waitForEPPSaturation(t *testing.T, deployment string, timeout time.Duration
 				t.Fatalf("failed to parse pool saturation for %s: %v", deployment, err)
 			}
 			last = value
-			if value > 1 {
+			if value >= 1 {
 				t.Logf("EPP %s pool saturation = %.2f", deployment, value)
 				return
 			}
