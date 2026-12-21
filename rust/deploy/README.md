@@ -9,7 +9,7 @@ For durable storage and worker, dispatcher, database, and broker crash drills,
 see [real-cluster qualification](qualification/README.md).
 
 `chart/batch-gateway/` is the Helm chart. `e2e/` brings up a full stack (Postgres, Valkey,
-SeaweedFS, vLLM on two GPUs, llm-d-async, and for the gateway variant an Istio Gateway, the
+SeaweedFS, vLLM on two GPUs (one for the audio variant), llm-d-async, and for the gateway variant an Istio Gateway, the
 llm-d-router endpoint picker and Jaeger) in one namespace and runs the acceptance test.
 Recipes below run from `rust/`.
 
@@ -247,6 +247,34 @@ just e2e-deploy-gateway coreweave wseaton-batch-rs redis "$IMG" \
 just e2e-test-gateway coreweave wseaton-batch-rs --skip-sdk               # port-forwards, scenarios
 just e2e-deploy coreweave wseaton-batch-rs redis "$IMG"                  # (M) back to direct
 ```
+
+### Audio variant
+
+`--variant audio` (or the `e2e-deploy-audio` and `e2e-test-audio` recipes) is the direct variant
+with `openai/whisper-small` on one GPU and llm-d-async's `gcs_file_multipart` and `s3_multipart`
+transforms ([media references](../docs/operations.md#media-references)):
+
+```sh
+just e2e-deploy-audio CONTEXT NS redis "$IMG"                              # (M)
+just e2e-gcs-create PROJECT NAME                                         # (M) optional: GCS bucket, service account
+just e2e-test-audio CONTEXT NS --gcs-project PROJECT --gcs-name NAME       # without the flags: no GCS scenario
+just e2e-gcs-delete PROJECT NAME                                         # (M)
+```
+
+`media` and `media-rejected` need no GCS access: they transcribe a stored and an inline recording,
+and check the lines and batches the gateway must refuse. `media-gcs` transcribes a real signed
+URL. It signs with your gcloud login, as a service account that can only read the bucket. After the
+scenarios `e2e-test` fails if any pod logged the signature of a URL it used. The recording is
+public domain, downloaded by checksum. The difftest SDK suite is skipped: it needs a chat model.
+
+### OpenShift
+
+`--openshift` on `deploy` drops the fixed UIDs of the manifests and the chart, which the
+restricted security context refuses. `--gateway-arch ARCH` pins the gateway pods to nodes of the
+image's architecture. On a cluster with no pull secret to copy, create `quay-wseaton-pull` in the
+namespace before deploying.
+
+### Switching variants
 
 Deploying either variant removes the other's pieces; `e2e-teardown` removes both. `e2e-test`
 with `--variant gateway` first checks that vLLM has no Service and the pool fails closed, then

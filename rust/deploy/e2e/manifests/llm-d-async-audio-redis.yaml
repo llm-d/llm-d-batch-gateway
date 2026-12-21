@@ -1,0 +1,143 @@
+# llm-d-async v1.1.0 on the redis-sortedset transport for the audio variant: the
+# manifest of the direct variant plus the transforms that turn a signed GCS
+# URL (gcs_file_multipart) or an s3:// reference or data: URL (s3_multipart)
+# into a multipart upload. e2e-whisper is the provider of values-audio.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: llm-d-async
+  labels:
+    app.kubernetes.io/name: llm-d-async
+    app.kubernetes.io/part-of: batch-gateway-e2e
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-d-async
+  labels:
+    app.kubernetes.io/name: llm-d-async
+    app.kubernetes.io/part-of: batch-gateway-e2e
+data:
+  transport.json: |
+    {
+      "result_queue_name": "batch-rs.results",
+      "poll_interval_ms": 200,
+      "batch_size": 32,
+      "queues": [
+        {
+          "queue_name": "batch-rs.requests",
+          "igw_base_url": "http://vllm:8000",
+          "request_path_url": "/v1/chat/completions"
+        }
+      ]
+    }
+  transforms.json: |
+    {
+      "requestTransforms": [
+        {
+          "name": "gcs-audio",
+          "type": "gcs_file_multipart",
+          "parameters": {
+            "providers": ["e2e-whisper"],
+            "allowedHosts": ["storage.googleapis.com"],
+            "maxFileBytes": 4194304
+          }
+        },
+        {
+          "name": "s3-media",
+          "type": "s3_multipart",
+          "parameters": {
+            "endpoint": "http://seaweedfs:8333",
+            "region": "us-east-1",
+            "usePathStyle": true,
+            "allowedBuckets": ["batch-files"]
+          }
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-d-async
+  labels:
+    app.kubernetes.io/name: llm-d-async
+    app.kubernetes.io/part-of: batch-gateway-e2e
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-d-async
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-d-async
+        app.kubernetes.io/part-of: batch-gateway-e2e
+    spec:
+      serviceAccountName: llm-d-async
+      terminationGracePeriodSeconds: 130
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: llm-d-async
+          image: ghcr.io/llm-d/llm-d-async:v1.1.0
+          args:
+            - --transport=redis-sortedset
+            - --transport-config-file=/etc/llm-d-async/transport.json
+            - --transform-config-file=/etc/llm-d-async/transforms.json
+            - --concurrency=32
+            - --drain-timeout=2m
+            - --health-port=8081
+            - --metrics-port=9090
+            - --metrics-endpoint-auth=false
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: e2e-redis, key: url}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: e2e-s3, key: access-key-id}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: e2e-s3, key: secret-access-key}
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+          ports:
+            - name: health
+              containerPort: 8081
+            - name: metrics
+              containerPort: 9090
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 500m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/llm-d-async
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: llm-d-async

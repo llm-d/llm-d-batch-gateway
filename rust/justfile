@@ -73,12 +73,14 @@ deploy-check:
     helm lint deploy/chart/batch-gateway -f deploy/e2e/gateway/values-common.yaml -f deploy/e2e/gateway/values-sql.yaml
     helm lint deploy/chart/batch-gateway -f deploy/e2e/gateway/values-common.yaml -f deploy/e2e/gateway/values-redis.yaml -f deploy/e2e/gateway/values-gateway.yaml
     helm lint deploy/chart/batch-gateway -f deploy/e2e/gateway/values-common.yaml -f deploy/e2e/gateway/values-sql.yaml -f deploy/e2e/gateway/values-gateway.yaml
+    helm lint deploy/chart/batch-gateway -f deploy/e2e/gateway/values-common.yaml -f deploy/e2e/gateway/values-redis.yaml -f deploy/e2e/gateway/values-audio.yaml -f deploy/e2e/gateway/values-openshift.yaml
+    helm lint deploy/chart/batch-gateway -f deploy/e2e/gateway/values-common.yaml -f deploy/e2e/gateway/values-sql.yaml -f deploy/e2e/gateway/values-audio.yaml -f deploy/e2e/gateway/values-openshift.yaml
     helm unittest deploy/chart/batch-gateway
-    for variant in direct gateway; do for transport in redis sql; do deploy/e2e/run.sh render --namespace e2e --transport $transport --variant $variant > /dev/null; done; done
+    for variant in direct gateway audio; do for transport in redis sql; do deploy/e2e/run.sh render --namespace e2e --transport $transport --variant $variant > /dev/null; done; done
     shellcheck deploy/e2e/run.sh deploy/e2e/secrets.sh
     cd deploy/e2e/acceptance && uv run mypy
 
-# Client-side dry run of every manifest one e2e variant (direct or gateway) and transport (redis or sql) applies, against a kube context; changes nothing.
+# Client-side dry run of every manifest one e2e variant (direct, gateway or audio) and transport (redis or sql) applies, against a kube context; changes nothing.
 deploy-dry-run context namespace transport variant="direct":
     deploy/e2e/run.sh render --namespace {{namespace}} --transport {{transport}} --variant {{variant}} | kubectl --context {{context}} --namespace {{namespace}} apply --dry-run=client -f -
 
@@ -97,6 +99,22 @@ e2e-deploy-gateway context namespace transport image *args:
 # Run the gateway variant's acceptance scenarios (trace, path, saturation, fairness, priority, TTL) and the base ones; args go to run.sh.
 e2e-test-gateway context namespace *args:
     deploy/e2e/run.sh test --context {{context}} --namespace {{namespace}} --variant gateway {{args}}
+
+# Deploy the audio variant: Whisper and llm-d-async's media transforms; args go to run.sh (for example --openshift or --gateway-arch arm64).
+e2e-deploy-audio context namespace transport image *args:
+    deploy/e2e/run.sh deploy --context {{context}} --namespace {{namespace}} --transport {{transport}} --image {{image}} --variant audio {{args}}
+
+# Run the audio variant's scenarios: stored, inline and signed GCS audio, and the tenant checks; --gcs-project and --gcs-name add the real signed URL.
+e2e-test-audio context namespace *args:
+    deploy/e2e/run.sh test --context {{context}} --namespace {{namespace}} --variant audio {{args}}
+
+# Create a private GCS bucket and a service account that can only read it, both called name, for e2e-test-audio.
+e2e-gcs-create project name:
+    deploy/e2e/run.sh gcs-create --gcs-project {{project}} --gcs-name {{name}}
+
+# Delete the bucket and service account e2e-gcs-create made.
+e2e-gcs-delete project name:
+    deploy/e2e/run.sh gcs-delete --gcs-project {{project}} --gcs-name {{name}}
 
 # Show the e2e workloads and the gateway release.
 e2e-status context namespace:

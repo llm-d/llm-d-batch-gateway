@@ -64,7 +64,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: docker.io/library/postgres:16
+          image: public.ecr.aws/docker/library/postgres:16
           args: ["-c", "max_connections=200"]
           env:
             - name: POSTGRES_USER

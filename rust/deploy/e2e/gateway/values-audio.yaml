@@ -1,0 +1,16 @@
+# The audio variant: layer on top of values-common.yaml and the transport
+# file. Transcriptions of openai/whisper-small may name a signed GCS URL,
+# which llm-d-async's gcs_file_multipart transform fetches for the provider;
+# e2e-no-provider is routed without one, and every other model has no route.
+config:
+  batches:
+    extra_endpoints: [/v1/audio/transcriptions]
+  worker:
+    routing:
+      default_route: null
+      models:
+        openai/whisper-small:
+          queue: batch-rs.requests
+          provider: e2e-whisper
+        e2e-no-provider:
+          queue: batch-rs.requests

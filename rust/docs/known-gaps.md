@@ -50,6 +50,11 @@ would close some of them.
   value computed at dispatch goes stale while the line waits in llm-d-async, so the endpoint
   picker's `slo-deadline` ordering would see deadlines later than the real ones. Go sends
   `x-slo-ttft-ms`. Batch lines are ordered by the objective's band and the fairness policy only.
+- **Signed GCS URLs in some forms.** Only the audio endpoints take one, in `body.file`; image edits
+  do not, as in Go. A URL lives at most seven days, so a longer completion window cannot use one,
+  and `gcloud storage sign-url` output is refused until `<bucket>.storage.googleapis.com` is in
+  both host lists ([operations.md](operations.md#media-references)). The worker does not fetch or
+  check the object when it reads the input: a missing or unreadable one fails its line at dispatch.
 - **Baggage.** `baggage` is never propagated and cannot be allowlisted as a pass-through header;
   it may carry user data. Go does not propagate it either.
 - **Readiness of the transport and object store.** `/ready` checks only Postgres and the schema
@@ -59,6 +64,17 @@ would close some of them.
 
 - **GCS.** The GCS store is built and its settings are unit tested, but it has never run
   against a bucket or an emulator.
+  Signed GCS URLs in `body.file` do not use the store and are covered below.
+- **Media references beyond one cluster.** On 2026-12-21 the `audio` variant of
+  [`deploy/e2e`](../deploy/README.md#audio-variant) passed on an OpenShift cluster with Whisper and
+  llm-d-async v1.1.0: every scenario over `redis`, including a real signed GCS URL, and all but
+  `media-gcs` over `sql`. An earlier manual run transcribed real signed GCS URLs over `sql`, path
+  style and as `gcloud` writes them. Those runs used an arm64 gateway image and SeaweedFS.
+  Translations, image edits, AWS S3 and media through the endpoint picker have not run against real
+  servers.
+- **The Go baseline of the difftest.** The difftest builds Go from this branch's tree, which
+  predates Go v1.1.0 and lacks its media checks. No difftest scenario compares media lines; the
+  checks were ported from Go's `main` at `8debbefc` and are covered by Rust tests only.
 - **GCS under praxis.** The local praxis end-to-end test and `just praxis-serve` use the
   filesystem store. S3-backed uploads, downloads and batch completion with standalone workers
   passed on the qualification cluster through both Praxis and Envoy; GCS remains unverified. See the
@@ -95,7 +111,7 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   `api-create-batch`), then `process-batch` as in Go, with `dispatch` per chunk instead of Go's
   `ingest-and-plan` and `execute-job`.
 - **Bodies byte for byte.** Request and response bodies of batch lines are not re-encoded; Go
-  sorts their keys.
+  sorts their keys. The exception is a line with a signed GCS URL (Media references below).
 - **Status codes.** A wrong method on a known path is 405 with `Allow` (Go: 404); cancelling a
   batch that cannot be cancelled is 409 (Go: 400); an `after` cursor naming no object is 404
   (Go: 400 when malformed); an unknown `purpose` filter returns an empty list (Go: 400).
@@ -129,6 +145,14 @@ Every HTTP-visible difference the difftest finds is listed with its reason in
   in both, recorded in Rust as `stream_not_supported` with param `body.stream`.
   `worker.ingest.max_recorded_errors: 1` (set by `compat: go`) stops at the first invalid line
   as Go does, still recording it in `errors`.
+- **Media references.** The checks are Go's, with these differences: a bad reference is recorded
+  in the batch's `errors` as `invalid_media` with its line; a model without a `provider` fails
+  only its signed URL lines (Go fails the batch); `mask`, `url`, `url[]`, `mask_image` and
+  `reference_image` are refused on audio lines too; a signed URL may not name a port or hold
+  characters that need escaping. A line whose signed URL is moved to `gcs_uri` is the one request
+  whose body is not sent byte for byte: its top-level keys are sorted. Go's open changes
+  [#831](https://github.com/llm-d/llm-d-batch-gateway/pull/831) and
+  [#878](https://github.com/llm-d/llm-d-batch-gateway/pull/878) would remove some of these.
 - **System prompt hash.** Lines are dispatched grouped by model, then by the FNV-32a hash of the
   first non-empty system message, with models in byte order of their names, as in Go. Lines
   sharing a model and hash keep input order; Go's unstable sort leaves their order unspecified.

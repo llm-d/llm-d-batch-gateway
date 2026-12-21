@@ -1,0 +1,6 @@
+# OpenShift assigns the UID and the fsGroup of each namespace; its restricted
+# security context refuses fixed ones.
+podSecurityContext:
+  runAsUser: null
+  runAsGroup: null
+  fsGroup: null

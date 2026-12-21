@@ -44,7 +44,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: valkey
-          image: docker.io/valkey/valkey:8.1
+          image: public.ecr.aws/valkey/valkey:8.1
           command: ["valkey-server"]
           args:
             - --requirepass

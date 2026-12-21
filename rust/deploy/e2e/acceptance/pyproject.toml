@@ -17,4 +17,4 @@ package = false
 
 [tool.mypy]
 strict = true
-files = ["acceptance.py"]
+files = ["acceptance.py", "media.py"]

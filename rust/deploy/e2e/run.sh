@@ -4,17 +4,25 @@
 # kubectl, helm and buildit call before running it.
 #
 #   run.sh build    --context C --build-namespace N --tag T
-#   run.sh deploy   --context C --namespace N --transport redis|sql --image REF [--variant direct|gateway] [--pull-secret-from NS/NAME]
-#   run.sh render   --namespace N --transport redis|sql [--variant direct|gateway] [--image REF]
+#   run.sh deploy   --context C --namespace N --transport redis|sql --image REF [--variant direct|gateway|audio] [--openshift] [--gateway-arch ARCH] [--pull-secret-from NS/NAME]
+#   run.sh render   --namespace N --transport redis|sql [--variant direct|gateway|audio] [--openshift] [--gateway-arch ARCH] [--image REF]
 #   run.sh status   --context C --namespace N
-#   run.sh test     --context C --namespace N [--variant direct|gateway] [--api-service NAME] [--local-port P] [--report PATH] [--lines N] [--scenario NAME]... [--skip-sdk]
+#   run.sh test     --context C --namespace N [--variant direct|gateway|audio] [--api-service NAME] [--local-port P] [--report PATH] [--lines N] [--scenario NAME]... [--skip-sdk] [--gcs-project P --gcs-name N]
 #   run.sh teardown --context C --namespace N
 #   run.sh delete-namespace --context C --namespace N
+#   run.sh gcs-create --gcs-project P --gcs-name N
+#   run.sh gcs-delete --gcs-project P --gcs-name N
 #
 # The direct variant (default) sends llm-d-async straight to the vllm Service.
 # The gateway variant sends it through an Istio Gateway and the llm-d-router
 # endpoint picker with flow control (release e2e-router), with Jaeger and span
 # export on every hop; deploying one variant removes the other's pieces.
+# The audio variant is the direct one with Whisper and llm-d-async's media
+# transforms. gcs-create makes a private bucket and a service account that can
+# only read it, both named N, and lets the caller sign as that account; test
+# then also transcribes a signed GCS URL. gcs-delete removes both.
+# --openshift drops the fixed UIDs its restricted security context refuses;
+# --gateway-arch pins the gateway pods to nodes of the image's architecture.
 # test runs every scenario of the variant unless --scenario names some.
 # render prints every manifest deploy would apply, without a cluster. build
 # pushes the image and prints its digest-pinned ref on the last stdout line.
@@ -33,7 +41,7 @@ readonly inference_gateway="e2e-inference-gateway"
 readonly part_of="app.kubernetes.io/part-of=batch-gateway-e2e"
 
 usage() {
-    sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -61,6 +69,10 @@ report="$rust_root/target/e2e/report.json"
 lines="300"
 scenarios=()
 skip_sdk="false"
+openshift="false"
+gateway_arch=""
+gcs_project=""
+gcs_name=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --context) context="${2:-}"; shift 2 ;;
@@ -77,6 +89,10 @@ while [[ $# -gt 0 ]]; do
         --lines) lines="${2:-}"; shift 2 ;;
         --scenario) scenarios+=(--scenario "${2:-}"); shift 2 ;;
         --skip-sdk) skip_sdk="true"; shift ;;
+        --openshift) openshift="true"; shift ;;
+        --gateway-arch) gateway_arch="${2:-}"; shift 2 ;;
+        --gcs-project) gcs_project="${2:-}"; shift 2 ;;
+        --gcs-name) gcs_name="${2:-}"; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -93,38 +109,55 @@ require() {
 
 kc() { run kubectl --context "$context" --namespace "$namespace" "$@"; }
 
+check_variant() {
+    case "$variant" in
+        direct | gateway | audio) ;;
+        *) echo "--variant must be direct, gateway or audio" >&2; exit 2 ;;
+    esac
+}
+
 check_choices() {
     case "$transport" in
         redis | sql) ;;
         *) echo "--transport must be redis or sql" >&2; exit 2 ;;
     esac
-    case "$variant" in
-        direct | gateway) ;;
-        *) echo "--variant must be direct or gateway" >&2; exit 2 ;;
-    esac
+    check_variant
+}
+
+# Print manifest $1, without fixed UIDs under --openshift.
+manifest() {
+    if [[ "$openshift" == "true" ]]; then
+        sed -E '/^ +(runAsUser|runAsGroup|fsGroup): /d' "$1"
+    else
+        cat "$1"
+    fi
 }
 
 # The vLLM and llm-d-async manifests of the variant and transport.
 vllm_manifest() {
-    if [[ "$variant" == "gateway" ]]; then
-        echo "$manifests/vllm-gateway.yaml"
-    else
-        echo "$manifests/vllm.yaml"
-    fi
+    case "$variant" in
+        direct) echo "$manifests/vllm.yaml" ;;
+        *) echo "$manifests/vllm-$variant.yaml" ;;
+    esac
 }
 async_manifest() {
-    if [[ "$variant" == "gateway" ]]; then
-        echo "$manifests/llm-d-async-gateway-$transport.yaml"
-    else
-        echo "$manifests/llm-d-async-$transport.yaml"
-    fi
+    case "$variant" in
+        direct) echo "$manifests/llm-d-async-$transport.yaml" ;;
+        *) echo "$manifests/llm-d-async-$variant-$transport.yaml" ;;
+    esac
 }
 
 # The -f flags of the gateway release for the variant and transport.
 gateway_values() {
     printf '%s\n' -f "$here/gateway/values-common.yaml" -f "$here/gateway/values-$transport.yaml"
-    if [[ "$variant" == "gateway" ]]; then
-        printf '%s\n' -f "$here/gateway/values-gateway.yaml"
+    if [[ "$variant" != "direct" ]]; then
+        printf '%s\n' -f "$here/gateway/values-$variant.yaml"
+    fi
+    if [[ "$openshift" == "true" ]]; then
+        printf '%s\n' -f "$here/gateway/values-openshift.yaml"
+    fi
+    if [[ -n "$gateway_arch" ]]; then
+        printf '%s\n' --set-string "nodeSelector.kubernetes\\.io/arch=$gateway_arch"
     fi
 }
 
@@ -184,10 +217,11 @@ cmd_deploy() {
     run "$here/secrets.sh" "${secret_args[@]}"
 
     say "apply postgres and seaweedfs in $namespace"
-    kc apply -f "$manifests/postgres.yaml" -f "$manifests/seaweedfs.yaml"
+    manifest "$manifests/postgres.yaml" | kc apply -f -
+    kc apply -f "$manifests/seaweedfs.yaml"
     if [[ "$transport" == "redis" ]]; then
         say "apply redis in $namespace"
-        kc apply -f "$manifests/redis.yaml"
+        manifest "$manifests/redis.yaml" | kc apply -f -
     fi
 
     if [[ "$variant" == "gateway" ]]; then
@@ -259,7 +293,7 @@ cmd_render() {
     files+=("$(vllm_manifest)" "$(async_manifest)")
     for file in "${files[@]}"; do
         printf -- '---\n# Source: %s\n' "${file#"$rust_root"/}"
-        cat "$file"
+        manifest "$file"
     done
     if [[ "$variant" == "gateway" ]]; then
         helm template "$router_release" "$router_chart" --namespace "$namespace" -f "$here/router/values.yaml"
@@ -325,12 +359,87 @@ check_gateway_path() {
     fi
 }
 
+# Fail when the log of any e2e pod holds a signature listed in file $1.
+search_logs() {
+    local pod log found=0
+    say "search the pod logs for signatures of the signed URLs used"
+    if [[ ! -s "$1" ]]; then
+        echo "no signature was recorded" >&2
+        return 1
+    fi
+    for pod in $(kubectl --context "$context" --namespace "$namespace" get pods -o name); do
+        if ! log="$(kubectl --context "$context" --namespace "$namespace" logs "$pod" --all-containers)"; then
+            [[ -z "$(kubectl --context "$context" --namespace "$namespace" get "$pod" --ignore-not-found -o name)" ]] || return 1
+            continue
+        fi
+        if grep -q -F -f "$1" <<<"$log"; then
+            echo "$pod logged a signed URL" >&2
+            found=1
+        fi
+    done
+    return "$found"
+}
+
+# Run a command until it succeeds, for up to two minutes: IAM accepts a new
+# service account and a new grant only after some seconds.
+retry() {
+    local error
+    for _ in {1..24}; do
+        if error="$("$@" 2>&1 >/dev/null)"; then return; fi
+        sleep 5
+    done
+    echo "$error" >&2
+    return 1
+}
+
+can_sign() {
+    local directory status=0
+    directory="$(mktemp -d)"
+    echo probe >"$directory/in"
+    gcloud iam service-accounts sign-blob "$directory/in" "$directory/out" --iam-account "$(gcs_account)" || status=$?
+    rm -rf "$directory"
+    return "$status"
+}
+
+gcs_account() { echo "$gcs_name@$gcs_project.iam.gserviceaccount.com"; }
+
+cmd_gcs_create() {
+    require gcs_project gcs_name
+    local caller
+    caller="$(gcloud config get-value account 2>/dev/null)"
+    say "create private bucket gs://$gcs_name and service account $gcs_name in $gcs_project"
+    run gcloud storage buckets create "gs://$gcs_name" --project "$gcs_project" \
+        --uniform-bucket-level-access --public-access-prevention
+    run gcloud storage buckets update "gs://$gcs_name" --update-labels=part-of=batch-gateway-e2e
+    run gcloud iam service-accounts create "$gcs_name" --project "$gcs_project" --description "$part_of"
+    say "let $gcs_name read the bucket and $caller sign as it"
+    retry gcloud storage buckets add-iam-policy-binding "gs://$gcs_name" \
+        --member "serviceAccount:$(gcs_account)" --role roles/storage.objectViewer
+    retry gcloud iam service-accounts add-iam-policy-binding "$(gcs_account)" --project "$gcs_project" \
+        --member "user:$caller" --role roles/iam.serviceAccountTokenCreator
+    retry can_sign
+}
+
+cmd_gcs_delete() {
+    require gcs_project gcs_name
+    local label description
+    label="$(gcloud storage buckets describe "gs://$gcs_name" --format 'value(labels.part-of)' 2>/dev/null || true)"
+    if [[ "$label" == "batch-gateway-e2e" ]]; then
+        run gcloud storage rm --recursive "gs://$gcs_name"
+    else
+        echo "gs://$gcs_name does not exist or was not created by gcs-create; not deleting it" >&2
+    fi
+    description="$(gcloud iam service-accounts describe "$(gcs_account)" --project "$gcs_project" --format 'value(description)' 2>/dev/null || true)"
+    if [[ "$description" == "$part_of" ]]; then
+        run gcloud iam service-accounts delete "$(gcs_account)" --project "$gcs_project" --quiet
+    else
+        echo "$(gcs_account) does not exist or was not created by gcs-create; not deleting it" >&2
+    fi
+}
+
 cmd_test() {
     require context namespace
-    case "$variant" in
-        direct | gateway) ;;
-        *) echo "--variant must be direct or gateway" >&2; exit 2 ;;
-    esac
+    check_variant
     local base_url="http://127.0.0.1:$local_port"
     kc get service "$api_service" >/dev/null
     trap stop_forwards EXIT
@@ -357,11 +466,27 @@ cmd_test() {
         )
     fi
 
+    local signatures=""
+    if [[ "$variant" == "audio" ]]; then
+        skip_sdk="true"
+        signatures="$(mktemp)"
+        acceptance_args+=(--model openai/whisper-small --signatures "$signatures")
+        if [[ -n "$gcs_name" ]]; then
+            require gcs_project
+            acceptance_args+=(--gcs-bucket "$gcs_name" --gcs-service-account "$(gcs_account)")
+        fi
+    fi
+
     local failed=0 proxy_token
     proxy_token="$(kc get secret e2e-proxy-token -o jsonpath='{.data.token}' | base64 --decode)"
     mkdir -p "$(dirname "$report")"
     say "acceptance test against $base_url, report $report"
     (cd "$here/acceptance" && E2E_PROXY_TOKEN="$proxy_token" run uv run python acceptance.py "${acceptance_args[@]}") || failed=1
+
+    if [[ -n "$signatures" ]]; then
+        search_logs "$signatures" || failed=1
+        rm -f "$signatures"
+    fi
 
     if [[ "$skip_sdk" != "true" ]]; then
         say "difftest SDK suite against $base_url"
@@ -405,5 +530,7 @@ case "$command" in
     test) cmd_test ;;
     teardown) cmd_teardown ;;
     delete-namespace) cmd_delete_namespace ;;
+    gcs-create) cmd_gcs_create ;;
+    gcs-delete) cmd_gcs_delete ;;
     *) usage ;;
 esac

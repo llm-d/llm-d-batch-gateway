@@ -1,0 +1,99 @@
+# vLLM serving openai/whisper-small on one GPU. librosa and soundfile, which
+# transcription needs, are installed at startup when the image lacks them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  labels:
+    app.kubernetes.io/name: vllm
+    app.kubernetes.io/part-of: batch-gateway-e2e
+spec:
+  selector:
+    app.kubernetes.io/name: vllm
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  labels:
+    app.kubernetes.io/name: vllm
+    app.kubernetes.io/part-of: batch-gateway-e2e
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vllm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm
+        app.kubernetes.io/part-of: batch-gateway-e2e
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      tolerations:
+        - key: is_gpu
+          operator: Exists
+          effect: PreferNoSchedule
+      containers:
+        - name: vllm
+          image: docker.io/vllm/vllm-openai:v0.31.0
+          command: ["sh", "-ec"]
+          args:
+            - |
+              if ! python3 -c 'import librosa, soundfile'; then
+                pip install --no-cache-dir --target /tmp/audio librosa soundfile
+                export PYTHONPATH=/tmp/audio
+              fi
+              exec vllm serve openai/whisper-small --port=8000 --gpu-memory-utilization=0.3
+          env:
+            - name: HOME
+              value: /tmp
+            - name: HF_HOME
+              value: /models/hf
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 240
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "4"
+              memory: 24Gi
+              nvidia.com/gpu: "1"
+            limits:
+              memory: 48Gi
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+            - name: models
+              mountPath: /models
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
+        - name: models
+          emptyDir: {}

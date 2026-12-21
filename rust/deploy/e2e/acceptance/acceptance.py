@@ -27,6 +27,18 @@ URLs. Each waits for an idle pool first:
 * ttl-expire: a batch whose completion window ends while lines are queued
   ends expired with consistent counts and files.
 
+Scenarios of the audio variant (--variant audio), which transcribe a short
+recording with Whisper:
+
+* media: a tenant's own s3:// file and a data: URL are transcribed; a signed
+  GCS URL that expires before the deadline, one without a provider and an
+  unrouted model each fail their line alone.
+* media-rejected: another tenant's s3:// file, a path out of the tenant's
+  folder and a signed URL of another host each fail the batch.
+* media-gcs: a signed GCS URL is transcribed and one of a missing object
+  fails alone. Runs when --gcs-bucket and --gcs-service-account are given,
+  and signs with the caller's gcloud login.
+
 fairness, priority and the ttl scenarios size their batches from the pool's
 throughput, measured once per line length by a burst of concurrent
 interactive requests on an idle pool, so each creates its condition on faster
@@ -63,12 +75,17 @@ from typing import Literal
 import openai
 from openai.types import Batch
 
+import media
+
 TERMINAL = frozenset({"completed", "failed", "expired", "cancelled"})
 ENDPOINT: Literal["/v1/chat/completions"] = "/v1/chat/completions"
-VARIANTS = ("direct", "gateway")
+VARIANTS = ("direct", "gateway", "audio")
 BASE_SCENARIOS = ("bulk", "rejected", "invalid-input", "cancel")
 GATEWAY_SCENARIOS = ("trace", "path", "saturation", "fairness", "priority", "ttl-retry", "ttl-expire")
-SCENARIOS = GATEWAY_SCENARIOS + BASE_SCENARIOS
+AUDIO_SCENARIOS = ("media", "media-rejected")
+GCS_SCENARIOS = ("media-gcs",)
+SCENARIOS = GATEWAY_SCENARIOS + BASE_SCENARIOS + AUDIO_SCENARIOS + GCS_SCENARIOS
+NO_PROVIDER_MODEL = "e2e-no-provider"
 OBJECTIVE_HEADER = "x-llm-d-inference-objective"
 TRACE_SERVICES = ("batch-gateway-api", "batch-gateway-worker", "llm-d-async", "llm-d-router/epp", "vllm")
 BATCH_PRIORITY = "-10"
@@ -123,6 +140,10 @@ class Settings:
     queue_ttl: float
     ttl_retry_seconds: float
     ttl_window: str
+    files_bucket: str
+    gcs_bucket: str | None
+    gcs_service_account: str | None
+    signatures: Path | None
 
     def identity_headers(self, tenant: str) -> dict[str, str]:
         """The tenant header with `tenant`, and the proxy token when one is set."""
@@ -528,7 +549,13 @@ class Gateway:
         """Release the HTTP client."""
         self.client.close()
 
-    def submit(self, lines: Iterable[str], headers: Mapping[str, str] | None = None, window: str = "24h") -> Batch:
+    def submit(
+        self,
+        lines: Iterable[str],
+        headers: Mapping[str, str] | None = None,
+        window: str = "24h",
+        endpoint: str = ENDPOINT,
+    ) -> Batch:
         """Upload `lines` as an input file and create a batch over it, sending `headers` on the create."""
         content = "".join(f"{line}\n" for line in lines).encode()
         uploaded = self.client.files.create(file=("input.jsonl", content), purpose="batch")
@@ -536,7 +563,7 @@ class Gateway:
         extra.update(headers or {})
         return self.client.batches.create(
             input_file_id=uploaded.id,
-            endpoint=ENDPOINT,
+            endpoint=endpoint,  # type: ignore[arg-type]
             completion_window=window,  # type: ignore[arg-type]
             extra_headers=extra,
         )
@@ -593,6 +620,24 @@ class Env:
         self.settings = settings
         self.gateways: list[Gateway] = []
         self.throughputs: dict[int, Throughput] = {}
+        self.signatures: list[str] = []
+        self.cached_clip: bytes | None = None
+
+    def clip(self) -> bytes:
+        """The recording the media scenarios transcribe, fetched once."""
+        if self.cached_clip is None:
+            self.cached_clip = media.fetch_clip()
+        return self.cached_clip
+
+    def signed(self, url: str) -> str:
+        """`url`, whose signature must not appear in any batch, file or log."""
+        self.signatures.append(media.signature_of(url))
+        return url
+
+    def upload_clip(self, gateway: Gateway) -> str:
+        """Upload the recording as a file of the tenant of `gateway`; its byte store key."""
+        uploaded = gateway.client.files.create(file=("clip.wav", self.clip()), purpose="user_data")
+        return media.object_key(gateway.tenant, uploaded.id)
 
     def throughput(self, outcome: Outcome, max_tokens: int) -> Throughput:
         """The pool's throughput for lines of `max_tokens` tokens, measured on an idle pool the first time
@@ -1394,6 +1439,117 @@ def ttl_expire(env: Env, outcome: Outcome) -> None:
         check_completed_body(outcome, line, settings.model)
 
 
+def run_media(env: Env, outcome: Outcome, gateway: Gateway, lines: list[str]) -> dict[str, media.MediaResult]:
+    """Run a one-hour transcription batch over `lines`, record it, check that no signature of a signed URL
+    comes back, and return its output and error lines by custom_id."""
+    outcome.tenant = gateway.tenant
+    finished = gateway.finish(gateway.submit(lines, window="1h", endpoint=media.ENDPOINT).id)
+    record_batch(outcome, finished)
+    files = [file_id for file_id in (finished.output_file_id, finished.error_file_id) if file_id is not None]
+    text = "".join(gateway.client.files.content(file_id).text for file_id in files)
+    exposed = text + finished.model_dump_json()
+    outcome.check(
+        not any(signature in exposed for signature in env.signatures), "a signed URL is in the batch or its files"
+    )
+    return media.parse_results(text)
+
+
+def check_transcribed(outcome: Outcome, results: Mapping[str, media.MediaResult], custom_id: str) -> None:
+    """Line `custom_id` holds the words of the recording."""
+    result = results.get(custom_id)
+    outcome.check(
+        result is not None and result.status_code == 200 and media.CLIP_WORDS in result.text.lower(),
+        f"{custom_id}: {result}",
+    )
+
+
+def check_refused(
+    outcome: Outcome, results: Mapping[str, media.MediaResult], custom_id: str, code: str, message: str
+) -> None:
+    """Line `custom_id` failed with `code` and a message holding `message`."""
+    result = results.get(custom_id)
+    outcome.check(
+        result is not None and result.error_code == code and message in result.error_message,
+        f"{custom_id}: {result}",
+    )
+
+
+def check_counts(outcome: Outcome, completed: int, failed: int) -> None:
+    """The batch completed with these counts."""
+    outcome.check(outcome.status == "completed", f"status {outcome.status}")
+    expected = {"total": completed + failed, "completed": completed, "failed": failed}
+    outcome.check(outcome.request_counts == expected, f"request_counts {outcome.request_counts}")
+
+
+def media_lines(env: Env, outcome: Outcome) -> None:
+    """Stored and inline recordings are transcribed; unusable signed URLs fail their lines alone."""
+    model = env.settings.model
+    gateway = env.tenant()
+    own = f"s3://{env.settings.files_bucket}/{env.upload_clip(gateway)}"
+    signed = env.signed(media.unreal_url(86_400))
+    lines = [
+        media.line("own-file", model, own),
+        media.line("data-url", model, media.data_url(env.clip())),
+        media.line("short", model, env.signed(media.unreal_url(600))),
+        media.line("no-provider", NO_PROVIDER_MODEL, signed),
+        media.line("unrouted", "e2e-unrouted", signed),
+    ]
+    results = run_media(env, outcome, gateway, lines)
+    check_counts(outcome, completed=2, failed=3)
+    check_transcribed(outcome, results, "own-file")
+    check_transcribed(outcome, results, "data-url")
+    check_refused(outcome, results, "short", "invalid_request_error", "expires before the batch deadline")
+    check_refused(outcome, results, "no-provider", "invalid_request_error", "has no provider")
+    check_refused(outcome, results, "unrouted", "model_not_found", "e2e-unrouted")
+
+
+def media_rejected(env: Env, outcome: Outcome) -> None:
+    """A reference outside the tenant's folder or the host list fails the batch and names the line."""
+    settings = env.settings
+    gateway, other = env.tenant(), env.tenant()
+    bucket = f"s3://{settings.files_bucket}"
+    own, foreign = env.upload_clip(gateway), env.upload_clip(other)
+    folder = own.split("/")[0]
+    host = env.signed(media.unreal_url(86_400)).replace(media.GCS_HOST, "storage.example.com")
+    for name, reference, message in (
+        ("another tenant", f"{bucket}/{foreign}", "outside this tenant's files"),
+        ("path traversal", f"{bucket}/{folder}/../{foreign}", "relative path segment"),
+        ("another host", host, "gcs_signed_url_hosts"),
+    ):
+        lines = [media.line("own", settings.model, f"{bucket}/{own}"), media.line("bad", settings.model, reference)]
+        results = run_media(env, outcome, gateway, lines)
+        outcome.check(outcome.status == "failed", f"{name}: status {outcome.status}")
+        outcome.check(not results, f"{name}: a failed batch has results")
+        found = [(error["code"], error["line"]) for error in outcome.batch_errors]
+        outcome.check(found == [("invalid_media", 2)], f"{name}: batch errors {found}")
+        outcome.check(
+            all(message in str(error["message"]) for error in outcome.batch_errors),
+            f"{name}: {outcome.batch_errors}",
+        )
+    results = run_media(env, outcome, other, [media.line("owner", settings.model, f"{bucket}/{foreign}")])
+    check_counts(outcome, completed=1, failed=0)
+    check_transcribed(outcome, results, "owner")
+
+
+def media_gcs(env: Env, outcome: Outcome) -> None:
+    """A real signed GCS URL is transcribed; one of a missing object fails alone."""
+    settings = env.settings
+    signer = media.Signer(
+        bucket=required(settings.gcs_bucket, "--gcs-bucket"),
+        service_account=required(settings.gcs_service_account, "--gcs-service-account"),
+    )
+    signer.upload("clip.wav", env.clip())
+    lines = [
+        media.line("signed", settings.model, env.signed(signer.url("clip.wav", 21_600))),
+        media.line("missing", settings.model, env.signed(signer.url("missing.wav", 21_600))),
+    ]
+    results = run_media(env, outcome, env.tenant(), lines)
+    check_counts(outcome, completed=1, failed=1)
+    check_transcribed(outcome, results, "signed")
+    missing = results.get("missing")
+    outcome.check(missing is not None and missing.error_code is not None, f"missing: {missing}")
+
+
 def window_seconds(window: str) -> int:
     """Seconds of a completion window such as `30s` or `1h30m`, or ValueError."""
     if re.fullmatch(r"(?:\d+[hms])+", window) is None:
@@ -1414,6 +1570,9 @@ RUNNERS: dict[str, Callable[[Env, Outcome], None]] = {
     "priority": priority,
     "ttl-retry": ttl_retry,
     "ttl-expire": ttl_expire,
+    "media": media_lines,
+    "media-rejected": media_rejected,
+    "media-gcs": media_gcs,
 }
 
 
@@ -1492,9 +1651,19 @@ def parse_args(argv: list[str]) -> Settings:
         "--ttl-retry-seconds", type=float, default=15.0, help="seconds of measured pool throughput in the ttl-retry batch"
     )
     parser.add_argument("--ttl-window", default="30s", help="completion window of the ttl-expire batch")
+    parser.add_argument("--files-bucket", default="batch-files", help="S3 bucket of the gateway's files store")
+    parser.add_argument("--gcs-bucket", help="GCS bucket the media-gcs scenario uploads to")
+    parser.add_argument("--gcs-service-account", help="service account media-gcs signs as; it must read the bucket")
+    parser.add_argument(
+        "--signatures", type=Path, help="write the signatures of the signed URLs used here, to search logs for"
+    )
     args = parser.parse_args(argv)
     variant = str(args.variant)
-    default = GATEWAY_SCENARIOS + BASE_SCENARIOS if variant == "gateway" else BASE_SCENARIOS
+    default: tuple[str, ...] = BASE_SCENARIOS
+    if variant == "gateway":
+        default = GATEWAY_SCENARIOS + BASE_SCENARIOS
+    elif variant == "audio":
+        default = AUDIO_SCENARIOS + (GCS_SCENARIOS if args.gcs_bucket else ())
     return Settings(
         base_url=str(args.base_url),
         tenant_header=str(args.tenant_header),
@@ -1528,6 +1697,10 @@ def parse_args(argv: list[str]) -> Settings:
         queue_ttl=float(args.queue_ttl),
         ttl_retry_seconds=float(args.ttl_retry_seconds),
         ttl_window=str(args.ttl_window),
+        files_bucket=str(args.files_bucket),
+        gcs_bucket=optional_str(args.gcs_bucket),
+        gcs_service_account=optional_str(args.gcs_service_account),
+        signatures=Path(args.signatures) if args.signatures else None,
     )
 
 
@@ -1541,6 +1714,8 @@ def main(argv: list[str]) -> int:
         outcomes = [run_scenario(env, name) for name in settings.scenarios]
     finally:
         env.close()
+    if settings.signatures is not None:
+        settings.signatures.write_text("".join(f"{signature}\n" for signature in env.signatures))
     report = {
         "base_url": settings.base_url,
         "variant": settings.variant,
