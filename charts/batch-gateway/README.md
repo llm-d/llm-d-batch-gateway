@@ -7,7 +7,7 @@ This Helm chart deploys the Batch Gateway on a Kubernetes cluster, which include
 
 ## Prerequisites
 
-- Kubernetes 1.19+
+- Kubernetes 1.21+
 - Helm 3.0+
 
 ## Components
@@ -71,6 +71,60 @@ helm upgrade my-release ./charts/batch-gateway \
   --dry-run --debug
 ```
 
+### What a rolling upgrade does
+
+Any `helm upgrade` or `helm rollback` that changes an image, a pod template or a
+component's ConfigMap replaces that component's pods under the default
+strategies below. A rollback uses the target revision's strategy.
+
+| Component | How pods are replaced | What to expect |
+|-----------|-----------------------|----------------|
+| API server (Deployment) | `apiserver.strategy`, default `RollingUpdate` with `maxUnavailable: 0`: a new pod is Ready before an old one is removed. | An old pod stops listening when it receives SIGTERM and lets open requests finish for up to `apiserver.config.apiShutdownTimeoutSeconds`. A request sent to it before the Service or gateway drops the endpoint is refused and has to be retried. |
+| Processor (StatefulSet) | `processor.updateStrategy`, default `RollingUpdate`: one pod at a time, and a pod is deleted before its replacement starts. | A pod that receives SIGTERM stops taking new jobs, interrupts the jobs it is running and waits up to `processor.config.shutdownTimeout` for them to stop. Their batches stay non-terminal. The replacement pod has the same name and recovers them when it starts. With one replica, no batch makes progress while the pod restarts. |
+| Garbage collector (Deployment) | `gc.strategy` defaults to `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1`. Kubernetes scales down the old ReplicaSet before scaling up the new one. | Collection and orphan reconciliation can pause. The old pod may still be terminating when its replacement starts. Use `gc.strategy.type: Recreate` if the replacement must wait for the old pod to exit. |
+
+**Switching strategies from 1.1.0.** If the old chart omitted the strategy,
+Kubernetes can retain its default `rollingUpdate` settings and reject a direct
+switch to `Recreate` or `OnDelete`. First upgrade with the rolling defaults
+above. Then set the desired strategy in a second upgrade. With server-side
+apply, use the same field manager so it can remove the fields it set.
+
+If the collectors must never overlap during this migration, set
+`gc.replicaCount: 0` for the first upgrade. Wait for the old GC pod to exit,
+then set `gc.replicaCount: 1` and `gc.strategy.type: Recreate` together.
+
+If a processor pod does not come back, for example after a scale-down, the
+garbage collector's reconciler requeues its resumable batches. On pickup, a
+processor finalizes a cancelling batch as `cancelled`, one past its completion
+window as `expired`, or one over its recovery-attempt budget as `failed`;
+otherwise it resumes processing. For non-resumable batches, including those
+interrupted before activation, the reconciler directly marks cancelling batches
+`cancelled`, marks overdue batches `failed`, and requeues the rest. The
+reconciler runs when the processor StatefulSet reaches its desired number of
+ready pods, and every `gc.config.reconciler.interval`.
+
+The chart fails to render when a grace period cannot cover the component's
+shutdown:
+
+- `apiserver.terminationGracePeriodSeconds` must be at least
+  `apiserver.config.apiShutdownTimeoutSeconds` plus
+  `apiserver.config.observabilityShutdownTimeoutSeconds` plus 10; a timeout of
+  0 or less counts as 60. The 10 s are for what follows the two servers'
+  shutdown: the process waits up to 5 s for its serve loop and up to 5 s to
+  flush traces. With the default timeouts of 60 s each the minimum is 130; the
+  default is 150. An upgrade with `--reuse-values` from a release that used the
+  earlier default of 120 has to set it to 130 or more.
+- `processor.terminationGracePeriodSeconds` must be at least
+  `processor.config.shutdownTimeout`. The check reads a timeout written in
+  whole hours, minutes and seconds (`30s`, `1m30s`); other forms are not
+  checked.
+
+With more than one replica, the API server and the processor each get a
+PodDisruptionBudget (`podDisruptionBudget.maxUnavailable`, default `1`). It
+limits voluntary evictions such as a node drain; it does not change how
+`helm upgrade` replaces pods. Set `podDisruptionBudget.enabled: false` to leave
+it out.
+
 ## Configuration
 
 For a complete list of parameters, see [values.yaml](./values.yaml).
@@ -131,6 +185,7 @@ An `s3://` reference into the gateway's files bucket must sit under the batch te
 | Key | Default | Description |
 | --- | ------- | ----------- |
 | `processor.config.resumable.leaseDuration` | `"5m"` | Ownership lease an activated batch holds in PostgreSQL; the owning processor renews it at half this interval. |
+| `processor.config.resumable.recoveryWindow` | `"5m"` | How long a resumed batch waits for a claimed in-flight result on the previous processor’s route before resubmitting that request. |
 | `processor.config.resumable.checkpointConcurrency` | `64` | Bounds the parallel result checkpoints (one object-store PUT plus entry commits each) within one batch; a processor can hold `numWorkers` times this many. Tune it to the object store and the database: lower it when the object store throttles, and note that the resumable PostgreSQL pool caps the entry commits. |
 | `processor.config.resumable.finalizeConcurrency` | `16` | Bounds the parallel result-object fetches during resumable finalization. |
 | `processor.config.resumable.finalizeTimeout` | `"30m"` | Budget for one resumable finalization attempt. |
@@ -234,8 +289,7 @@ Redis; for SQL transport, use `sql-quota` instead of `redis-quota` when a
 database-backed quota is needed. See the [llm-d-async dispatch gate reference](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-gates.md)
 for the supported gate types and parameters.
 
-Quota gates (`redis-quota`, and `sql-quota`, which is on llm-d-async `main`
-but not yet in a release) identify the tenant from request metadata
+Quota gates (`redis-quota` and `sql-quota`) identify the tenant from request metadata
 (`attribute`, default `userid`), and a request without it is not limited. Set
 `processor.config.tenantMetadataKey` to the same key (for example `userid`) so
 the processor adds the job's tenant ID to each async request. Every Batch API
@@ -250,13 +304,11 @@ Prefer an opaque tenant ID over personally identifying values such as email
 addresses, or set the merge policy's `fairness_header` to `""` to disable it.
 
 The SQL transport is experimental and requires Batch Gateway and llm-d-async
-images built with compatible upstream SQL producer support. SQL result reads
-are destructive in the current upstream producer and do not provide Redis-style
-result acknowledgement. On Processor restart, unresolved entries are
-re-submitted immediately; a result consumed before its Batch Gateway
-checkpoint may therefore cause inference to run again. SQL does not preserve
-completed results across the crash window and should not be treated as
-Redis-equivalent recovery.
+images built with compatible upstream SQL producer support. On both transports,
+a result stays leased until the Processor checkpoints it. If a Processor crashes
+before checkpointing, the lease lapses and another Processor recovers the result
+without re-running inference. SQL requires llm-d-async v1.1.0 or later
+(migration `0002`); the gateway rejects an older schema.
 
 ### Signed GCS audio media
 

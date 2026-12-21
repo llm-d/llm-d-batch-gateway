@@ -126,9 +126,9 @@ type AsyncModelConfig struct {
 	// InferencePoolName identifies the async dispatch pool for this model.
 	InferencePoolName string `yaml:"inference_pool_name"`
 
-	// InferenceObjective is the name of an llm-d-router InferenceObjective CRD sent in
-	// the x-gateway-inference-objective header on inference requests.
-	// When empty, the header is not sent.
+	// InferenceObjective is the name of an llm-d-router InferenceObjective CRD
+	// sent in the x-llm-d-inference-objective header and its deprecated
+	// x-gateway-inference-objective alias. When empty, neither header is sent.
 	InferenceObjective string `yaml:"inference_objective"`
 
 	// RequestQueueName overrides the async request queue name used to submit
@@ -298,18 +298,18 @@ type ProcessorConfig struct {
 	ProgressUpdateInterval time.Duration `yaml:"progress_update_interval"`
 
 	// SendFairnessHeader controls whether the processor sends
-	// x-gateway-inference-fairness-id on inference requests.
-	// false (default) omits the fairness header.
+	// x-llm-d-inference-fairness-id on inference requests.
+	// false (default) does not automatically stamp the fairness header.
 	SendFairnessHeader bool `yaml:"send_fairness_header"`
 
 	// TenantMetadataKey, when set, stores the job's tenant ID under this key
 	// in the metadata of each async inference request, so llm-d-async
 	// dispatch gates that key on request metadata can tell tenants apart
-	// (redis-quota; sql-quota is on llm-d-async main, not yet released). Set
-	// it to "userid" to match llm-d-async's default quota attribute; with that key,
-	// llm-d-async's default merge policy also stamps the tenant ID into its
-	// fairness header. Trace context keys (traceparent, tracestate) are
-	// rejected. Empty (default) omits it. Sync dispatch ignores it.
+	// (redis-quota or sql-quota). Set it to "userid" to match llm-d-async's
+	// default quota attribute; with that key, llm-d-async's default merge policy
+	// also stamps the tenant ID into its fairness header. Trace context keys
+	// (traceparent, tracestate) are rejected. Empty (default) omits it. Sync
+	// dispatch ignores it.
 	TenantMetadataKey string `yaml:"tenant_metadata_key"`
 
 	// EnablePprof enables pprof profiling endpoints on the observability server.
@@ -318,7 +318,7 @@ type ProcessorConfig struct {
 	// OTelCfg holds OpenTelemetry-related settings.
 	OTelCfg sharedcfg.OTelConfig `yaml:"otel"`
 
-	// FileClient holds configuration for the shared file storage client (fs or s3).
+	// FileClient holds configuration for the shared file storage client (fs, s3, or gcs).
 	FileClientCfg sharedcfg.FileClientConfig `yaml:"file_client"`
 
 	// DispatchMode selects the inference dispatch backend.
@@ -353,10 +353,11 @@ type ModelGatewayConfig struct {
 	APIKeyName string `yaml:"api_key_name"`
 	APIKeyFile string `yaml:"api_key_file"`
 
-	// InferenceObjective is the name of an llm-d-router InferenceObjective CRD sent in
-	// the x-gateway-inference-objective header on inference requests. Use this
-	// to target per-model InferencePools in multi-pool Router EPP deployments.
-	// When empty, the header is not sent.
+	// InferenceObjective is the name of an llm-d-router InferenceObjective CRD
+	// sent in the x-llm-d-inference-objective header and its deprecated
+	// x-gateway-inference-objective alias. Use it to target per-model
+	// InferencePools in multi-pool Router EPP deployments. When empty, neither
+	// header is sent.
 	InferenceObjective string `yaml:"inference_objective"`
 
 	RequestTimeout *time.Duration `yaml:"request_timeout"`

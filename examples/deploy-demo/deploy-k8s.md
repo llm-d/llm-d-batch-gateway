@@ -25,7 +25,7 @@ bash examples/deploy-demo/deploy-k8s.sh install
 | Istio | Service mesh + ingress gateway (HTTPS:443) |
 | llm-d stack | llm-d Router (gateway mode) + vllm-sim (single model, default: random) |
 | Kuadrant | Auth + rate limiting (installed via Helm) |
-| Redis | Exchange backend (Bitnami Helm chart, configurable via `BATCH_EXCHANGE_CLIENT_TYPE`) |
+| Redis | Exchange backend for optional async request/result queues and dispatcher E2E fixtures (Bitnami Helm chart, configurable via `BATCH_EXCHANGE_CLIENT_TYPE`) |
 | PostgreSQL | Batch metadata store (Bitnami Helm chart) |
 | SeaweedFS | S3-compatible file storage (when `BATCH_STORAGE_TYPE=s3`) |
 | Internal Gateway | ClusterIP gateway for batch processor → LLM inference (bypasses rate limits, preserves AuthPolicy) |
@@ -135,8 +135,8 @@ Use that only on **ephemeral or dedicated** demo clusters. See [issue #309](http
 | `BATCH_APISERVER_REPO` | — | Override apiserver image repository |
 | `BATCH_PROCESSOR_REPO` | — | Override processor image repository |
 | `BATCH_GC_REPO` | — | Override gc image repository |
-| `BATCH_DB_TYPE` | `postgresql` | Database backend: `postgresql` or `redis` |
-| `BATCH_STORAGE_TYPE` | `s3` | File storage: `fs` or `s3` |
+| `BATCH_DB_TYPE` | `postgresql` | Database backend: only `postgresql` is supported |
+| `BATCH_STORAGE_TYPE` | `s3` | File storage supported by this demo script: `fs` or `s3`; the chart also supports GCS, but use the [GCS guide](../../docs/guides/gcs-storage.md) for that setup |
 | `BATCH_S3_STORE_RELEASE` | `seaweedfs` | SeaweedFS Deployment and Service name |
 | `SEAWEEDFS_IMAGE` | `ghcr.io/chrislusf/seaweedfs:4.47` | SeaweedFS container image |
 | `SEAWEEDFS_S3_PORT` | `8333` | SeaweedFS S3 API port |

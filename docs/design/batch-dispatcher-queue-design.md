@@ -214,7 +214,7 @@ This is not needed for the 1:1 topology and is deferred to a future iteration.
 
 For a given inference pool, the batch-processor **produces** requests into the dispatcher's **request queue** for that pool; the dispatcher reads from it, gated by the dispatch budget.
 
-Note: The request queue is currently implemented by a **Redis SortedSet** that holds individual inference requests awaiting dispatch.
+Note: the default `redis-sortedset` transport implements the request queue as a **Redis SortedSet**. The `sql` transport instead stores requests in PostgreSQL tables with lease-based claims.
 
 ### Why the Producer Can Enqueue Liberally
 
@@ -275,7 +275,7 @@ The dispatcher requires no changes to support this integration, it already imple
 
 The result queue holds completed inference responses. The dispatcher writes results into this queue after receiving responses from the inference gateway; the batch-processor **consumes** results and routes them back to the appropriate job's output writer.
 
-Note: the result queue is currently implemented by a Redis list.
+Note: the default `redis-sortedset` transport implements the result queue as a Redis list. The `sql` transport stores results in PostgreSQL and leases them until the Processor checkpoint acknowledges delivery.
 
 ### Message Format
 
