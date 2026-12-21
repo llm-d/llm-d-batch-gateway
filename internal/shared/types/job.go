@@ -71,7 +71,7 @@ type JobInfo struct {
 // Request represents a line in input jsonl file
 type Request struct {
 	CustomID string                 `json:"custom_id"` // custom id set by user
-	Method   string                 `json:"method"`    // HTTP method (GET, POST, PUT, DELETE)
+	Method   string                 `json:"method"`    // HTTP method; currently only POST is accepted
 	URL      string                 `json:"url"`       // API endpoint (e.g., "/v1/chat/completions")
 	Body     map[string]interface{} `json:"body"`      // request body
 }

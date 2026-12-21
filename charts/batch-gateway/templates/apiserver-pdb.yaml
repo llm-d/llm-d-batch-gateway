@@ -1,0 +1,14 @@
+{{- $pdb := .Values.apiserver.podDisruptionBudget | default dict -}}
+{{- if and .Values.apiserver.enabled (dig "enabled" true $pdb) (gt (int .Values.apiserver.replicaCount) 1) -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "batch-gateway.apiserver.fullname" . }}
+  labels:
+    {{- include "batch-gateway.apiserver.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ dig "maxUnavailable" 1 $pdb }}
+  selector:
+    matchLabels:
+      {{- include "batch-gateway.apiserver.selectorLabels" . | nindent 6 }}
+{{- end }}
