@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -239,7 +240,7 @@ func newTestClient(bucket *mockBucket, prefix string) (*Client, *mockBucket) {
 			}
 			return nil
 		},
-		listObjects: func(_ context.Context, prefix string, fn func(key string) error) error {
+		listObjects: func(_ context.Context, prefix, _ string, fn func(key string) error) error {
 			bucket.mu.Lock()
 			var keys []string
 			for k := range bucket.objects {
@@ -612,6 +613,37 @@ func TestSizeHint(t *testing.T) {
 	}
 }
 
+func TestWalkPrefixes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("prefix") != "base/t-a/results/" || q.Get("delimiter") != "/" {
+			t.Errorf("unexpected listing: %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if q.Get("pageToken") == "next" {
+			_, _ = io.WriteString(w, `{"prefixes":["base/t-a/results/two/"]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"items":[{"name":"base/t-a/results/file"}],
+			"prefixes":["base/t-a/results/one/"],"nextPageToken":"next"}`)
+	}))
+	defer server.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	client, err := New(t.Context(), Config{Bucket: testBucketName, Prefix: "base", VerifyBucketOnStart: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	var dirs []string
+	err = client.WalkPrefixes(t.Context(), "t-a/results/", func(dir string) error {
+		dirs = append(dirs, dir)
+		return nil
+	})
+	if err != nil || strings.Join(dirs, ",") != "t-a/results/one/,t-a/results/two/" {
+		t.Fatalf("dirs = %v, err = %v", dirs, err)
+	}
+}
+
 func TestDeletePrefix(t *testing.T) {
 	ctx := context.Background()
 
@@ -703,7 +735,7 @@ func TestDeletePrefix(t *testing.T) {
 	t.Run("list error is returned", func(t *testing.T) {
 		client, _ := newTestClient(newMockBucket(), "")
 		boom := errors.New("boom")
-		client.listObjects = func(context.Context, string, func(string) error) error { return boom }
+		client.listObjects = func(context.Context, string, string, func(string) error) error { return boom }
 
 		if _, err := client.DeletePrefix(ctx, testFolderName, "results/job1/"); !errors.Is(err, boom) {
 			t.Errorf("expected list error, got %v", err)

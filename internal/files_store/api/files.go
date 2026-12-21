@@ -62,6 +62,13 @@ type BatchFilesClient interface {
 	// prefix string are left alone.
 	DeletePrefix(ctx context.Context, folderName, prefix string) (deleted int, err error)
 
+	// WalkPrefixes visits only immediate directory prefixes matching prefix,
+	// as with an object listing delimited by "/". Paths are relative to the
+	// configured storage root and include the trailing slash. For example,
+	// "t-" yields "t-abc/" and "t-abc/results/" yields "t-abc/results/job/".
+	// Calls are sequential and stop at the first error from visit.
+	WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error
+
 	// OpenStream opens a streaming write for the file. It returns
 	// ErrFileExists when the file is already stored. The file becomes
 	// visible to readers only when the returned StreamWriter is committed.

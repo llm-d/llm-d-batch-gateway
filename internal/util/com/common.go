@@ -77,6 +77,9 @@ func FileStorageName(fileID, origFilename string) string {
 	return fileID + ext
 }
 
+// TenantFolderPrefix identifies tenant directories under the storage root.
+const TenantFolderPrefix = "t-"
+
 // GetFolderNameByTenantID converts a tenant ID into a storage-safe folder name.
 // It generates a deterministic SHA256-based name that is used as a filesystem
 // subdirectory or S3 key prefix for tenant isolation.
@@ -89,7 +92,7 @@ func GetFolderNameByTenantID(tenantID string) (string, error) {
 	hashStr := hex.EncodeToString(hash[:])
 
 	// "t-" prefix + 61 hex chars = 63 chars total
-	return "t-" + hashStr[:61], nil
+	return TenantFolderPrefix + hashStr[:61], nil
 }
 
 // SameMembersInStrSlice checks if two slices of strings contain the same members,

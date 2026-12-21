@@ -267,6 +267,22 @@ func (p *Processor) Stop(ctx context.Context) {
 	}
 }
 
+// bindClaim fences both sides of the read. A requeue can change ownership
+// between claim and fetch, and activation can flip resumable at the same
+// epoch between fetch and a status update. Never adopt a successor's row.
+func (p *Processor) bindClaim(ctx context.Context, task *db.BatchJobPriority, item *db.BatchItem) *db.BatchItem {
+	// In-memory queues can supply unclaimed rows with no owner or epoch.
+	unclaimed := task.Epoch == 0 && task.ProcessorID == "" && item.ProcessorID == ""
+	if item.ID != task.ID || item.Epoch != task.Epoch || item.Resumable != task.Resumable ||
+		(!unclaimed && item.ProcessorID != p.processorID) {
+		p.cleanupJobArtifacts(ctx, item.ID, item.TenantID)
+		return nil
+	}
+	job := *item
+	job.ExpectedResumable = new(task.Resumable)
+	return &job
+}
+
 // runPollingLoop runs the job polling loop and dispatches jobs to workers.
 //
 // pollingCtx controls the loop: cancelled by semaphore guard or SIGTERM.
@@ -330,7 +346,11 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 			continue
 		}
 
-		pollLogger.V(logging.TRACE).Info("Job item found in the DB")
+		jobItem = p.bindClaim(pollCtx, task, jobItem)
+		if jobItem == nil {
+			p.releaseForNextPoll()
+			continue
+		}
 
 		// db job item to job info object conversion
 		jobInfo, err := batch_utils.FromDBItemToJobInfoObject(jobItem)
@@ -339,6 +359,8 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 			p.releaseForNextPoll()
 			if failErr := p.handleFailed(pollCtx, p.updater, jobItem, nil, nil, nil); failErr != nil {
 				pollLogger.Error(failErr, "Failed to mark malformed job as failed")
+			} else {
+				p.purgeResultObjects(pollCtx, jobItem.ID, jobItem.TenantID)
 			}
 			continue
 		}
@@ -362,7 +384,7 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 			if batch_utils.IsJobExpired(task) {
 				pollLogger.V(logging.INFO).Info("Job is expired.")
 
-				if err := p.updater.UpdatePersistentStatus(pollCtx, jobItem, openai.BatchStatusExpired, nil, nil); err != nil {
+				if err := p.updater.UpdateExpiredStatus(pollCtx, jobItem, nil, "", ""); err != nil {
 					pollLogger.Error(err, "Failed to update job status in DB", "newStatus", openai.BatchStatusExpired, "slo", task.SLO)
 					recordE2ELatency(jobInfo, metrics.E2EStatusFailed)
 					p.releaseForNextPoll()
@@ -370,6 +392,7 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 					continue
 				}
 
+				p.purgeResultObjects(pollCtx, jobItem.ID, jobItem.TenantID)
 				p.releaseForNextPoll()
 				recordE2ELatency(jobInfo, metrics.E2EStatusExpired)
 				metrics.RecordJobProcessed(metrics.ResultExpired, metrics.ReasonExpiredDequeue)
@@ -384,6 +407,7 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 						metrics.RecordJobProcessed(metrics.ResultFailed, metrics.ReasonSystemError)
 						continue
 					}
+					p.purgeResultObjects(pollCtx, jobItem.ID, jobItem.TenantID)
 					p.releaseForNextPoll()
 					recordE2ELatency(jobInfo, metrics.E2EStatusCancelled)
 					metrics.RecordCancellation(metrics.CancelPhaseQueued)
@@ -424,6 +448,8 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 				pollLogger.Error(reEnqueueErr, "Failed to re-enqueue job during graceful shutdown, marking as failed")
 				if failErr := p.handleFailed(bgCtx, p.updater, jobItem, nil, jobInfo, nil); failErr != nil {
 					pollLogger.Error(failErr, "Failed to mark dequeued job as failed after re-enqueue failure")
+				} else {
+					p.purgeResultObjects(pollCtx, jobItem.ID, jobItem.TenantID)
 				}
 				metrics.RecordJobProcessed(metrics.ResultFailed, metrics.ReasonGuardShutdown)
 			} else {

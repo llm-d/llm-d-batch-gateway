@@ -18,6 +18,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -73,6 +74,9 @@ func (p *Processor) handleCancelled(ctx context.Context, params *jobExecutionPar
 
 	if err := params.updater.UpdateCancelledStatus(ioCtx, params.jobItem, params.requestCounts, "", ""); err != nil {
 		ioSpan.RecordError(err)
+		if errors.Is(err, db.ErrConflict) {
+			return err
+		}
 		logger.Error(err, "Failed to update cancelled status, falling back to failed with file IDs preserved")
 		if failErr := params.updater.UpdateFailedStatus(ioCtx, params.jobItem, params.requestCounts, "", ""); failErr != nil {
 			ioSpan.RecordError(failErr)
@@ -80,12 +84,14 @@ func (p *Processor) handleCancelled(ctx context.Context, params *jobExecutionPar
 		}
 		// Cleanup after fallback succeeded so startup recovery doesn't re-process.
 		p.cleanupJobArtifacts(ioCtx, params.jobItem.ID, params.jobItem.TenantID)
+		p.purgeResultObjects(ctx, params.jobItem.ID, params.jobItem.TenantID)
 		return fmt.Errorf("cancelled status write failed: %w", errFinalizeFailedOver)
 	}
 
 	// Cleanup after terminal status write: if the write failed above, the local
 	// files survive for startup recovery to re-upload.
 	p.cleanupJobArtifacts(ioCtx, params.jobItem.ID, params.jobItem.TenantID)
+	p.purgeResultObjects(ctx, params.jobItem.ID, params.jobItem.TenantID)
 
 	setRequestCountAttrs(ctx, params.requestCounts)
 
