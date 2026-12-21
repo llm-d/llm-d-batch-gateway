@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
@@ -548,6 +550,42 @@ func TestDelete(t *testing.T) {
 			t.Errorf("expected no error, got %v", err)
 		}
 	})
+}
+
+func TestWalkPrefixes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return // startup bucket check
+		}
+		q := r.URL.Query()
+		if q.Get("prefix") != "base/t-" || q.Get("delimiter") != "/" {
+			t.Errorf("unexpected listing: %s", r.URL)
+		}
+		if q.Get("continuation-token") == "next" {
+			_, _ = io.WriteString(w, `<ListBucketResult>
+				<CommonPrefixes><Prefix>base/t-b/</Prefix></CommonPrefixes></ListBucketResult>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>true</IsTruncated>
+			<NextContinuationToken>next</NextContinuationToken><Contents><Key>base/t-file</Key></Contents>
+			<CommonPrefixes><Prefix>base/t-a/</Prefix></CommonPrefixes></ListBucketResult>`)
+	}))
+	defer server.Close()
+	client, err := New(t.Context(), Config{
+		Endpoint: server.URL, Bucket: testBucketName, Region: "us-east-1", UsePathStyle: true,
+		AccessKeyID: "test", SecretAccessKey: "test", Prefix: "base",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	err = client.WalkPrefixes(t.Context(), "t-", func(dir string) error {
+		dirs = append(dirs, dir)
+		return nil
+	})
+	if err != nil || strings.Join(dirs, ",") != "t-a/,t-b/" {
+		t.Fatalf("dirs = %v, err = %v", dirs, err)
+	}
 }
 
 func TestDeletePrefix(t *testing.T) {

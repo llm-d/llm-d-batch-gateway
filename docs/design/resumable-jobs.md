@@ -141,7 +141,7 @@ result accounting:
   bounces on its lease), and recovery claims hold the route's short lease
   (60s, not the 5m crash-detection window): two processors recovering
   different batches from the same dead submitter occasionally claim each
-  other's deliveries, and a mis-claimed foreign delivery — held unacked by
+  other's deliveries, and a delivery claimed in error — held unacked by
   the residue gate until its lease lapses — must cost one brief bounce, not
   a full window. A takeover therefore re-runs inference only for results
   genuinely lost by the queue, not for results stranded on a dead owner's
@@ -188,9 +188,9 @@ result accounting:
   rows; the epoch makes a reused hostname (pod replacement) safe.
 - **`results/` prefix lifecycle**: result objects live under
   `results/<batchID>/` in the batch's folder. They are intermediate state
-  while the batch is in flight and garbage after finalization. The batch-gc
-  purges the whole prefix (`DeletePrefix`) before deleting the batch row, so
-  entries, row, and objects disappear together.
+  while the batch is in flight. The processor purges them after a fenced
+  terminal commit. [Batch GC retries missed purges](resource-lifecycle.md#temporary-request-results)
+  even when the batch row is retained indefinitely.
 - **Incomplete multipart uploads**: a finalizer that crashes mid-stream leaves
   an incomplete multipart upload that is invisible to listing. Configure an S3
   bucket lifecycle rule (`AbortIncompleteMultipartUpload`, e.g. after 1 day) to

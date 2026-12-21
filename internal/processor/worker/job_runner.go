@@ -154,6 +154,8 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 				logger.Error(enqErr, "Failed to re-enqueue the job to the queue")
 				if failErr := p.handleFailed(bgCtx, params.updater, params.jobItem, nil, params.jobInfo, nil); failErr != nil {
 					logger.Error(failErr, "Failed to mark job as failed after re-enqueue failure")
+				} else {
+					p.purgeResultObjects(ctx, params.jobItem.ID, params.jobItem.TenantID)
 				}
 			} else {
 				metrics.RecordJobProcessed(metrics.ResultReEnqueued, metrics.ReasonSystemError)
@@ -255,6 +257,10 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 			}
 		} else if failErr := p.handleFailed(ctx, params.updater, params.jobItem, nil, params.jobInfo, nil); failErr != nil {
 			logger.Error(failErr, "Failed to handle failed event")
+		} else {
+			// Rejected lines are stored before activation. Only the successful
+			// fenced failure write proves another owner cannot need them.
+			p.purgeResultObjects(ctx, params.jobItem.ID, params.jobInfo.TenantID)
 		}
 		return
 	}
@@ -415,6 +421,8 @@ func (p *Processor) handlePanicRecovery(
 	if err := p.handleFailed(bgCtx, params.updater, params.jobItem, requestCounts, params.jobInfo, nil); err != nil {
 		logger.Error(err, "Failed to mark job as failed after panic — job will remain in_progress until startup recovery runs",
 			"jobID", params.jobItem.ID, "tenantID", params.jobItem.TenantID)
+	} else {
+		p.purgeResultObjects(ctx, params.jobItem.ID, params.jobItem.TenantID)
 	}
 }
 
@@ -495,6 +503,8 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 	default:
 		if failErr := p.handleFailed(ctx, params.updater, params.jobItem, params.requestCounts, params.jobInfo, err); failErr != nil {
 			logger.Error(failErr, "Failed to handle failed event")
+		} else {
+			p.purgeResultObjects(ctx, params.jobItem.ID, params.jobItem.TenantID)
 		}
 	}
 }
@@ -539,6 +549,7 @@ func (p *Processor) handleExpired(
 	// Cleanup after terminal status write: if the write failed above, the local
 	// artifacts survive for startup recovery to clean up.
 	p.cleanupJobArtifacts(ioCtx, dbJob.ID, dbJob.TenantID)
+	p.purgeResultObjects(ctx, dbJob.ID, dbJob.TenantID)
 
 	setRequestCountAttrs(ctx, requestCounts)
 

@@ -7,18 +7,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
+	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
 )
+
+// ID-only recovery tests seed legacy rows directly, bypassing PQClaimOwned.
+// Snapshot the seed epoch once so retries exercise the same fence as startup.
+func (p *Processor) recoverJob(ctx context.Context, jobID string) error {
+	item, err := p.poller.fetchJobItemByID(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	task := &db.BatchJobPriority{ID: jobID}
+	if item != nil {
+		task.Epoch = item.Epoch
+	}
+	return p.recoverClaimedJob(ctx, task)
+}
 
 func newRecoveryTestProcessor(t *testing.T, workDir string) (*Processor, db.BatchProgressDBClient, *spyPQ) {
 	t.Helper()
@@ -901,6 +918,8 @@ func TestRecoverJob_ReEnqueueLostReply(t *testing.T) {
 			wantStatus: openai.BatchStatusValidating, wantEpoch: 4},
 		{name: "committed_reply_lost_already_dequeued_by_other_processor", commit: true, dequeue: true,
 			wantStatus: openai.BatchStatusInProgress, wantOwner: "other-processor", wantEpoch: 5},
+		{name: "retry_rejects_new_epoch_same_owner", commit: true, dequeue: true, failRead: true,
+			wantStatus: openai.BatchStatusInProgress, wantOwner: "test-processor", wantEpoch: 5, wantConflicts: 1},
 		{name: "committed_reply_lost_and_verify_read_fails_retry_preserves_batch", commit: true, failRead: true,
 			wantStatus: openai.BatchStatusValidating, wantEpoch: 4, wantConflicts: 1},
 		{name: "uncommitted_enqueue_error_falls_back_to_failed",
@@ -928,7 +947,7 @@ func TestRecoverJob_ReEnqueueLostReply(t *testing.T) {
 					fresh.Epoch++
 				}
 				if tc.dequeue {
-					fresh.ProcessorID = "other-processor"
+					fresh.ProcessorID = tc.wantOwner
 					fresh.Epoch++
 					fresh.Status, _ = json.Marshal(openai.BatchStatusInfo{Status: openai.BatchStatusInProgress})
 				}
@@ -961,5 +980,193 @@ func TestRecoverJob_ReEnqueueLostReply(t *testing.T) {
 			}
 			assertJobDirRemoved(t, p, jobID, tenantID)
 		})
+	}
+}
+
+// Replay the first owner's claim only after the successor has checkpointed r1.
+type delayedClaim struct {
+	db.BatchPriorityQueueClient
+	task *db.BatchJobPriority
+	stop context.CancelFunc
+}
+
+func (q *delayedClaim) PQClaimOwned(context.Context) ([]*db.BatchJobPriority, error) {
+	if q.task == nil {
+		q.stop()
+		return nil, nil
+	}
+	task := q.task
+	q.task = nil
+	return []*db.BatchJobPriority{task}, nil
+}
+
+func (q *delayedClaim) PQDequeue(ctx context.Context, _ time.Duration, _ int) ([]*db.BatchJobPriority, error) {
+	return q.PQClaimOwned(ctx)
+}
+
+func TestDisplaced_Claim(t *testing.T) {
+	for _, backend := range []string{"mock", "postgres"} {
+		scenarios := []string{"startup", "exhausted", "same_owner", "poll_cancel", "poll_expire", "poll_activation"}
+		for _, scenario := range scenarios {
+			t.Run(backend+"/"+scenario, func(t *testing.T) {
+				testDisplacedClaim(t, backend == "postgres", scenario)
+			})
+		}
+	}
+}
+
+func testDisplacedClaim(t *testing.T, postgres bool, scenario string) {
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id, tenant = "batch_handoff", "tenant-1"
+	poll := strings.HasPrefix(scenario, "poll")
+	status := openai.BatchStatusInProgress
+	if scenario == "poll_cancel" {
+		status = openai.BatchStatusCancelling
+	}
+	var p *Processor
+	var rows db.BatchDBClient
+	var queue db.BatchPriorityQueueClient
+	if postgres {
+		p, rows, queue, _ = setupReEnqueueRecovery(t, id, 2)
+	} else {
+		p, rows, _ = newRecoveryTestProcessor(t, t.TempDir())
+	}
+	owner, epoch := "successor", int64(5)
+	if scenario == "same_owner" || scenario == "poll_activation" {
+		owner = p.processorID
+	}
+	claim := &db.BatchJobPriority{ID: id, Epoch: 3, SLO: time.Now().Add(time.Hour)}
+	if postgres {
+		cfg := &postgresql.PostgreSQLConfig{Url: os.Getenv("TEST_POSTGRES_URL")}
+		next, err := postgresql.NewPostgresBatchQueueClient(ctx, cfg, owner)
+		must(err)
+		defer func() { _ = next.Close() }()
+		requeue := func(epoch int64) {
+			must(queue.PQEnqueue(ctx, &db.BatchJobPriority{ID: id, ProcessorID: p.processorID,
+				Epoch: epoch, ExpectedStatus: string(openai.BatchStatusValidating)}))
+		}
+		var tasks []*db.BatchJobPriority
+		if poll {
+			requeue(2)
+			tasks, err = queue.PQDequeue(ctx, time.Minute, 1)
+		} else {
+			tasks, err = queue.PQClaimOwned(ctx)
+		}
+		must(err)
+		claim = tasks[0]
+		requeue(claim.Epoch)
+		tasks, err = next.PQDequeue(ctx, time.Minute, 1)
+		must(err)
+		epoch = tasks[0].Epoch
+	} else {
+		p.resumable.(*mockdb.MockResumableStore).SeedBatch(id, owner, epoch)
+		must(rows.DBStore(ctx, &db.BatchItem{
+			BaseIndexes:  db.BaseIndexes{ID: id, TenantID: tenant},
+			BaseContents: db.BaseContents{Spec: []byte("{}"), Status: mustJSON(t, openai.BatchStatusInfo{Status: status})},
+			ProcessorID:  owner, Epoch: epoch, Resumable: true,
+		}))
+	}
+	entries := []db.ResumableActivationEntry{pendingLineEntry(id, "r1", 0), pendingLineEntry(id, "r2", 1)}
+	must(p.resumable.ActivateResumableBatch(ctx, &db.ResumableActivation{
+		BatchID: id, ProcessorID: owner, Epoch: epoch, LeaseTTL: time.Minute, Entries: entries,
+	}))
+	files := p.files.storage.(*mockfiles.MockBatchFilesClient)
+	key, digest, size := storeCheckpointedResult(t, files, tenant, id, "r1")
+	won, err := p.resumable.CheckpointEntryResult(ctx, id, entries[0].RequestID, owner, epoch,
+		&db.ResumableResult{Status: db.ResumableEntryCompleted, ResultKey: key, ResultSHA256: digest, ResultBytes: size})
+	must(err)
+	if !won {
+		t.Fatal("checkpoint did not commit")
+	}
+	run, stop := context.WithCancel(ctx)
+	defer stop()
+	p.poller = NewPoller(&delayedClaim{task: claim, stop: stop}, rows)
+	switch scenario {
+	case "exhausted":
+		claim.RecoveryAttempts = maxRecoveryAttempts + 1
+	case "poll_cancel":
+		if postgres {
+			item, err := p.poller.fetchJobItemByID(ctx, id)
+			must(err)
+			must(p.updater.UpdatePersistentStatus(ctx, item, status, nil, nil))
+		}
+	case "poll_expire", "poll_activation":
+		claim.SLO = time.Now().Add(-time.Hour)
+		if scenario == "poll_activation" {
+			// Replay a matching read just before activation at the same epoch.
+			// Only the resumable predicate on the real UPDATE can stop expiry.
+			claim.Epoch = epoch
+			p.poller.db = newMockBatchDBClient()
+			must(p.poller.db.DBStore(ctx, &db.BatchItem{
+				BaseIndexes: db.BaseIndexes{ID: id, TenantID: tenant}, ProcessorID: owner, Epoch: epoch,
+				BaseContents: db.BaseContents{Spec: []byte("{}"), Status: []byte(`{"status":"validating"}`)},
+			}))
+		}
+	}
+	if poll {
+		must(p.initConcurrencyControls(testLogger(t), stop))
+		must(p.runPollingLoop(run, ctx))
+		p.wg.Wait()
+		p.poller.db = rows
+	} else {
+		must(p.recoverOwnedJobs(ctx))
+	}
+	folder, _ := ucom.GetFolderNameByTenantID(tenant)
+	check := func(stage string) {
+		item, err := p.poller.fetchJobItemByID(ctx, id)
+		must(err)
+		got := p.getJobStatus(item)
+		objects, err := files.List(ctx, folder+"/results/"+id)
+		must(err)
+		if got != status || item.ProcessorID != owner || item.Epoch != epoch || !item.Resumable ||
+			len(objects) != 1 || objects[0].Location != folder+"/"+key {
+			t.Errorf("after %s: status=%s owner=%q epoch=%d resumable=%t checkpoints=%d",
+				stage, got, item.ProcessorID, item.Epoch, item.Resumable, len(objects))
+		}
+	}
+	check("worker")
+	runResultGC(t, rows, files)
+	check("GC")
+	if postgres && scenario == "poll_cancel" && !t.Failed() {
+		// The real owner now commits and crashes before deleting its prefix.
+		must(p.resumable.FinalizeResumableBatch(ctx, &db.ResumableFinalization{
+			BatchID: id, ProcessorID: owner, Epoch: epoch, ExpectedStatus: string(status),
+			Status: mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelled}),
+		}))
+		runResultGC(t, rows, files)
+		item, err := p.poller.fetchJobItemByID(ctx, id)
+		must(err)
+		objects, err := files.List(ctx, folder+"/results/"+id)
+		if err != nil || len(objects) != 0 || item == nil || item.Expiry != 0 ||
+			p.getJobStatus(item) != openai.BatchStatusCancelled {
+			t.Fatalf("after terminal GC: objects=%d, item=%v, err=%v", len(objects), item, err)
+		}
+	}
+}
+
+func TestRecovery_ResultCleanup(t *testing.T) {
+	const id, tenant = "batch_recovered", "tenant"
+	for _, tc := range []struct{ start, want openai.BatchStatus }{
+		{openai.BatchStatusCancelling, openai.BatchStatusFailed},
+		{openai.BatchStatusValidating, openai.BatchStatusExpired},
+	} {
+		p, rows, _ := newRecoveryTestProcessor(t, t.TempDir())
+		seedDBJobWithStatusAndSLO(t, rows, id, tenant, tc.start, nil, time.Now().Add(-time.Hour))
+		files := p.files.storage.(*mockfiles.MockBatchFilesClient)
+		storeCheckpointedResult(t, files, tenant, id, "r1")
+		if err := p.recoverJob(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		assertJobStatus(t, rows, id, tc.want)
+		folder, _ := ucom.GetFolderNameByTenantID(tenant)
+		if objects, err := files.List(t.Context(), folder+"/results/"+id); err != nil || len(objects) != 0 {
+			t.Fatalf("%s recovery: objects=%v, err=%v", tc.want, objects, err)
+		}
 	}
 }

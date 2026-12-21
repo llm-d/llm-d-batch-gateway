@@ -31,6 +31,7 @@ import (
 	"time"
 
 	filesapi "github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
+	fsio "github.com/llm-d/llm-d-batch-gateway/internal/files_store/io"
 )
 
 // Compile-time check: MockBatchFilesClient implements filesapi.BatchFilesClient.
@@ -282,6 +283,15 @@ func (m *MockBatchFilesClient) Delete(ctx context.Context, fileName, folderName 
 	}
 
 	return nil
+}
+
+func (m *MockBatchFilesClient) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	root, err := os.OpenRoot(m.rootDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fsio.WalkPrefixes(ctx, root, prefix, visit)
 }
 
 // DeletePrefix deletes every file under folderName/prefix and returns the
