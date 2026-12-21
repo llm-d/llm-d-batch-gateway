@@ -98,6 +98,8 @@ jobs:
         if: matrix.dispatcher_transport != 'sql'
         run: make test-e2e ${{ matrix.upgrade == 'true' && 'TEST_RUN=TestUpgrade' || '' }}
         env:
+          ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
+          ENABLE_DISPATCHER_MEDIA: ${{ matrix.enable_dispatcher_media || 'false' }}
           TEST_UPGRADE_FROM_VERSION: ${{ matrix.upgrade == 'true' && env.PREVIOUS_RELEASE || '' }}
 
       # go test exits 0 when -run matches nothing or the test skips, so the
@@ -105,6 +107,8 @@ jobs:
       - name: Run SQL dispatcher hard-kill test
         if: matrix.dispatcher_transport == 'sql'
         shell: bash
+        env:
+          ENABLE_DISPATCHER: ${{ matrix.enable_dispatcher || 'false' }}
         run: |
           make test-e2e TEST_RUN=TestDispatcherSQL/BatchAPIHardKillRecovery | tee "${RUNNER_TEMP}/e2e-sql.log"
           grep -E '^ +--- PASS: TestDispatcherSQL/BatchAPIHardKillRecovery \(' "${RUNNER_TEMP}/e2e-sql.log"

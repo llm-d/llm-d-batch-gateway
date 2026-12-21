@@ -694,9 +694,7 @@ func sameStringMap(a, b map[string]string) bool {
 // transport. It needs a deployment from
 // ENABLE_DISPATCHER=true DISPATCHER_TRANSPORT=sql make dev-deploy.
 func TestDispatcherSQL(t *testing.T) {
-	if !detectDispatcherDeployed(t) {
-		t.Skip("skipping: dispatcher not deployed")
-	}
+	skipUnlessDeployed(t, "ENABLE_DISPATCHER", detectDispatcherDeployed)
 	if transport := deployedAsyncTransport(t); transport != "sql" {
 		t.Skipf("skipping: processor async transport is %q, not sql", transport)
 	}
