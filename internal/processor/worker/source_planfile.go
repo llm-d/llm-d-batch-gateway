@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -312,6 +314,20 @@ func (s *PlanFileSource) allResolved(held []pipeline.RequestItem) bool {
 	return true
 }
 
+// decodeRequestLine decodes one request line, keeping body numbers as json.Number.
+// Like json.Unmarshal, it rejects anything after the first JSON value.
+func decodeRequestLine(line []byte, req *batch_types.Request) error {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	if err := dec.Decode(req); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("unexpected data after the request object")
+	}
+	return nil
+}
+
 func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.RequestItem, error) {
 	buf := make([]byte, entry.Length)
 	if _, err := s.inputFile.ReadAt(buf, entry.Offset); err != nil {
@@ -320,7 +336,10 @@ func (s *PlanFileSource) readEntry(entry planEntry, modelID string) (*pipeline.R
 
 	trimmed := bytes.TrimSuffix(buf, []byte{'\n'})
 	var req batch_types.Request
-	if err := json.Unmarshal(trimmed, &req); err != nil {
+	// Body numbers stay json.Number, so they are forwarded as written.
+	// Decoding them as float64 rejects a value such as 1e400 that ingestion accepted,
+	// and rounds integers above 2^53.
+	if err := decodeRequestLine(trimmed, &req); err != nil {
 		s.logger.Error(err, "Failed to parse request line, recording as error")
 		reqID := fmt.Sprintf("batch_req_%s", uuid.NewString())
 		return &pipeline.RequestItem{
@@ -365,22 +384,41 @@ func (s *PlanFileSource) mergeHeaders(headers map[string]string, modelID string)
 		headers = make(map[string]string)
 	}
 
+	// The router reads the current header names and falls back to the aliases
+	// only when the current name is absent, so both carry the same value:
+	// routers from v0.10.0 use the current names, older ones still see the
+	// deprecated ones.
 	if !s.sloDeadline.IsZero() {
 		ms := time.Until(s.sloDeadline).Milliseconds()
 		if ms >= 0 {
-			headers[sloTTFTMSHeader] = strconv.FormatInt(ms, 10)
+			value := strconv.FormatInt(ms, 10)
+			headers[sloTTFTMSCurrentHeader] = value
+			headers[sloTTFTMSHeader] = value
 		}
 	}
 
 	if obj := s.cfg.InferenceObjectiveFor(modelID); obj != "" {
+		// Both names are overwritten, including any caller-supplied alias, so
+		// a forwarded header cannot put the request in a different priority
+		// band than the one this source is configured with.
+		headers[inferenceObjectiveCurrentHeader] = obj
 		headers[inferenceObjectiveHeader] = obj
 	}
 
 	if s.cfg.SendFairnessHeader && s.tenantID != "" {
-		if _, exists := headers[fairnessIDHeader]; !exists {
+		if !hasHeaderFold(headers, fairnessIDHeader) {
 			headers[fairnessIDHeader] = s.tenantID
 		}
 	}
 
 	return headers
+}
+
+func hasHeaderFold(headers map[string]string, name string) bool {
+	for k := range headers {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }

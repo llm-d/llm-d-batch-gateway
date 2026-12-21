@@ -106,6 +106,19 @@ func newDispatcherProducer(t *testing.T, rdb *redis.Client, poolName string) *pr
 	return p
 }
 
+func dispatcherRequestPayload(t *testing.T, prompt string) json.RawMessage {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"model":      testModel,
+		"prompt":     prompt,
+		"max_tokens": 5,
+	})
+	if err != nil {
+		t.Fatalf("Failed to marshal dispatcher request payload: %v", err)
+	}
+	return payload
+}
+
 // detectDispatcherDeployed checks the processor's active dispatch mode. This
 // avoids treating stale llm-d-async deployments as evidence that the processor
 // is still configured for async dispatch.
@@ -150,6 +163,25 @@ func processorDispatchMode(data []byte) (string, error) {
 	return cfg.DispatchMode, nil
 }
 
+// deployedAsyncTransport returns the deployed processor's async transport.
+// Call it after detectDispatcherDeployed has found async dispatch.
+func deployedAsyncTransport(t *testing.T) string {
+	t.Helper()
+	out, ok := processorConfigYAML(t)
+	if !ok {
+		t.Fatal("read processor config")
+	}
+	var cfg struct {
+		AsyncDispatch struct {
+			Transport string `yaml:"transport"`
+		} `yaml:"async_dispatch"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("parse processor config: %v", err)
+	}
+	return cfg.AsyncDispatch.Transport
+}
+
 func TestProcessorDispatchMode(t *testing.T) {
 	tests := []struct {
 		name string
@@ -176,6 +208,10 @@ func TestProcessorDispatchMode(t *testing.T) {
 func TestDispatcher(t *testing.T) {
 	if !detectDispatcherDeployed(t) {
 		t.Skip("skipping: dispatcher not deployed")
+	}
+	// These subtests drive Redis keys; TestDispatcherSQL covers the SQL transport.
+	if transport := deployedAsyncTransport(t); transport != "redis-sortedset" {
+		t.Skipf("skipping: processor async transport is %q, not redis-sortedset", transport)
 	}
 	rdb := newDispatcherRedisClient(t)
 	defer rdb.Close()
@@ -427,6 +463,14 @@ func testDispatcherMultiReplicaBatch(t *testing.T) {
 	workload := processorWorkload(t)
 	originalReplicas := processorReplicaCount(t, workload)
 
+	// A controller-owned workload has its replica count reconciled from the
+	// owning resource, so scaling the workload itself is undone before the
+	// batches run. TEST_PROCESSOR_SCALE_TARGET points at that resource and
+	// makes the scale stick; without it there is no way to reach two replicas.
+	if owner := processorWorkloadOwner(workload); owner != "" && originalReplicas != 2 && processorScaleTarget == "" {
+		t.Skipf("%s is owned by a %s; set TEST_PROCESSOR_SCALE_TARGET to that resource to run this test", workload, owner)
+	}
+
 	if originalReplicas != 2 {
 		t.Cleanup(func() {
 			if err := scaleProcessorWorkload(workload, originalReplicas); err != nil {
@@ -504,7 +548,7 @@ func testDispatcherRedisGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {
@@ -837,7 +881,7 @@ func testDispatcherEndpointScrapeGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello scrape gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello scrape gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {
@@ -990,7 +1034,7 @@ func testDispatcherPrometheusGate(t *testing.T, rdb *redis.Client) {
 		ID:       reqID,
 		Created:  time.Now().Unix(),
 		Deadline: time.Now().Add(5 * time.Minute).Unix(),
-		Payload:  map[string]any{"model": testModel, "prompt": "Hello prom gate", "max_tokens": 5},
+		Payload:  dispatcherRequestPayload(t, "Hello prom gate"),
 		Endpoint: "/v1/completions",
 	})
 	if err != nil {

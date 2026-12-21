@@ -1,5 +1,5 @@
 # Scenario 3: Admission control + AIMD
-# Processor sends x-gateway-inference-objective: "batch-sheddable" header.
+# Processor sends x-llm-d-inference-objective: "batch-sheddable" header (and the deprecated alias).
 # The llm-d Router's admission controller (flow control feature gate OFF)
 # rejects sheddable requests (priority < 0) when saturation >= 1.0,
 # generating 429s that feed AIMD multiplicative decrease.

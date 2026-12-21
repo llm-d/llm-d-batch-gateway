@@ -27,9 +27,10 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pashagolub/pgxmock/v5"
+	"github.com/pashagolub/pgxmock/v6"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/migrate/migratetest"
 )
 
 func TestBatchEventValidation(t *testing.T) {
@@ -334,6 +335,7 @@ func requirePostgresURL(t *testing.T) string {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL not set")
 	}
+	migratetest.Apply(t, url)
 	return url
 }
 

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"os"
 
 	"github.com/go-logr/logr"
 	"golang.org/x/sync/errgroup"
@@ -52,8 +53,10 @@ const resumableEntriesPageSize = 500
 // transitions the batch to completed. Both the finalizing and terminal
 // writes are fenced — the finalizing write on the persisted resumable flag,
 // the terminal write on ownership — so only the incarnation that still owns
-// the activated batch may terminalize it, and a crashed incarnation's
-// committed artifacts make re-finalization idempotent. Artifact assembly
+// the activated batch may terminalize it. Re-finalization is idempotent
+// within one ownership epoch, while a requeue writes a fresh artifact
+// snapshot so a losing incarnation's immutable objects cannot block recovery.
+// Artifact assembly
 // and the fenced terminal write are retryable work: any failure returns the
 // error without a fallback terminal write, leaving the row non-terminal so
 // the reconciler requeue retries the finalization under a current lease —
@@ -114,8 +117,8 @@ func (p *Processor) finalizeResumableJob(
 	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, openai.BatchStatusFinalizing, openai.BatchStatusCompleted, counts, outputFileID, errorFileID); err != nil {
 		// The row stays non-terminal for the reconciler requeue: the fenced
 		// write is the only terminal transition, and re-finalization is
-		// idempotent (deterministic artifact keys, existing-artifact
-		// verification).
+		// idempotent within this epoch (deterministic keys and
+		// existing-artifact verification).
 		return fmt.Errorf("completed status write failed: %w", err)
 	}
 
@@ -144,6 +147,7 @@ func (p *Processor) finalizeResumableAs(
 	status openai.BatchStatus,
 	notExecutedCode batch_types.BatchErrorCode,
 	expected openai.BatchStatus,
+	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
 	logger := logr.FromContextOrDiscard(ctx)
 	logger.V(logging.INFO).Info("Terminalizing resumable job without resuming execution", "status", status)
@@ -164,7 +168,7 @@ func (p *Processor) finalizeResumableAs(
 		return fmt.Errorf("assemble resumable artifacts: %w", err)
 	}
 
-	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, expected, status, counts, outputFileID, errorFileID); err != nil {
+	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, expected, status, counts, outputFileID, errorFileID, modifiers...); err != nil {
 		return fmt.Errorf("update job status to %s: %w", status, err)
 	}
 
@@ -187,8 +191,9 @@ func (p *Processor) finalizeResumableTerminal(
 	status openai.BatchStatus,
 	notExecutedCode batch_types.BatchErrorCode,
 	expected openai.BatchStatus,
+	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
-	err := p.finalizeResumableAs(ctx, params.updater, params.jobItem, params.jobInfo, status, notExecutedCode, expected)
+	err := p.finalizeResumableAs(ctx, params.updater, params.jobItem, params.jobInfo, status, notExecutedCode, expected, modifiers...)
 
 	// Cleanup after the terminal write: if it failed, the local files survive
 	// for the reconciler requeue to retry the finalization.
@@ -229,8 +234,16 @@ func (p *Processor) finalizeResumableStatus(
 	expected, terminal openai.BatchStatus,
 	counts *openai.BatchRequestCounts,
 	outputFileID, errorFileID string,
+	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
-	doc, err := updater.BuildStatus(dbJob, terminal, counts, nil, withFileIDs(outputFileID, errorFileID))
+	defaults := []func(*openai.BatchStatusInfo){withFileIDs(outputFileID, errorFileID)}
+	if terminal == openai.BatchStatusFailed {
+		// Same generic entry as UpdateFailedStatus; a caller's modifier can
+		// replace it with one that names the input line.
+		defaults = append(defaults, withBatchErrors(nil))
+	}
+	modifiers = append(defaults, modifiers...)
+	doc, err := updater.BuildStatus(dbJob, terminal, counts, nil, modifiers...)
 	if err != nil {
 		return err
 	}
@@ -244,6 +257,7 @@ func (p *Processor) finalizeResumableStatus(
 		return fmt.Errorf("fenced terminal status write (%s → %s): %w", expected, terminal, err)
 	}
 	dbJob.Status = doc
+	p.cleanupLosingArtifacts(ctx, dbJob)
 
 	// The entry objects are baked into the final artifacts and cascade with
 	// the row; purge the result prefix so the objects do not outlive the
@@ -251,6 +265,40 @@ func (p *Processor) finalizeResumableStatus(
 	// dies between the terminal write and this call.
 	p.purgeResultObjects(ctx, dbJob.ID, dbJob.TenantID)
 	return nil
+}
+
+// cleanupLosingArtifacts removes immutable snapshots published by ownership
+// epochs that lost the fenced terminal write. It runs only after the current
+// epoch commits terminal state, so no deleted snapshot can later become the
+// batch's selected output. Cleanup is best-effort; terminal correctness does
+// not depend on it.
+func (p *Processor) cleanupLosingArtifacts(ctx context.Context, dbJob *db.BatchItem) {
+	logger := logr.FromContextOrDiscard(ctx)
+	folder, err := ucom.GetFolderNameByTenantID(dbJob.TenantID)
+	if err != nil {
+		logger.Error(err, "Failed to resolve artifact folder for losing-snapshot cleanup")
+		return
+	}
+	types := []struct {
+		fileType metrics.FileType
+		fileName string
+	}{
+		{fileType: metrics.FileTypeOutput, fileName: jobOutputStorageName(dbJob.ID)},
+		{fileType: metrics.FileTypeError, fileName: jobErrorStorageName(dbJob.ID)},
+	}
+	for epoch := int64(1); epoch < dbJob.Epoch; epoch++ {
+		for _, artifact := range types {
+			fileID := stableFileID(dbJob.ID, epoch, artifact.fileType)
+			key := ucom.FileStorageName(fileID, artifact.fileName)
+			if err := p.files.storage.Delete(ctx, key, folder); err != nil && !errors.Is(err, os.ErrNotExist) {
+				logger.Error(err, "Failed to delete losing artifact object", "fileID", fileID, "epoch", epoch)
+				continue
+			}
+			if _, err := p.files.db.DBDelete(ctx, []string{fileID}); err != nil {
+				logger.Error(err, "Failed to delete losing artifact record", "fileID", fileID, "epoch", epoch)
+			}
+		}
+	}
 }
 
 // purgeResultObjects deletes the batch's checkpointed result objects.
@@ -272,8 +320,9 @@ func (p *Processor) purgeResultObjects(ctx context.Context, jobID, tenantID stri
 // request counts and file IDs. Each page's objects are prefetched and
 // verified (size and SHA-256) with bounded concurrency — resumable.
 // finalize_concurrency parallel fetches — and then written in ordinal order.
-// Artifact file IDs are derived from the batch, so a re-finalization
-// targets the same keys.
+// Artifact file IDs are derived from the batch and ownership epoch. A retry
+// under the same lease targets the same keys; a requeue targets fresh keys so
+// an interrupted publication cannot block a later, more complete snapshot.
 //
 // notExecutedCode renders non-terminal entries as synthetic not-executed
 // error lines, for terminalizing a batch that must not resume execution; an
@@ -293,14 +342,14 @@ func (p *Processor) assembleResumableArtifacts(
 	output := &artifactWriter{
 		storage: p.files.storage,
 		folder:  folder,
-		key:     ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeOutput), jobOutputStorageName(jobID)),
-		fileID:  stableFileID(jobID, metrics.FileTypeOutput),
+		key:     ucom.FileStorageName(stableFileID(jobID, dbJob.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)),
+		fileID:  stableFileID(jobID, dbJob.Epoch, metrics.FileTypeOutput),
 	}
 	errorW := &artifactWriter{
 		storage: p.files.storage,
 		folder:  folder,
-		key:     ucom.FileStorageName(stableFileID(jobID, metrics.FileTypeError), jobErrorStorageName(jobID)),
-		fileID:  stableFileID(jobID, metrics.FileTypeError),
+		key:     ucom.FileStorageName(stableFileID(jobID, dbJob.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)),
+		fileID:  stableFileID(jobID, dbJob.Epoch, metrics.FileTypeError),
 	}
 	// Abort is a no-op for a writer that never opened.
 	defer func() {
@@ -395,11 +444,11 @@ func (p *Processor) assembleResumableArtifacts(
 // artifactWriter lazily opens and finally commits one finalization artifact.
 // An artifact with no entries is never created; its file ID stays empty.
 //
-// A re-finalization of a batch whose earlier incarnation committed the
-// artifact (crash between artifact commit and terminal write) re-derives the
-// same key, so OpenStream refuses with ErrFileExists: the writer then runs in
-// existing mode — no bytes are written, but what this incarnation would write
-// is hashed and counted, then verified against the stored object at commit.
+// A re-finalization within the same ownership epoch re-derives the same key,
+// so OpenStream refuses with ErrFileExists: the writer then runs in existing
+// mode — no bytes are written, but what this incarnation would write is hashed
+// and counted, then verified against the stored object at commit. A requeue
+// advances the epoch and writes a new snapshot key.
 type artifactWriter struct {
 	storage  filesapi.BatchFilesClient
 	folder   string
@@ -530,8 +579,8 @@ func (w *artifactWriter) commit(ctx context.Context, p *Processor, dbJob *db.Bat
 
 // verifyExisting re-reads the committed artifact and checks it matches the
 // bytes this incarnation would have written. The artifact key is derived
-// from the batch and file type, so a match proves the stored object holds
-// this batch's artifact rather than a colliding leftover.
+// from the batch, epoch, and file type, so a match proves the stored object
+// holds this finalization attempt's artifact rather than a colliding leftover.
 func (w *artifactWriter) verifyExisting(ctx context.Context) error {
 	reader, _, err := w.storage.Retrieve(ctx, w.key, w.folder)
 	if err != nil {
@@ -560,9 +609,10 @@ func (w *artifactWriter) abort(ctx context.Context) error {
 	return err
 }
 
-// stableFileID derives an artifact file ID from the batch and file type, so
-// re-finalization writes the same artifact keys.
-func stableFileID(batchID string, fileType metrics.FileType) string {
-	u := uuid.NewSHA1(uuid.NameSpaceOID, []byte(batchID+"\x00"+string(fileType)))
+// stableFileID derives an artifact file ID from the batch, ownership epoch,
+// and file type. Retries within one epoch are idempotent; a requeue increments
+// the epoch and therefore cannot collide with a prior partial publication.
+func stableFileID(batchID string, epoch int64, fileType metrics.FileType) string {
+	u := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("%s\x00%d\x00%s", batchID, epoch, fileType)))
 	return "file_" + u.String()
 }
