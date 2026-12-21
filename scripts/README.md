@@ -13,8 +13,8 @@
 
 | Script                  | Description                                                                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `generate-release.sh`   | Creates a `v*.*.*` tag on GitHub from a given commit SHA via the `gh` CLI, plus a `release-<tag>` branch for final releases (no local git changes). Triggers the Release workflow. See [managing releases](../docs/guides/managing-releases.md). |
-| `publish-helm-chart.sh` | Packages the helm chart for a tag and pushes it to `oci://ghcr.io/llm-d/charts` (invoked as `make publish-helm-chart` in release CI).          |
+| `generate-release.sh`   | Creates a contract version tag (`vX.Y.Z` or `vX.Y.Z-rc.N`) from a commit SHA, plus a `release-<tag>` branch for final releases. Triggers the Release workflow. See [managing releases](../docs/guides/managing-releases.md). |
+| `publish-helm-chart.sh` | Packages the Helm chart and pushes it to `oci://ghcr.io/llm-d/charts`; `DRY_RUN=true` packages and checksums it without registry access. |
 
 
 ## Migration

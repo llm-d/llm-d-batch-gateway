@@ -1,5 +1,5 @@
 # CI Build: builds and pushes container images to GHCR on every merge to main.
-# Release images (version-tagged) are built by create-release.yml.
+# Release images (version-tagged) are built by ci-release.yaml.
 
 name: CI Build
 

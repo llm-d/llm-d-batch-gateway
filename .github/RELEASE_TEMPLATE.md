@@ -1,5 +1,5 @@
 <!--
-  NOT used by any workflow. The Release workflow (create-release.yml) generates
+  NOT used by any workflow. The Release workflow (ci-release.yaml) generates
   release notes automatically from merged PR labels via .github/release.yml.
 
   This file is a manual reference only. If you want the boilerplate below
