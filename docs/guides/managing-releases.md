@@ -59,7 +59,14 @@ The script handles two cases:
 
 ## Release notes
 
-Release notes are generated from merged PRs grouped by labels. See `.github/release.yml` for exclusions and categories. Assign appropriate labels to PRs so they appear in the correct section.
+The release workflow prepends a `Highlights` section from the `release-note`
+blocks in PR bodies for the range from the previous final tag to the new tag.
+PRs with `NONE` are omitted; PRs without a valid `release-note` block are
+reported in the workflow log and skipped.
+
+Below `Highlights`, GitHub also generates a changelog from merged PRs grouped by
+labels. See `.github/release.yml` for exclusions and categories. Assign
+appropriate labels to PRs so they appear in the correct section.
 
 ## Verifying checksums
 
