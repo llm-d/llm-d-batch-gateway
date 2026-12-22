@@ -393,6 +393,30 @@ func (p *Processor) routeResumedPickup(ctx context.Context, params *jobExecution
 	return true
 }
 
+// cancelResumedAsyncRequests makes the same best-effort queue cancellation
+// as the live dispatcher, using the entries the previous incarnation may
+// have submitted.
+func (p *Processor) cancelResumedAsyncRequests(ctx context.Context, jobID string) {
+	logger := logr.FromContextOrDiscard(ctx)
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	entries, err := p.listResumableEntries(cancelCtx, jobID)
+	if err != nil {
+		logger.Error(err, "Failed to list resumable entries for queue cancellation")
+		return
+	}
+	var ids []string
+	for _, entry := range entries {
+		if entry.Status == db.ResumableEntryInFlight {
+			ids = append(ids, entry.RequestID)
+		}
+	}
+	if err := p.asyncInference.CancelQueuedRequests(cancelCtx, ids); err != nil {
+		logger.Error(err, "Failed to cancel pending async requests")
+	}
+}
+
 // recoverResumable rebuilds the durable execution state of a requeued batch:
 // it verifies the persisted entry set still matches the manifest re-derived
 // from the immutable input file, then returns a result sink at the claimed

@@ -240,6 +240,12 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 			p.handleOwnershipLost(ctx, params)
 			return
 		}
+		// A cancelled entry read can return context.Canceled. The API has
+		// already moved the row to cancelling, so a failed write would be fenced out.
+		if params.task != nil && params.task.Resumable && errors.Is(batchctx.Cause(abortCtx), batchctx.ErrCancelled) {
+			p.handleJobError(ctx, params, batchctx.ErrCancelled)
+			return
+		}
 		logger.Error(err, "Failed to activate or resume resumable batch")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "activation failed")
