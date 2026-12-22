@@ -69,6 +69,7 @@ type AsyncModelPoolConfig struct {
 type AsyncClientConfig struct {
 	Transport         string
 	RedisURL          string
+	RedisPayloadKeys  bool // requires payload-aware dispatchers on the request queue
 	SQLURL            string
 	ConsumerID        string // identity of this Batch Processor replica
 	MaxConnections    int    // SQL store pool cap; 0 selects DefaultSQLMaxConns
@@ -167,6 +168,9 @@ func NewAsyncResolver(ctx context.Context, config AsyncClientConfig, logger logr
 	if err != nil {
 		return nil, err
 	}
+	if transport != AsyncTransportRedisSortedSet && config.RedisPayloadKeys {
+		return nil, fmt.Errorf("redis payload keys require transport redis-sortedset")
+	}
 
 	var rdb redis.UniversalClient
 	if transport == AsyncTransportRedisSortedSet {
@@ -253,12 +257,16 @@ func NewAsyncResolver(ctx context.Context, config AsyncClientConfig, logger logr
 		var err error
 		switch transport {
 		case AsyncTransportRedisSortedSet:
+			opts := []producer.ProducerOption{producer.WithRedisClient(rdb)}
+			if config.RedisPayloadKeys {
+				opts = append(opts, producer.WithPayloadKeys())
+			}
 			p, err = producer.NewRedisSortedSetProducer(
 				producer.RedisSortedSetConfig{
 					RequestQueueName: reqQueue,
 					ResultQueueName:  resQueue,
 				},
-				producer.WithRedisClient(rdb),
+				opts...,
 			)
 		case AsyncTransportSQL:
 			p, err = producersql.New(

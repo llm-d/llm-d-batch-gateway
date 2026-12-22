@@ -480,6 +480,24 @@ tests:
           path: data["config.yaml"]
           pattern: '"sim-model-inject":[\s\S]*inference_pool_name: "sim-pool-inject"'
 
+  - it: should disable Redis payload references by default
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'async_dispatch:[\s\S]*redis_payload_keys: false'
+
+  - it: should enable Redis payload references when configured
+    set:
+      processor.config.dispatchMode: async
+      processor.config.asyncDispatch.redisPayloadKeys: true
+      processor.config.asyncDispatch.models:
+        "sim-model":
+          inferencePoolName: "sim-pool"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'async_dispatch:[\s\S]*redis_payload_keys: true'
+
   - it: should render SQL async transport settings
     set:
       processor.config.dispatchMode: async
