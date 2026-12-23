@@ -434,6 +434,158 @@ func TestRequeueResumableOrphanPG(t *testing.T) {
 	})
 }
 
+func TestBeginResumableFinalizationPG(t *testing.T) {
+	env := newResumablePgEnv(t)
+	doc := []byte(`{"status":"finalizing","finalizing_at":100,"request_counts":{"total":3,"completed":3}}`)
+
+	startFor := func(id string, epoch int64) *api.ResumableFinalizationStart {
+		return &api.ResumableFinalizationStart{
+			BatchID: id, ProcessorID: testProcessorID, Epoch: epoch, Status: doc,
+		}
+	}
+	readStatus := func(t *testing.T, id string) []byte {
+		t.Helper()
+		var status []byte
+		if err := env.pool.QueryRow(env.ctx, `SELECT status FROM batch_items WHERE id = $1`, id).Scan(&status); err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		return status
+	}
+	readItem := func(t *testing.T, id string) *api.BatchItem {
+		t.Helper()
+		items, _, _, err := env.batchDB.DBGet(env.ctx,
+			&api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{id}}}, true, 0, 1)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("read item: err=%v len=%d", err, len(items))
+		}
+		return items[0]
+	}
+	cancelSnapshot := func(t *testing.T, item *api.BatchItem) error {
+		t.Helper()
+		expected := append([]byte(nil), item.Status...)
+		var status map[string]any
+		if err := json.Unmarshal(item.Status, &status); err != nil {
+			t.Fatalf("unmarshal cancellation snapshot: %v", err)
+		}
+		status["status"] = "cancelling"
+		status["cancelling_at"] = time.Now().Unix()
+		var err error
+		item.Status, err = json.Marshal(status)
+		if err != nil {
+			t.Fatalf("marshal cancelling status: %v", err)
+		}
+		wantResumable := true
+		item.ExpectedResumable = &wantResumable
+		return env.batchDB.DBUpdate(env.ctx, item, expected)
+	}
+
+	t.Run("enters finalizing and idempotent re-entry preserves the document", func(t *testing.T) {
+		const id = "batch-begin-finalizing"
+		epoch := env.activate(t, id)
+		got, err := env.store.BeginResumableFinalization(env.ctx, startFor(id, epoch))
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if !jsonEqual(got, doc) {
+			t.Fatalf("persisted status = %s, want %s", got, doc)
+		}
+
+		retry := startFor(id, epoch)
+		retry.Status = []byte(`{"status":"finalizing","finalizing_at":200}`)
+		got, err = env.store.BeginResumableFinalization(env.ctx, retry)
+		if err != nil {
+			t.Fatalf("re-entry: %v", err)
+		}
+		if !jsonEqual(got, doc) {
+			t.Fatalf("re-entry replaced status: got %s, want %s", got, doc)
+		}
+		if err := env.store.RenewResumableBatchLease(env.ctx, id, testProcessorID, epoch, time.Minute); err != nil {
+			t.Fatalf("begin released ownership: %v", err)
+		}
+	})
+
+	t.Run("cancellation first is monotonic", func(t *testing.T) {
+		const id = "batch-cancel-before-finalizing"
+		epoch := env.activate(t, id)
+		if err := cancelSnapshot(t, readItem(t, id)); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		if _, err := env.store.BeginResumableFinalization(env.ctx, startFor(id, epoch)); !errors.Is(err, api.ErrConflict) {
+			t.Fatalf("begin after cancellation: expected ErrConflict, got %v", err)
+		}
+		var status struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(readStatus(t, id), &status); err != nil || status.Status != "cancelling" {
+			t.Fatalf("status after race = %+v, err=%v; want cancelling", status, err)
+		}
+	})
+
+	t.Run("finalization first rejects a stale cancellation snapshot", func(t *testing.T) {
+		const id = "batch-finalizing-before-cancel"
+		epoch := env.activate(t, id)
+		stale := readItem(t, id)
+		if _, err := env.store.BeginResumableFinalization(env.ctx, startFor(id, epoch)); err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if err := cancelSnapshot(t, stale); !errors.Is(err, api.ErrConflict) {
+			t.Fatalf("stale cancellation: expected ErrConflict, got %v", err)
+		}
+		if got := readStatus(t, id); !jsonEqual(got, doc) {
+			t.Fatalf("stale cancellation replaced finalizing: %s", got)
+		}
+	})
+
+	t.Run("ownership and lease fences", func(t *testing.T) {
+		const id = "batch-begin-finalizing-fences"
+		epoch := env.activate(t, id)
+		for name, mutate := range map[string]func(*api.ResumableFinalizationStart){
+			"wrong owner": func(s *api.ResumableFinalizationStart) { s.ProcessorID = "other" },
+			"stale epoch": func(s *api.ResumableFinalizationStart) { s.Epoch++ },
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := startFor(id, epoch)
+				mutate(s)
+				if _, err := env.store.BeginResumableFinalization(env.ctx, s); !errors.Is(err, api.ErrConflict) {
+					t.Fatalf("expected ErrConflict, got %v", err)
+				}
+			})
+		}
+		env.expireLease(t, id)
+		if _, err := env.store.BeginResumableFinalization(env.ctx, startFor(id, epoch)); !errors.Is(err, api.ErrConflict) {
+			t.Fatalf("expired lease: expected ErrConflict, got %v", err)
+		}
+	})
+
+	t.Run("committed response loss verifies as success", func(t *testing.T) {
+		const id = "batch-begin-finalizing-ambiguous"
+		epoch := env.activate(t, id)
+		injected := errors.New("injected response loss after commit")
+		store := &PostgresResumableStore{pgCore: &pgCore{pool: &scanThenErrorPool{
+			pgxPool: env.pool,
+			match:   "SET status = CASE",
+			err:     injected,
+		}}}
+		got, err := store.BeginResumableFinalization(env.ctx, startFor(id, epoch))
+		if err != nil {
+			t.Fatalf("ambiguous committed begin: %v", err)
+		}
+		if !jsonEqual(got, doc) {
+			t.Fatalf("verified status = %s, want %s", got, doc)
+		}
+	})
+
+	t.Run("rejects a non-finalizing target", func(t *testing.T) {
+		const id = "batch-begin-finalizing-invalid"
+		epoch := env.activate(t, id)
+		s := startFor(id, epoch)
+		s.Status = []byte(`{"status":"completed"}`)
+		if _, err := env.store.BeginResumableFinalization(env.ctx, s); err == nil || errors.Is(err, api.ErrConflict) {
+			t.Fatalf("expected validation error, got %v", err)
+		}
+	})
+}
+
 func TestFinalizeResumableBatchPG(t *testing.T) {
 	env := newResumablePgEnv(t)
 	doc := []byte(`{"status":"completed","request_counts":{"total":3,"completed":3}}`)
@@ -666,6 +818,35 @@ type failedRow struct {
 }
 
 func (r failedRow) Scan(dest ...any) error { return r.err }
+
+// scanThenErrorPool lets UPDATE ... RETURNING commit and populate its
+// destination, then simulates loss of the successful response. Verification
+// queries that do not match are delegated normally.
+type scanThenErrorPool struct {
+	pgxPool
+	match string
+	err   error
+}
+
+func (p *scanThenErrorPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := p.pgxPool.QueryRow(ctx, sql, args...)
+	if strings.Contains(sql, p.match) {
+		return scanThenErrorRow{Row: row, err: p.err}
+	}
+	return row
+}
+
+type scanThenErrorRow struct {
+	pgx.Row
+	err error
+}
+
+func (r scanThenErrorRow) Scan(dest ...any) error {
+	if err := r.Row.Scan(dest...); err != nil {
+		return err
+	}
+	return r.err
+}
 
 func TestResumableEntryWritesPG(t *testing.T) {
 	env := newResumablePgEnv(t)

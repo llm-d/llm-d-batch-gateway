@@ -148,12 +148,31 @@ type ResumableFinalization struct {
 	Status []byte
 }
 
+// ResumableFinalizationStart is the fenced transition that admits an activated
+// batch into finalization. Status must be a finalizing status document. The
+// store accepts in_progress as the initial source state and finalizing as an
+// idempotent re-entry, while retaining ownership and the live lease.
+type ResumableFinalizationStart struct {
+	BatchID     string
+	ProcessorID string
+	Epoch       int64
+	Status      []byte
+}
+
 // ResumableBatchLeaseStore manages ownership of an activated batch.
 type ResumableBatchLeaseStore interface {
 	// RenewResumableBatchLease extends the owner's lease, fenced on the
 	// owning processor, epoch, and an unexpired lease. A failed fence (ownership
 	// moved or lease lapsed) returns ErrConflict.
 	RenewResumableBatchLease(ctx context.Context, batchID, processorID string, epoch int64, ttl time.Duration) error
+
+	// BeginResumableFinalization atomically enters finalizing while retaining
+	// ownership. The write is fenced on processor, epoch, resumable=true, and
+	// an unexpired lease. An in_progress row is changed to the supplied status;
+	// an already-finalizing row is an idempotent success and returns its existing
+	// document so callers preserve the original timestamp and counts. Any other
+	// source status or failed ownership fence returns ErrConflict.
+	BeginResumableFinalization(ctx context.Context, start *ResumableFinalizationStart) ([]byte, error)
 
 	// FinalizeResumableBatch transitions an owned, activated batch to a
 	// terminal status and releases the lease (resumable/lease cleared;
