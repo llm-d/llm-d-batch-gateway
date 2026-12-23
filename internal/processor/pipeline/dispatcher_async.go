@@ -88,7 +88,9 @@ func (d *AsyncDispatcher) Run(ctx context.Context, requestCh <-chan RequestItem,
 	if cause := batchctx.Cause(ctx); errors.Is(cause, batchctx.ErrCancelled) || errors.Is(cause, batchctx.ErrExpired) {
 		if ids := d.pending.IDs(); len(ids) > 0 {
 			cancelCtx, cancelFn := context.WithTimeout(context.Background(), 5*time.Second)
-			d.cancelPending(cancelCtx, ids)
+			if err := d.resolver.CancelQueuedRequests(cancelCtx, ids); err != nil {
+				d.logger.Error(err, "Failed to cancel pending async requests")
+			}
 			cancelFn()
 		}
 	}
@@ -119,19 +121,4 @@ func cancelCode(ctx context.Context) (string, string) {
 		return string(batch_types.ErrCodeBatchCancelled), batch_types.ErrCodeBatchCancelled.Message()
 	}
 	return string(batch_types.ErrCodeBatchFailed), batch_types.ErrCodeBatchFailed.Message()
-}
-
-// cancelPending calls Cancel on every shared client with all pending IDs.
-// Different models may map to different producers, but CancelRequests
-// silently ignores unknown IDs, so broadcasting to all is safe.
-func (d *AsyncDispatcher) cancelPending(ctx context.Context, ids []string) {
-	for _, modelID := range d.resolver.Models() {
-		client := d.resolver.SharedClientFor(modelID)
-		if client == nil {
-			continue
-		}
-		if err := client.Cancel(ctx, ids); err != nil {
-			d.logger.Error(err, "Failed to cancel pending async requests", "model", modelID)
-		}
-	}
 }
