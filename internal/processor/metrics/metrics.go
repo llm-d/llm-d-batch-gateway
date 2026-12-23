@@ -119,6 +119,15 @@ func InitMetrics(cfg config.ProcessorConfig) error {
 		return fmt.Errorf("calculate effective worker count: %w", err)
 	}
 
+	limiter := newBoundedLabel(maxModelLabelValues)
+	for model := range cfg.ModelGateways {
+		limiter.pin(model)
+	}
+	for model := range cfg.AsyncDispatchConfig.Models {
+		limiter.pin(model)
+	}
+	modelLabelLimiter.Store(limiter)
+
 	// number of jobs processed
 	jobsProcessed = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -379,6 +388,7 @@ func DecActiveWorkers() {
 
 // RecordRequestError increments the error count for a specific model.
 func RecordRequestError(model string) {
+	model = boundModelLabel(model)
 	requestErrorsModelTotal.WithLabelValues(model).Inc()
 }
 
@@ -399,16 +409,19 @@ func RecordPlanBuildDuration(duration time.Duration, sizeBucket string) {
 
 // IncModelInflightRequests increments the in-flight request gauge for a model.
 func IncModelInflightRequests(model string) {
+	model = boundModelLabel(model)
 	modelInflightRequests.WithLabelValues(model).Inc()
 }
 
 // DecModelInflightRequests decrements the in-flight request gauge for a model.
 func DecModelInflightRequests(model string) {
+	model = boundModelLabel(model)
 	modelInflightRequests.WithLabelValues(model).Dec()
 }
 
 // RecordModelRequestExecutionDuration observes per-request execution duration by model.
 func RecordModelRequestExecutionDuration(duration time.Duration, model string) {
+	model = boundModelLabel(model)
 	modelRequestExecutionDuration.WithLabelValues(model).Observe(duration.Seconds())
 }
 
@@ -420,6 +433,7 @@ func RecordStartupRecovery(status, action string) {
 // RecordTokenUsage adds prompt and generation token counts for a model.
 // Only called when the inference response includes a usage object with valid numeric fields.
 func RecordTokenUsage(promptTokens, generationTokens float64, model string) {
+	model = boundModelLabel(model)
 	requestPromptTokensTotal.WithLabelValues(model).Add(promptTokens)
 	requestGenerationTokensTotal.WithLabelValues(model).Add(generationTokens)
 }
