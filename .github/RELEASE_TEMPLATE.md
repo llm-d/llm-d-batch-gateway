@@ -1,11 +1,12 @@
 <!--
-  NOT used by any workflow. The Release workflow (create-release.yml) generates
-  release notes automatically from merged PR labels via .github/release.yml.
+  NOT used by any workflow. The Release workflow (create-release.yml) prepends
+  PR release-note highlights and then generates a changelog from merged PR
+  labels via .github/release.yml.
 
   This file is a manual reference only. If you want the boilerplate below
   (Docker image names, Helm install command, binary instructions) to appear
   in the release description, paste it manually when editing the release on
-  GitHub, above the auto-generated changelog.
+  GitHub, above those sections.
 -->
 
 ## Docker images
