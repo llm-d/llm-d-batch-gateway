@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -801,9 +802,22 @@ func (c *FileAPIHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 // mime.FormatMediaType quotes it per RFC 2045 and switches to the RFC 2231
 // filename* form for non-ASCII names; Go's %q escaping (\u00a0, \t, ...) is
 // not a valid HTTP quoted-string, so clients would read those names wrongly.
+// Clients that don't read filename* (curl, for one) get an ASCII filename in
+// front of it, as RFC 6266 section 5 recommends.
 func contentDisposition(filename string) string {
-	if v := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); v != "" {
+	v := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if v == "" {
+		return "attachment"
+	}
+	extended, ok := strings.CutPrefix(v, "attachment; filename*=")
+	if !ok {
 		return v
 	}
-	return "attachment"
+	fallback := strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' || r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, filename)
+	return fmt.Sprintf("attachment; filename=\"%s\"; filename*=%s", fallback, extended)
 }

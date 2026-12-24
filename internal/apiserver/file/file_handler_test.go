@@ -1584,3 +1584,33 @@ func assertAttachmentFilename(t *testing.T, header, want string) {
 		t.Errorf("Content-Disposition %q gives filename %q, want %q", header, params["filename"], want)
 	}
 }
+
+func TestContentDisposition(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		want     string
+	}{
+		{"ascii", "report.jsonl", "attachment; filename=report.jsonl"},
+		{"ascii with space", "my report.jsonl", "attachment; filename=\"my report.jsonl\""},
+		{
+			"non-ascii has an ascii fallback",
+			"report\u00a0Q3.jsonl",
+			"attachment; filename=\"report_Q3.jsonl\"; filename*=utf-8''report%C2%A0Q3.jsonl",
+		},
+		{
+			"fallback cannot end the quoted string",
+			"é\"\\\r\n.jsonl",
+			"attachment; filename=\"_____.jsonl\"; filename*=utf-8''%C3%A9%22%5C%0D%0A.jsonl",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := contentDisposition(tt.filename)
+			if got != tt.want {
+				t.Errorf("contentDisposition(%q) = %q, want %q", tt.filename, got, tt.want)
+			}
+			assertAttachmentFilename(t, got, tt.filename)
+		})
+	}
+}
