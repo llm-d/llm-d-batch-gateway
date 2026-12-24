@@ -25,6 +25,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/llm-d/llm-d-batch-gateway/internal/database/postgresql/pgxtls"
+	tlspkg "github.com/llm-d/llm-d-batch-gateway/internal/tls"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 )
 
@@ -40,6 +42,7 @@ const urlEnvVar = "POSTGRESQL_URL"
 func RunCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet(Subcommand, flag.ContinueOnError)
 	flagURL := fs.String("postgresql-url", "", "PostgreSQL connection URL (default: $"+urlEnvVar+", then "+ucom.SecretKeyPostgreSQLURL+" from the mounted app secret)")
+	tlsMinVersion := fs.String("tls-min-version", "", "Minimum TLS version (VersionTLS12, VersionTLS13; default VersionTLS13)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -49,7 +52,18 @@ func RunCommand(ctx context.Context, args []string) error {
 		return err
 	}
 
-	pool, err := pgxpool.New(ctx, url)
+	minVersion, err := tlspkg.ParseMinVersion(*tlsMinVersion)
+	if err != nil {
+		return fmt.Errorf("invalid tls-min-version: %w", err)
+	}
+	poolConfig, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return fmt.Errorf("parse connection string: %w", err)
+	}
+	if err := pgxtls.SetMinVersion(poolConfig.ConnConfig, minVersion); err != nil {
+		return fmt.Errorf("configure TLS: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

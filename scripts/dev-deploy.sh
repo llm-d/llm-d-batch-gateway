@@ -344,7 +344,8 @@ create_secret() {
         exchange_svc="${REDIS_RELEASE}-valkey-primary"
     fi
     local redis_url="redis://${exchange_svc}.${NAMESPACE}.svc.cluster.local:6379/0"
-    local postgresql_url="postgresql://postgres:${POSTGRESQL_PASSWORD}@${POSTGRESQL_RELEASE}.${NAMESPACE}.svc.cluster.local:5432/postgres"
+    # script installs Bitnami PostgreSQL without enabling TLS so we need disable it on PG
+    local postgresql_url="postgresql://postgres:${POSTGRESQL_PASSWORD}@${POSTGRESQL_RELEASE}.${NAMESPACE}.svc.cluster.local:5432/postgres?sslmode=disable"
 
     kubectl create secret generic "${APP_SECRET_NAME}" \
         --namespace "${NAMESPACE}" \

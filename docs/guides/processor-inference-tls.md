@@ -16,6 +16,15 @@ For the **batch API server** listening with TLS and cert-manager, see the deploy
 
 Rendered application config uses snake_case (`tls_ca_cert_file`, …). Helm values use camelCase (`tlsCaCertFile`, …), as in [`values.yaml`](../../charts/batch-gateway/values.yaml).
 
+The chart uses TLS 1.3 as the minimum for outbound client connections. This does
+not enable TLS; the gateway URL must still use `https://`. Set
+`global.clientTLS.minVersion: VersionTLS12` only when the gateway supports TLS
+1.2 but not TLS 1.3.
+
+This guide applies to sync dispatch, where the Batch Processor calls the inference gateway directly.
+In async dispatch, the external Async Processor opens the inference connection and uses its own `ap.tls.minVersion`;
+`global.clientTLS.minVersion` still controls Batch Gateway's Redis/Valkey and PostgreSQL queue clients.
+
 ## Mounting certificate files
 
 Certificate paths in config must exist **inside the processor container**. The Helm chart exposes:

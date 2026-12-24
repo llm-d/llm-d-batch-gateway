@@ -65,7 +65,24 @@ All data access is scoped to the authenticated tenant:
 
 ### 3.1 API Server (Inbound)
 
-TLS is disabled by default. When enabled, the API server enforces TLS 1.2 as the minimum version. Two provisioning methods are supported:
+TLS is disabled by default. When enabled, the API port accepts HTTPS only and
+uses TLS 1.3 as its minimum version. It does not also accept HTTP or redirect
+HTTP to HTTPS. A direct client, such as `curl`, an SDK, or a gateway that
+connects to the API server with HTTPS, must support TLS 1.3. A TLS 1.2-only
+client fails the TLS handshake before sending an HTTP request.
+
+For temporary compatibility with a TLS 1.2-only client, set:
+
+```yaml
+apiserver:
+  tls:
+    minVersion: VersionTLS12
+```
+
+This field controls only the direct connection to the API server. If a gateway
+ends TLS and sends HTTP to the API server, the gateway has its own TLS policy.
+The observability port remains plain HTTP. Two certificate provisioning methods
+are supported:
 
 - **Pre-existing Kubernetes Secret** — mount a `kubernetes.io/tls` Secret.
 - **cert-manager** — automated certificate issuance and renewal.
@@ -81,12 +98,19 @@ The processor supports per-gateway TLS configuration:
 - cert-manager-managed Secrets for automated rotation.
 - Configurable via `globalInferenceGateway` (shared) or `modelGateways` (per-model).
 
+In sync dispatch, `global.clientTLS.minVersion` controls Batch Gateway's direct inference-gateway, Redis/Valkey, and shared PostgreSQL record-store clients. In async dispatch, it controls Batch Gateway's Redis/Valkey or PostgreSQL queue producer and record-store clients; the external Async Processor opens the inference connection and uses its own `ap.tls.minVersion`.
+This setting does not enable TLS. Use an `https://` gateway URL, a `rediss://` Redis/Valkey URL, and PostgreSQL `sslmode=require`, `sslmode=verify-ca`, or `sslmode=verify-full`.
+With the default `VersionTLS13`, an omitted `sslmode`, `sslmode=prefer`, and `sslmode=allow` are rejected because they can use plaintext.
+With the `VersionTLS12` compatibility mode, those modes are accepted but can still fall back to plaintext; use `sslmode=require`, `sslmode=verify-ca`, or `sslmode=verify-full` to require TLS.
+Use `sslmode=disable` only for an intentional non-TLS database.
+Set `global.clientTLS.minVersion: VersionTLS12` only when an older Batch Gateway-connected endpoint supports TLS 1.2 but not TLS 1.3. For a TLS 1.2-only endpoint used by Async Processor, set Async's `ap.tls.minVersion: "1.2"` as well.
+
 See [Processor Inference TLS](processor-inference-tls.md) for scenario-by-scenario setup.
 
 ### 3.3 Database Connections
 
-- **PostgreSQL**: TLS is configured through the `postgresql-url` connection URL (for example, `?sslmode=require`).
-- **Redis/Valkey**: TLS is configured through the `redis-url` connection URL (for example, `rediss://`), and is used only by the `redis-sortedset` async transport.
+- **PostgreSQL**: TLS is enabled through the `postgresql-url` connection URL (for example, `?sslmode=require`, `?sslmode=verify-ca`, or `?sslmode=verify-full`).
+- **Redis/Valkey**: TLS is enabled through the `redis-url` connection URL (for example, `rediss://`), and is used only by the `redis-sortedset` async transport.
 
 ## 4. Input Validation
 

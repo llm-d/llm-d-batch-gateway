@@ -412,6 +412,32 @@ tests:
           value: "ghcr.io/llm-d/batch-gateway-apiserver@sha256:abc123"
         template: templates/apiserver-deployment.yaml
 
+  - it: should set TLS 1.3 as the default API server minimum
+    set:
+      apiserver.tls.enabled: true
+      apiserver.tls.secretName: "my-secret"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--tls-min-version=VersionTLS13"
+        template: templates/apiserver-deployment.yaml
+
+  - it: should allow TLS 1.2 cipher suites when the minimum is explicitly TLS 1.2
+    set:
+      apiserver.tls.enabled: true
+      apiserver.tls.secretName: "my-secret"
+      apiserver.tls.minVersion: "VersionTLS12"
+      apiserver.tls.cipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--tls-min-version=VersionTLS12"
+        template: templates/apiserver-deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--tls-cipher-suites=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+        template: templates/apiserver-deployment.yaml
+
   # --- Fail guards ---
 
   - it: should fail when fs pvcName is empty
@@ -446,6 +472,17 @@ tests:
       - failedTemplate:
           errorMessage: "apiserver.tls: enabled but neither secretName nor certManager is configured"
 
+  - it: should fail when cipher suites are configured with the TLS 1.3 default
+    templates:
+      - templates/apiserver-deployment.yaml
+    set:
+      apiserver.tls.enabled: true
+      apiserver.tls.secretName: "my-secret"
+      apiserver.tls.cipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+    asserts:
+      - failedTemplate:
+          errorMessage: "apiserver.tls: cipherSuites apply only to TLS 1.2; set apiserver.tls.minVersion: VersionTLS12 or remove cipherSuites"
+
   # --- Schema migration initContainer ---
 
   - it: should run migrate as an initContainer on every component with postgresql
@@ -464,10 +501,22 @@ tests:
           value: migrate
       - equal:
           path: spec.template.spec.initContainers[0].args
-          value: ["migrate"]
+          value: ["migrate", "--tls-min-version=VersionTLS13"]
       - equal:
           path: spec.template.spec.initContainers[0].volumeMounts[0].mountPath
           value: /etc/.secrets
+
+  - it: should pass the shared client TLS minimum to migrate
+    templates:
+      - templates/apiserver-deployment.yaml
+      - templates/processor-statefulset.yaml
+      - templates/gc-deployment.yaml
+    set:
+      global.clientTLS.minVersion: "VersionTLS12"
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].args
+          value: ["migrate", "--tls-min-version=VersionTLS12"]
 
   - it: should give the migrate initContainer the component's own image
     set:

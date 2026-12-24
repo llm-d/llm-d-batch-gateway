@@ -6,7 +6,26 @@ The API Server runs two listeners on separate ports. The API port serves REST en
 
 ### 1.1 TLS Configuration
 
-TLS is disabled by default. Choose **one** of the following options to enable it.
+TLS is disabled by default. When enabled, the API port accepts HTTPS only; it
+does not also accept HTTP or redirect HTTP to HTTPS. The default minimum is TLS
+1.3, so the system that connects directly to the API server must support TLS
+1.3:
+
+```text
+curl or SDK -> HTTPS API server: curl or the SDK is the direct client
+gateway -> HTTPS API server: gateway is the direct client
+curl -> HTTPS gateway -> HTTP API server: this setting does not affect curl
+```
+
+A TLS 1.2-only direct client fails the TLS handshake. To keep temporary support
+for such a client, set `apiserver.tls.minVersion: VersionTLS12`. The default is
+`VersionTLS13`.
+
+Leave `apiserver.tls.cipherSuites` empty with TLS 1.3 because Go manages TLS 1.3
+cipher suites. To set TLS 1.2 cipher suites, first set the minimum to
+`VersionTLS12`.
+
+Choose **one** of the following certificate options to enable TLS.
 
 #### Option A: Pre-existing Kubernetes Secret (`secretName`)
 
