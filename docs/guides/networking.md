@@ -112,7 +112,23 @@ Each `from` is a list of [NetworkPolicyPeer](https://kubernetes.io/docs/referenc
 
 The Processor is a background worker and only serves observability endpoints. It does not support TLS.
 
-### 2.1 Endpoints
+### 2.1 NetworkPolicy
+
+The chart creates an ingress `NetworkPolicy` for Processor pods. By default it denies all ingress; add peers when Prometheus needs to scrape `/metrics`:
+
+```yaml
+processor:
+  networkPolicy:
+    enabled: true
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+```
+
+Kubelet health probes are not blocked by this policy. The policy covers ingress only and requires a network plugin that enforces `NetworkPolicy`.
+
+### 2.2 Endpoints
 
 #### Observability port (default 9090) — always HTTP
 
@@ -121,3 +137,23 @@ The Processor is a background worker and only serves observability endpoints. It
 | `GET /health` | Liveness check |
 | `GET /ready` | Readiness check |
 | `GET /metrics` | Prometheus metrics |
+
+## 3. Garbage Collector
+
+The Garbage Collector is a background worker and serves only its metrics/health port.
+
+### 3.1 NetworkPolicy
+
+The chart creates an ingress `NetworkPolicy` for GC pods. By default it denies all ingress; add peers when Prometheus needs to scrape `/metrics`:
+
+```yaml
+gc:
+  networkPolicy:
+    enabled: true
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+```
+
+Kubelet health probes are not blocked by this policy. The policy covers ingress only and requires a network plugin that enforces `NetworkPolicy`.
