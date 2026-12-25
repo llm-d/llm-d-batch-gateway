@@ -41,6 +41,8 @@ import (
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 )
 
+const defaultCertReloadInterval = 10 * time.Second
+
 type Server struct {
 	logger      logr.Logger
 	config      *common.ServerConfig
@@ -48,6 +50,8 @@ type Server struct {
 	apiHandler  http.Handler
 	obsHandler  http.Handler
 	clients     *clientset.Clientset
+
+	certReloadInterval time.Duration
 }
 
 func buildClients(ctx context.Context, config *common.ServerConfig) (*clientset.Clientset, error) {
@@ -131,6 +135,8 @@ func New(ctx context.Context, config *common.ServerConfig) (*Server, error) {
 		apiHandler:  apiMux,
 		obsHandler:  obsMux,
 		clients:     clients,
+
+		certReloadInterval: defaultCertReloadInterval,
 	}, nil
 }
 
@@ -174,7 +180,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Enable TLS if cert and key are provided
 	if s.config.SSLEnabled() {
-		cert, err := tls.LoadX509KeyPair(s.config.SSLCertFile, s.config.SSLKeyFile)
+		certReloader, err := tlspkg.NewCertReloader(logger, s.config.SSLCertFile, s.config.SSLKeyFile, s.certReloadInterval)
 		if err != nil {
 			return err
 		}
@@ -185,7 +191,7 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 
 		httpserver.TLSConfig = &tls.Config{
-			Certificates: []tls.Certificate{cert},
+			GetCertificate: certReloader.GetCertificate,
 		}
 		for _, opt := range tlsOpts {
 			opt(httpserver.TLSConfig)
