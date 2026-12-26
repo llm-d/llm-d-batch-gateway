@@ -368,7 +368,8 @@ The plan acts as an index into `input.jsonl`.
 Worst-case memory usage (processor-level):
 ```
 Ingestion: O(totalRequestsPerJob × numWorkers) plan entries in memory (≤ 800KB per worker for 50,000 requests)
-Execution: O(GlobalConcurrency) in-flight requests (shared across all workers)
+Execution (sync): O(GlobalConcurrency) in-flight requests (shared across all workers)
+Execution (async): O(totalRequestsPerJob × numWorkers) pending entries without request bodies (~13MB per worker for 50,000 requests)
 ```
 
 Plan entry overhead is negligible (16 bytes each). Request bodies are never buffered.
