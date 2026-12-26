@@ -116,7 +116,16 @@ var (
 )
 
 func TestE2E(t *testing.T) {
-	testDispatcherDeployed = detectDispatcherDeployed(t)
+	// Detection failures must not silently downgrade a dispatcher deployment to
+	// sync mode: when the leg asked for async dispatch, fail instead.
+	deployed, err := detectDispatcherDeployed(t)
+	if err != nil {
+		if envBool(t, "ENABLE_DISPATCHER") {
+			t.Fatalf("ENABLE_DISPATCHER is set but the processor config could not be read: %v", err)
+		}
+		t.Logf("dispatcher detection failed, assuming sync dispatch: %v", err)
+	}
+	testDispatcherDeployed = deployed
 
 	if out, err := exec.Command("kubectl", "cluster-info").CombinedOutput(); err != nil {
 		t.Logf("kubectl not available, some checks will be skipped: %v\n%s", err, out)

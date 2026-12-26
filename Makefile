@@ -172,6 +172,7 @@ test:
 ## test-scripts: Run shell script tests (stubbed tools, no cluster/network needed)
 test-scripts:
 	@echo "Running shell script tests..."
+	@bash scripts/collect-release-notes_test.sh
 	@bash scripts/generate-release_test.sh
 	@bash scripts/dev-deploy_test.sh
 	@bash benchmarks/setup_test.sh

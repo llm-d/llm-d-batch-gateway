@@ -1,6 +1,7 @@
 # Release workflow: triggered by a v*.*.* tag created via scripts/generate-release.sh.
 # Builds multi-arch binaries (.tar.gz), builds and pushes Docker images, packages and
-# publishes the Helm chart to GHCR, then creates the GitHub Release with generated notes.
+# publishes the Helm chart to GHCR, then creates the GitHub Release with PR
+# highlights and generated notes.
 # Docker images are built before the Helm chart so image references are always resolvable.
 
 name: Release
@@ -134,11 +135,16 @@ jobs:
     name: Create release
     needs: [build-binaries, build-images]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Download release binaries
         uses: actions/download-artifact@v8
@@ -166,13 +172,28 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
         run: make publish-helm-chart
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: release/*
-          draft: false
-          make_latest: legacy
-          prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Collect PR release-note highlights
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          scripts/collect-release-notes.sh "$TAG" > /tmp/release-highlights.md
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=false
+          latest=true
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=true
+            latest=false
+          fi
+
+          gh release create "$TAG" release/* \
+            --title "$TAG" \
+            --generate-notes \
+            --notes-file /tmp/release-highlights.md \
+            --latest="$latest" \
+            --prerelease="$prerelease"

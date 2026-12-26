@@ -41,6 +41,25 @@ updates:
         patterns:
           - "*"
 
+  # Rust Cargo dependencies
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "release-note-none"
+    commit-message:
+      prefix: "deps(cargo)"
+
   # Docker base image updates
   - package-ecosystem: "docker"
     directory: "/docker"
