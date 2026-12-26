@@ -3,9 +3,11 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -1060,16 +1062,20 @@ func TestPlanFileSource_Produce_RecoversInFlightEntries(t *testing.T) {
 	resolver := inference.NewSingleClientResolver(client)
 	defer func() { _ = resolver.Close() }()
 
+	const window = 400 * time.Millisecond
+	start := time.Now()
+	sloDeadline := start.Add(time.Hour)
 	preStored := make(chan pipeline.RequestItem, 1)
 	source := NewPlanFileSource(PlanFileSourceConfig{
 		InputFile:      inputFile,
 		PlansDir:       filepath.Join(dir, "plans"),
-		ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "m1"}, LineCount: 3},
+		ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "org/m1"}, LineCount: 3},
 		Resolver:       resolver,
 		Cfg:            config.NewConfig(),
+		SLODeadline:    sloDeadline,
 		BatchID:        batchID,
 		Recover:        map[string]struct{}{ids[2]: {}},
-		RecoveryWindow: 400 * time.Millisecond,
+		RecoveryWindow: window,
 		PreStore:       func(item pipeline.RequestItem) { preStored <- item },
 		Logger:         logr.Discard(),
 	})
@@ -1115,8 +1121,17 @@ func TestPlanFileSource_Produce_RecoversInFlightEntries(t *testing.T) {
 	// After the window the unrecovered entry falls back to submission.
 	select {
 	case item := <-out:
-		if item.CustomID != "c-3" {
-			t.Fatalf("deferred item = %q, want c-3", item.CustomID)
+		if item.CustomID != "c-3" || item.ModelID != "org/m1" || item.Body["prompt"] != "c" {
+			t.Fatalf("deferred item = %+v, want c-3 for org/m1 with prompt c", item)
+		}
+		// The entry is read when it leaves the window, so its SLO header is the
+		// time left by then.
+		budget, err := strconv.ParseInt(item.Headers[sloTTFTMSCurrentHeader], 10, 64)
+		if err != nil {
+			t.Fatalf("deferred item SLO header: %v", err)
+		}
+		if limit := sloDeadline.Sub(start.Add(window)).Milliseconds(); budget > limit {
+			t.Fatalf("deferred item SLO header = %d ms, want at most the %d ms left after the window", budget, limit)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("recovering entry was not submitted after the recovery window")
@@ -1254,5 +1269,78 @@ func TestPlanFileSource_Produce_RecoveryWindowEarlyExit(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("Produce: %v", err)
+	}
+}
+
+// TestPlanFileSource_Produce_RecoveryWindowHeldEntries covers held entries
+// leaving the recovery window. The source keeps only their position in the
+// input file and reads each one again as it leaves, so a cancelled batch must
+// still produce every entry with its own custom_id for the drain, and a failed
+// read must stop the source.
+func TestPlanFileSource_Produce_RecoveryWindowHeldEntries(t *testing.T) {
+	const batchID = "batch-held"
+	tests := []struct {
+		name string
+		// inWindow runs during the window and reports whether the held
+		// entries are still pending.
+		inWindow      func(cancel context.CancelFunc, inputFile *os.File) bool
+		wantCustomIDs []string
+		wantErr       error
+	}{
+		{
+			name: "cancelled",
+			inWindow: func(cancel context.CancelFunc, _ *os.File) bool {
+				cancel()
+				return true
+			},
+			wantCustomIDs: []string{"c-1", "c-2", "c-3"},
+		},
+		{
+			name: "input file unreadable",
+			inWindow: func(_ context.CancelFunc, inputFile *os.File) bool {
+				_ = inputFile.Close()
+				return false
+			},
+			wantErr: errRequestInputRead,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inputFile, dir, ids := writeThreeRequestPlan(t, batchID)
+			resolver := inference.NewSingleClientResolver(&mockInferenceClient{})
+			defer func() { _ = resolver.Close() }()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			source := NewPlanFileSource(PlanFileSourceConfig{
+				InputFile:      inputFile,
+				PlansDir:       filepath.Join(dir, "plans"),
+				ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "m1"}, LineCount: 3},
+				Resolver:       resolver,
+				Cfg:            config.NewConfig(),
+				BatchID:        batchID,
+				Recover:        map[string]struct{}{ids[0]: {}, ids[1]: {}, ids[2]: {}},
+				RecoveryWindow: time.Minute,
+				StillPending: func(requestID string) bool {
+					if !slices.Contains(ids, requestID) {
+						t.Errorf("held entry has request ID %q, want one of %v", requestID, ids)
+					}
+					return tt.inWindow(cancel, inputFile)
+				},
+				Logger: logr.Discard(),
+			})
+
+			out := make(chan pipeline.RequestItem, len(ids))
+			if err := source.Produce(ctx, out); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Produce error = %v, want %v", err, tt.wantErr)
+			}
+			var got []string
+			for item := range out {
+				got = append(got, item.CustomID)
+			}
+			if !slices.Equal(got, tt.wantCustomIDs) {
+				t.Fatalf("produced custom_ids = %v, want %v", got, tt.wantCustomIDs)
+			}
+		})
 	}
 }
