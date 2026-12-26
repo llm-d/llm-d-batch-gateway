@@ -151,6 +151,14 @@ type BatchPriorityQueueClient interface {
 	// recovery attempt counter and returns the claimed jobs with the new values.
 	PQClaimOwned(ctx context.Context) ([]*BatchJobPriority, error)
 
+	// PQReclaimUnstarted returns the fresh jobs this processor owns but never
+	// started: a PQDequeue claim can commit although its reply is lost, and then
+	// nobody knows about the job. running lists the job IDs that are being
+	// processed; they are left alone. The fencing epoch of each returned job is
+	// bumped. Requeued resumable jobs are not returned: their ownership lease
+	// lapses and the GC reconciler requeues them.
+	PQReclaimUnstarted(ctx context.Context, running []string) ([]*BatchJobPriority, error)
+
 	// PQEnqueue adds a job priority object to the queue.
 	PQEnqueue(ctx context.Context, jobPriority *BatchJobPriority) (err error)
 

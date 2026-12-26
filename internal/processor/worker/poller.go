@@ -84,6 +84,12 @@ func (p *Poller) claimOwned(ctx context.Context) ([]*db.BatchJobPriority, error)
 	return p.pq.PQClaimOwned(ctx)
 }
 
+// reclaimUnstarted returns the jobs that a failed dequeue may have claimed for
+// this processor. running lists the job IDs that are being processed.
+func (p *Poller) reclaimUnstarted(ctx context.Context, running []string) ([]*db.BatchJobPriority, error) {
+	return p.pq.PQReclaimUnstarted(ctx, running)
+}
+
 func (p *Poller) fetchJobItemByID(ctx context.Context, jobID string) (*db.BatchItem, error) {
 	jobs, _, _, err := p.db.DBGet(ctx,
 		&db.BatchQuery{
