@@ -82,11 +82,10 @@ type PlanFileSourceConfig struct {
 	// owner from the start.
 	PreStore func(pipeline.RequestItem)
 	// StillPending reports whether a recovering request is still awaiting
-	// its result (the job's pending set). The recovery window exits early
-	// once no held entry is still pending — every stranded delivery was
-	// received and checkpointed, and the fence drops the held items as
-	// terminal duplicates — so a fully recovered batch does not wait out
-	// the window. Nil always waits the full window.
+	// its result (the job's pending set). A held entry that is no longer
+	// pending was received and checkpointed, so it is not submitted again,
+	// and the recovery window exits early once none is left. Nil always
+	// waits the full window and submits every held entry.
 	StillPending func(requestID string) bool
 	Logger       logr.Logger
 }
@@ -203,7 +202,7 @@ func (s *PlanFileSource) PreStoreRecovering() error {
 func (s *PlanFileSource) Produce(ctx context.Context, outgoingRequestCh chan<- pipeline.RequestItem) error {
 	defer close(outgoingRequestCh)
 
-	var held []pipeline.RequestItem
+	var held []heldEntry
 	for safeModelID, modelID := range s.modelMap.SafeToModel {
 		planPath := filepath.Join(s.plansDir, safeModelID+".plan")
 		entries, err := readPlanEntries(planPath)
@@ -222,7 +221,7 @@ func (s *PlanFileSource) Produce(ctx context.Context, outgoingRequestCh chan<- p
 			if _, ok := s.recover[item.RequestID]; ok {
 				// Already pre-stored by PreStoreRecovering before the recovery
 				// broadcasters started claiming; hold for the window.
-				held = append(held, *item)
+				held = append(held, heldEntry{entry: entry, modelID: modelID, requestID: item.RequestID})
 				continue
 			}
 			outgoingRequestCh <- *item
@@ -233,15 +232,31 @@ func (s *PlanFileSource) Produce(ctx context.Context, outgoingRequestCh chan<- p
 		s.logger.Info("Deferring re-submission of recoverable in-flight entries",
 			"count", len(held), "window", s.recoveryWindow)
 		s.waitForRecoveryWindow(ctx, held)
-		// Entries whose delivery arrived during the window are already
-		// checkpointed; their fence (MarkEntryInFlight) drops them as
-		// terminal duplicates, so only genuinely unrecovered work submits.
-		for _, item := range held {
-			outgoingRequestCh <- item
+		// Only entries still without a result submit. A delivery checkpointed
+		// after this check is dropped by the fence (MarkEntryInFlight) as a
+		// terminal duplicate.
+		for _, h := range held {
+			if s.stillPending != nil && !s.stillPending(h.requestID) {
+				continue
+			}
+			item, err := s.readEntry(h.entry, h.modelID)
+			if err != nil {
+				return err
+			}
+			outgoingRequestCh <- *item
 		}
 	}
 
 	return nil
+}
+
+// heldEntry is a recovering entry whose submission waits out the recovery
+// window. It locates the request in the input file instead of carrying it: a
+// resumed batch can hold all of its requests at once.
+type heldEntry struct {
+	entry     planEntry
+	modelID   string
+	requestID string
 }
 
 // recoveryResolvedPoll is how often the recovery window checks whether every
@@ -251,10 +266,9 @@ const recoveryResolvedPoll = time.Second
 
 // waitForRecoveryWindow pauses before submitting recoverable entries. The
 // wait also ends early once no held entry is still pending: every stranded
-// delivery was received and checkpointed, so the fence will drop the held
-// items as terminal duplicates and waiting the rest of the window buys
-// nothing. Cancellation ends the wait early too; the dispatcher's drain path
-// accounts the entries from there.
+// delivery was received and checkpointed, so nothing is left to submit.
+// Cancellation ends the wait early too; the dispatcher's drain path accounts
+// the entries from there.
 //
 // The wait must leave the fallback submissions a real execution budget: if
 // it ran up to the SLO deadline, the held entries would be handed to the
@@ -264,7 +278,7 @@ const recoveryResolvedPoll = time.Second
 // min(window, remaining-window) — and when the remaining SLO cannot cover
 // the window plus that reserve, recovery is skipped and the held entries
 // submit immediately, with the whole remaining budget.
-func (s *PlanFileSource) waitForRecoveryWindow(ctx context.Context, held []pipeline.RequestItem) {
+func (s *PlanFileSource) waitForRecoveryWindow(ctx context.Context, held []heldEntry) {
 	wait := s.recoveryWindow
 	if !s.sloDeadline.IsZero() {
 		remaining := time.Until(s.sloDeadline)
@@ -302,12 +316,12 @@ func (s *PlanFileSource) waitForRecoveryWindow(ctx context.Context, held []pipel
 // allResolved reports whether every held entry has left the pending set —
 // its stranded delivery was received and its checkpoint succeeded — so the
 // recovery window has nothing left to wait for.
-func (s *PlanFileSource) allResolved(held []pipeline.RequestItem) bool {
+func (s *PlanFileSource) allResolved(held []heldEntry) bool {
 	if s.stillPending == nil {
 		return false
 	}
-	for _, item := range held {
-		if s.stillPending(item.RequestID) {
+	for _, h := range held {
+		if s.stillPending(h.requestID) {
 			return false
 		}
 	}

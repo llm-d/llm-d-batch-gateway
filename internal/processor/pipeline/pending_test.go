@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -93,6 +94,29 @@ func TestPendingRequests(t *testing.T) {
 		}
 		if result.ModelID != "m1" {
 			t.Fatalf("ModelID = %q, want m1", result.ModelID)
+		}
+	})
+
+	t.Run("store keeps only the fields a result needs", func(t *testing.T) {
+		p := NewPendingRequests(1)
+		submittedAt := time.Now()
+		p.Store(RequestItem{
+			RequestID:   "r1",
+			CustomID:    "c1",
+			ModelID:     "m1",
+			Endpoint:    "/v1/chat/completions",
+			Body:        map[string]any{"prompt": "hello"},
+			Headers:     map[string]string{"x-tenant": "t1"},
+			Metadata:    map[string]string{"tenant": "t1"},
+			SubmittedAt: submittedAt,
+		})
+
+		var got []RequestItem
+		p.DrainUnresolved(func(msg RequestItem) { got = append(got, msg) })
+
+		want := []RequestItem{{RequestID: "r1", CustomID: "c1", ModelID: "m1", SubmittedAt: submittedAt}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("stored entries = %+v, want %+v", got, want)
 		}
 	})
 
