@@ -17,6 +17,7 @@ limitations under the License.
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -174,6 +175,75 @@ func TestStartTLSWithIncompatibleCipherServesHTTP1Only(t *testing.T) {
 	}
 
 	cancelParent()
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatalf("Start() returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Start() to return")
+	}
+}
+
+func TestStartTLSServesRotatedCertificate(t *testing.T) {
+	apiPort := freePort(t)
+	certFile, keyFile := generateSelfSignedCert(t)
+
+	srv := &Server{
+		logger: testr.New(t),
+		config: &common.ServerConfig{
+			Host:              "127.0.0.1",
+			Port:              apiPort,
+			ObservabilityPort: freePort(t),
+			SSLCertFile:       certFile,
+			SSLKeyFile:        keyFile,
+		},
+		serverReady: &atomic.Bool{},
+		apiHandler:  http.NewServeMux(),
+		obsHandler:  http.NewServeMux(),
+		clients:     &clientset.Clientset{},
+
+		certReloadInterval: 0,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startErr := make(chan error, 1)
+	go func() { startErr <- srv.Start(ctx) }()
+	for i := 0; i < 50 && !srv.serverReady.Load(); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !srv.serverReady.Load() {
+		t.Fatal("server did not become ready")
+	}
+
+	servedCert := func() []byte {
+		t.Helper()
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+apiPort, &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatalf("TLS dial failed: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		return conn.ConnectionState().PeerCertificates[0].Raw
+	}
+	original := servedCert()
+
+	newCert, newKey := generateSelfSignedCert(t)
+	for src, dst := range map[string]string{newCert: certFile, newKey: keyFile} {
+		if err := os.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for bytes.Equal(servedCert(), original) {
+		if time.Now().After(deadline) {
+			t.Fatal("server still presents the original certificate after rotation")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
 	select {
 	case err := <-startErr:
 		if err != nil {
