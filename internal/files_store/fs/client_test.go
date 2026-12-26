@@ -373,6 +373,26 @@ func TestDelete(t *testing.T) {
 
 }
 
+func TestWalkPrefixes(t *testing.T) {
+	c := newTestClient(t)
+	defer func() { _ = c.Close() }()
+	for _, key := range []string{"upload", "results/one/a", "results/one/b", "results/file"} {
+		if _, err := c.Store(t.Context(), key, "t-a", 0, 0, strings.NewReader("data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for prefix, want := range map[string]string{"t-": "t-a/", "t-a/results/": "t-a/results/one/", "t-b/results/": ""} {
+		var dirs []string
+		err := c.WalkPrefixes(t.Context(), prefix, func(dir string) error {
+			dirs = append(dirs, dir)
+			return nil
+		})
+		if err != nil || strings.Join(dirs, ",") != want {
+			t.Fatalf("prefix %q: dirs = %v, want %q, err = %v", prefix, dirs, want, err)
+		}
+	}
+}
+
 func TestDeletePrefix(t *testing.T) {
 	ctx := context.Background()
 	prefix := "results/job-1/"

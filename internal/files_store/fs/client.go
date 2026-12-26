@@ -335,6 +335,10 @@ func (c *Client) Delete(ctx context.Context, fileName, folderName string) error 
 	return nil
 }
 
+func (c *Client) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	return fsio.WalkPrefixes(ctx, c.root, prefix, visit)
+}
+
 // DeletePrefix deletes every file under folderName/prefix and returns the
 // number of deleted files. A prefix with no stored files is a no-op.
 func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (int, error) {

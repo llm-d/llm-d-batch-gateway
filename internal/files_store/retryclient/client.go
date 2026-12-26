@@ -319,6 +319,12 @@ func (c *Client) Delete(ctx context.Context, fileName, folderName string) error 
 	return err
 }
 
+// Replaying a listing could repeat callbacks that already succeeded. The
+// collector retries discovery on the next cycle.
+func (c *Client) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	return c.inner.WalkPrefixes(ctx, prefix, visit)
+}
+
 func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (int, error) {
 	var deleted int
 	attempts, err := retry.Do(ctx, &c.cfg, func(attempt int) error {
