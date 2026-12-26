@@ -367,6 +367,12 @@ processor:
   podAnnotations: {}
   podLabels: {}
 
+  # Ingress policy for Processor pods. An empty `from` list denies all
+  # ingress; add peers when Prometheus needs to scrape the metrics port.
+  networkPolicy:
+    enabled: true
+    from: []
+
   # Per-component podSecurityContext override (optional).
   # If not set, inherits global.podSecurityContext.
   # podSecurityContext: {}
@@ -668,6 +674,12 @@ gc:
     automount: true
     annotations: {}
     name: ""
+
+  # Ingress policy for GC pods. An empty `from` list denies all ingress;
+  # add peers when Prometheus needs to scrape the metrics port.
+  networkPolicy:
+    enabled: true
+    from: []
 
   # GC application config (rendered into a ConfigMap and mounted as config.yaml)
   config:

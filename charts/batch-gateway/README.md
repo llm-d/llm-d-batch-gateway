@@ -555,6 +555,10 @@ Use your own namespaces and labels. Without the `podSelector`, every pod in the 
 - **Liveness Probe**: `GET /health` on port 9090
 - **Readiness Probe**: `GET /ready` on port 9090
 
+### Garbage Collector
+- **Liveness Probe**: `GET /health` on port 9091
+- **Readiness Probe**: `GET /health` on port 9091
+
 ## Monitoring & Dashboards
 
 ### Prometheus Metrics
