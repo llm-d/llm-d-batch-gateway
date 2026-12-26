@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package podwatcher watches the processor StatefulSet via the Kubernetes
-// API and notifies the reconciler when the set of ready pods stabilizes.
+// API and tells the reconciler which processor pods are still running.
 package podwatcher
 
 import (
@@ -35,12 +35,16 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
+// processorContainer is the processor's container name in the Helm chart's
+// processor-statefulset.yaml. The two must match.
+const processorContainer = "processor"
+
 // PodEventHandler is called when the StatefulSet is stable (readyReplicas
-// == spec.replicas) with the set of ready processor pod names.
+// == spec.replicas) with the set of live processor pod names.
 type PodEventHandler func(liveProcessors map[string]bool)
 
 // Watcher watches the processor StatefulSet. When readyReplicas equals
-// spec.replicas (stable), it lists the ready pods and calls the handler
+// spec.replicas (stable), it lists the live pods and calls the handler
 // with their names.
 type Watcher struct {
 	clientset        kubernetes.Interface
@@ -81,7 +85,7 @@ func New(stsName, podLabelSelector string, handler PodEventHandler) (*Watcher, e
 
 // Run watches the processor StatefulSet and blocks until the context is
 // cancelled. On each StatefulSet update where readyReplicas == replicas,
-// it lists the ready pods and calls the handler.
+// it lists the live pods and calls the handler.
 func (w *Watcher) Run(ctx context.Context) error {
 	logger := logr.FromContextOrDiscard(ctx)
 
@@ -144,14 +148,14 @@ func (w *Watcher) onStatefulSetChange(ctx context.Context, logger logr.Logger, o
 	}
 
 	logger.Info("StatefulSet stable, updating live processors",
-		"ready", len(live), "desired", desired)
+		"live", len(live), "desired", desired)
 	w.handler(live)
 }
 
-// LivePods returns the set of currently-Ready processor pod names. The
+// LivePods returns the names of the processor pods that are still running. The
 // reconciler calls it each cycle to refresh its live set from actual pod
-// readiness, independent of the StatefulSet's stable-state gating, so a
-// freshly-Ready replica is never treated as a dead owner.
+// state, independent of the StatefulSet's stable-state gating, so a freshly
+// started replica is never treated as a dead owner.
 func (w *Watcher) LivePods(ctx context.Context) (map[string]bool, error) {
 	podList, err := w.clientset.CoreV1().Pods(w.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: w.podLabelSelector,
@@ -162,17 +166,24 @@ func (w *Watcher) LivePods(ctx context.Context) (map[string]bool, error) {
 
 	live := make(map[string]bool, len(podList.Items))
 	for i := range podList.Items {
-		if isPodReady(&podList.Items[i]) {
+		if isProcessorRunning(&podList.Items[i]) {
 			live[podList.Items[i].Name] = true
 		}
 	}
 	return live, nil
 }
 
-func isPodReady(pod *corev1.Pod) bool {
-	for _, cond := range pod.Status.Conditions {
-		if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
-			return true
+// isProcessorRunning reports whether the pod is not being deleted and its
+// processor container is running. It ignores readiness: a failed readiness probe
+// does not stop the container, so an unready processor can still be working on
+// its jobs.
+func isProcessorRunning(pod *corev1.Pod) bool {
+	if pod.DeletionTimestamp != nil {
+		return false
+	}
+	for i := range pod.Status.ContainerStatuses {
+		if status := &pod.Status.ContainerStatuses[i]; status.Name == processorContainer {
+			return status.State.Running != nil
 		}
 	}
 	return false

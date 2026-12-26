@@ -60,10 +60,10 @@ type Reconciler struct {
 	interval        time.Duration
 	dryRun          bool
 	onCycleComplete func(*Result)
-	// refreshLive, when set, re-reads the set of currently-Ready processor pods.
+	// refreshLive, when set, re-reads the set of running processor pods.
 	// It is invoked at the start of each cycle so the live set reflects actual
-	// pod readiness rather than only the last StatefulSet-stable snapshot — a
-	// freshly-Ready replica is then never mistaken for a dead owner.
+	// pod state rather than only the last StatefulSet-stable snapshot — a
+	// freshly started replica is then never mistaken for a dead owner.
 	refreshLive func(ctx context.Context) (map[string]bool, error)
 
 	mu             sync.RWMutex
@@ -115,7 +115,7 @@ func (r *Reconciler) SetLiveProcessors(processors map[string]bool) {
 	r.snapshotReady = true
 }
 
-// SetLivePodRefresher installs a callback that re-reads the currently-Ready
+// SetLivePodRefresher installs a callback that re-reads the running
 // processor pods. The reconciler invokes it at the start of each cycle so the
 // live set stays fresh even before the StatefulSet reports stable.
 func (r *Reconciler) SetLivePodRefresher(fn func(ctx context.Context) (map[string]bool, error)) {
@@ -182,8 +182,8 @@ func (r *Reconciler) run(ctx context.Context) {
 		r.notifyCycle(result)
 	}()
 
-	// Refresh the live set from currently-Ready pods before triaging. This keeps
-	// a freshly-Ready replica (whose StatefulSet hasn't reported stable yet) from
+	// Refresh the live set from the running pods before triaging. This keeps
+	// a freshly started replica (whose StatefulSet hasn't reported stable yet) from
 	// being mistaken for a dead owner. On error, fall back to the last snapshot.
 	if r.refreshLive != nil {
 		live, err := r.refreshLive(ctx)
