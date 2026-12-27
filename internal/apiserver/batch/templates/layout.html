@@ -1,0 +1,52 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} — Batch Gateway</title>
+<style nonce="{{.Nonce}}">
+  :root { color-scheme: light; --bg: #f8fafc; --surface: #fff; --border: #cbd5e1; --soft: #e2e8f0; --text: #0f172a; --muted: #475569; --accent: #1d4ed8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .shell { max-width: 1120px; margin: 0 auto; padding: 20px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; padding-bottom: 12px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+  .brand { font-size: 16px; font-weight: 700; color: var(--text); }
+  .readonly-tag { font-size: 11px; font-weight: 600; color: var(--muted); background: var(--soft); padding: 3px 8px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 14px; font-weight: 700; }
+  .row-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .page-title { margin: 0; font-size: 20px; font-weight: 700; word-break: break-all; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .muted { color: var(--muted); font-size: 13px; } .small { font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
+  .badge-running { background: #eff6ff; color: #1e40af; border-color: #93c5fd; }
+  .badge-completed { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; }
+  .badge-failed { background: #fff1f2; color: #9f1239; border-color: #fda4af; }
+  .badge-expired { background: #fffbeb; color: #92400e; border-color: #fcd34d; }
+  .badge-cancelled, .badge-neutral { background: #f1f5f9; color: #334155; border-color: var(--border); }
+  .banner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; border: 1px solid; font-size: 13px; margin-bottom: 14px; }
+  .banner-running { background: #eff6ff; color: #1e3a8a; border-color: #93c5fd; } .banner-terminal { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; }
+  .banner-unavailable { background: #fffbeb; color: #92400e; border-color: #f59e0b; } .banner-failed { background: #fff1f2; color: #881337; border-color: #f43f5e; }
+  .btn { display: inline-block; padding: 5px 11px; font-size: 12.5px; font-weight: 600; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+  .btn:hover { background: #f1f5f9; text-decoration: none; }
+  .table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--soft); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; } tr:last-child td { border-bottom: none; }
+  progress { width: 100%; max-width: 420px; height: 12px; accent-color: var(--accent); } .prog-sm { width: 120px; height: 8px; display: block; margin-top: 4px; }
+  .counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .metric { background: var(--bg); border: 1px solid var(--soft); border-radius: 6px; padding: 8px 10px; }
+  .metric-label { font-size: 11.5px; color: var(--muted); } .metric-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+  dl { display: grid; grid-template-columns: minmax(140px, 190px) 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+  dt { color: var(--muted); font-weight: 600; } dd { margin: 0; word-break: break-all; }
+  .pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; }
+  .file-links, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .err-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; } .err-list li { margin-bottom: 6px; }
+  .err-caption { margin: 0 0 6px; font-size: 12.5px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px 10px; }
+  .noscript-note { margin: 0 0 12px; padding: 8px 12px; background: #f1f5f9; border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; }
+  .card dl + h2 { margin-top: 16px; }
+  [hidden], .hidden, .btn.hidden { display: none; }
+</style>
+</head>
+<body><div class="shell"><header class="topbar"><a class="brand" href="/v1/batches">Batch Gateway</a><span class="readonly-tag">Batch Status (Read-Only)</span></header>{{template "content" .}}</div>{{template "script" .}}</body>
+</html>{{end}}{{define "script"}}{{end}}

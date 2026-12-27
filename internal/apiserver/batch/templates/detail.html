@@ -1,0 +1,150 @@
+{{define "content"}}
+<main id="batch-detail" data-batch-id="{{.ID}}" data-poll-url="{{.PollURL}}" data-status="{{.Status}}" data-last-updated="{{.RenderedAtUTC}}">
+  <div class="muted small"><a href="/v1/batches">Batches</a> / <span class="mono">{{.ID}}</span></div>
+  <div class="row-head">
+    <h1 class="page-title mono">{{.ID}}</h1>
+    <div class="actions"><span id="batch-status-badge" class="badge {{.StatusClass}}">{{.Status}}</span><a class="btn" href="{{.PollURL}}">Refresh</a></div>
+  </div>
+  <div id="refresh-banner" class="banner {{if .IsTerminal}}banner-terminal{{else}}banner-running{{end}}" role="status" aria-live="polite">
+    <span id="refresh-text">{{if .IsTerminal}}Terminal status ({{.Status}}) &mdash; no further updates expected.{{else}}Running &mdash; live updates every 5s. Last updated: {{.RenderedAtUTC}}{{end}}</span>
+    {{if not .IsTerminal}}<button id="retry-btn" class="btn hidden" type="button">Retry now</button>{{end}}
+  </div>
+  <noscript><p class="noscript-note">JavaScript is disabled. <a href="{{.PollURL}}">Refresh page</a> to check latest batch status.</p></noscript>
+  <section class="card">
+    <h2>Progress &amp; Request Counts</h2>
+    <div class="counts">
+      <div class="metric"><div class="metric-label">Completed</div><div id="count-completed" class="metric-val">{{.Completed}}</div></div>
+      <div class="metric"><div class="metric-label">Failed</div><div id="count-failed" class="metric-val">{{.Failed}}</div></div>
+      <div class="metric"><div class="metric-label">Remaining</div><div id="count-remaining" class="metric-val">{{.Remaining}}</div></div>
+      <div class="metric"><div class="metric-label">Total</div><div id="count-total" class="metric-val">{{.Total}}</div></div>
+    </div>
+    <progress id="progress-bar" {{if gt .Total 0}}value="{{.Processed}}" max="{{.Total}}"{{else}}class="hidden" value="0" max="1"{{end}}></progress>
+    <p id="progress-note" class="muted small {{if or .IsTerminal (gt .Total 0)}}hidden{{end}}">Validating input &mdash; awaiting request count.</p>
+  </section>
+  <section class="card">
+    <h2>Result Files</h2>
+    <div id="result-files" class="file-links">
+      {{if .OutputFileID}}<a class="btn" href="{{.OutputDownloadURL}}">Download output ({{.OutputFileID}})</a>{{end}}
+      {{if .ErrorFileID}}<a class="btn" href="{{.ErrorDownloadURL}}">Download request errors ({{.ErrorFileID}})</a>{{end}}
+      {{if and (not .OutputFileID) (not .ErrorFileID)}}<span class="muted">{{if .IsTerminal}}No output or error files were generated for this batch.{{else}}No result files available yet (job is still running).{{end}}</span>{{end}}
+    </div>
+  </section>
+  <section id="job-errors-card" class="card {{if not .JobErrors}}hidden{{end}}">
+    <h2>Job-Level Errors</h2>
+    <p class="err-caption">Job-level errors explain why batch validation or job execution failed. This is not a complete list of per-request failures &mdash; download the request error file above when available.</p>
+    <ul id="job-errors-list" class="err-list">{{range .JobErrors}}<li><strong class="mono">{{.Code}}</strong>: {{.Message}}{{if .Param}} <span class="muted small">(param: <span class="mono">{{.Param}}</span>)</span>{{end}}{{if .HasLine}} <span class="muted small">(line {{.Line}})</span>{{end}}</li>{{end}}</ul>
+  </section>
+  <section class="card"><h2>Lifecycle Timestamps (UTC)</h2><dl id="timestamps-list">{{range .Timestamps}}<dt>{{.Key}}</dt><dd class="mono">{{.Value}}</dd>{{end}}</dl></section>
+  <section class="card">
+    <h2>Specification</h2>
+    <dl><dt>Endpoint</dt><dd class="mono">{{.Endpoint}}</dd><dt>Input file ID</dt><dd class="mono">{{.InputFileID}}</dd><dt>Completion window</dt><dd class="mono">{{.CompletionWindow}}</dd>{{if .Model}}<dt>Model</dt><dd class="mono">{{.Model}}</dd>{{end}}</dl>
+    {{if .Usage}}<h2>Token Usage</h2><dl><dt>Input tokens</dt><dd>{{.Usage.InputTokens}} (cached: {{.Usage.InputTokensDetails.CachedTokens}})</dd><dt>Output tokens</dt><dd>{{.Usage.OutputTokens}} (reasoning: {{.Usage.OutputTokensDetails.ReasoningTokens}})</dd><dt>Total tokens</dt><dd>{{.Usage.TotalTokens}}</dd></dl>{{end}}
+    {{if .Metadata}}<h2>Metadata</h2><dl>{{range .Metadata}}<dt class="mono">{{.Key}}</dt><dd class="mono">{{.Value}}</dd>{{end}}</dl>{{end}}
+  </section>
+</main>
+{{end}}
+{{define "script"}}{{if not .IsTerminal}}
+<script nonce="{{.Nonce}}">
+(function () {
+  var root = document.getElementById("batch-detail");
+  var pollUrl = root && root.getAttribute("data-poll-url"), expectedId = root && root.getAttribute("data-batch-id");
+  if (!pollUrl || !expectedId) return;
+  var TERMINAL = new Set(["completed", "failed", "expired", "cancelled"]);
+  var RUNNING = new Set(["validating", "in_progress", "finalizing", "cancelling"]);
+  var TS_FIELDS = [["Created", "created_at"], ["In progress", "in_progress_at"], ["Finalizing", "finalizing_at"], ["Completed", "completed_at"], ["Failed", "failed_at"], ["Cancelling", "cancelling_at"], ["Cancelled", "cancelled_at"], ["Expired", "expired_at"], ["Expires", "expires_at"]];
+  var BASE_MS = 5000, MAX_MS = 30000, delayMs = BASE_MS, timerId = null, stopped = false, isTerminal = false, inFlight = false;
+  var lastUpdated = root.getAttribute("data-last-updated") || "", $ = function (id) { return document.getElementById(id); };
+  var badgeEl = $("batch-status-badge"), bannerEl = $("refresh-banner"), textEl = $("refresh-text"), retryBtn = $("retry-btn");
+  var cCompleted = $("count-completed"), cFailed = $("count-failed"), cRemaining = $("count-remaining"), cTotal = $("count-total");
+  var progEl = $("progress-bar"), progNote = $("progress-note"), filesEl = $("result-files"), errsCard = $("job-errors-card"), errsList = $("job-errors-list"), tsList = $("timestamps-list");
+  var fmtUTC = function (s) { return new Date(s * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"); };
+  var isFinNum = function (v) { return typeof v === "number" && Number.isFinite(v); };
+  var clearChildren = function (el) { while (el.firstChild) el.removeChild(el.firstChild); };
+  function formatOptionalTimestamp(v) {
+    if (v === undefined || v === null) return "";
+    if (!isFinNum(v)) return null;
+    var dt = new Date(v * 1000);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+  function setBanner(cls, msg, showRetry) { bannerEl.className = "banner " + cls; textEl.textContent = msg; if (retryBtn) retryBtn.classList.toggle("hidden", !showRetry); }
+  function addFileLink(label, id) { var a = document.createElement("a"); a.className = "btn"; a.setAttribute("href", "/v1/files/" + encodeURIComponent(id) + "/content"); a.textContent = label + " (" + id + ")"; filesEl.appendChild(a); }
+  function clearTimer() { if (timerId !== null) { clearTimeout(timerId); timerId = null; } }
+  function scheduleNext() { clearTimer(); if (!stopped && !isTerminal && !document.hidden) timerId = setTimeout(pollOnce, delayMs); }
+  function bumpBackoff() { delayMs = Math.min(delayMs * 2, MAX_MS); }
+  function parseSnapshot(d) {
+    if (!d || typeof d !== "object" || d.id !== expectedId || typeof d.status !== "string" || (!RUNNING.has(d.status) && !TERMINAL.has(d.status))) return null;
+    var c = d.request_counts;
+    if (!c || typeof c !== "object" || !isFinNum(c.total) || !isFinNum(c.completed) || !isFinNum(c.failed)) return null;
+    var ts = [];
+    for (var i = 0; i < TS_FIELDS.length; i++) {
+      var fmt = formatOptionalTimestamp(d[TS_FIELDS[i][1]]);
+      if (fmt === null || (i === 0 && fmt === "")) return null;
+      if (fmt !== "") ts.push([TS_FIELDS[i][0], fmt]);
+    }
+    return ts;
+  }
+  function renderSnapshot(b, timestamps) {
+    var st = b.status, isTerm = TERMINAL.has(st), c = b.request_counts;
+    root.setAttribute("data-status", st); badgeEl.textContent = st;
+    badgeEl.className = RUNNING.has(st) ? "badge badge-running" : "badge badge-" + st;
+    var total = c.total, comp = c.completed, fail = c.failed, rem = Math.max(0, total - comp - fail), proc = Math.max(0, total > 0 ? Math.min(comp + fail, total) : comp + fail);
+    cCompleted.textContent = String(comp); cFailed.textContent = String(fail); cRemaining.textContent = String(rem); cTotal.textContent = String(total);
+    if (total > 0) { progEl.classList.remove("hidden"); progEl.max = total; progEl.value = proc; progNote.classList.add("hidden"); }
+    else { progEl.classList.add("hidden"); progNote.classList.toggle("hidden", isTerm); }
+    clearChildren(filesEl);
+    var outID = typeof b.output_file_id === "string" ? b.output_file_id : "", errID = typeof b.error_file_id === "string" ? b.error_file_id : "";
+    if (outID) addFileLink("Download output", outID);
+    if (errID) addFileLink("Download request errors", errID);
+    if (!outID && !errID) { var sp = document.createElement("span"); sp.className = "muted"; sp.textContent = isTerm ? "No output or error files were generated for this batch." : "No result files available yet (job is still running)."; filesEl.appendChild(sp); }
+    clearChildren(errsList);
+    var errData = b.errors && Array.isArray(b.errors.data) ? b.errors.data : [];
+    errsCard.classList.toggle("hidden", errData.length === 0);
+    for (var i = 0; i < errData.length; i++) {
+      var e = errData[i] || {}, li = document.createElement("li"), code = document.createElement("strong");
+      code.className = "mono"; code.textContent = String(e.code || "error"); li.appendChild(code); li.appendChild(document.createTextNode(": " + String(e.message || "")));
+      if (typeof e.param === "string" && e.param) { var ps = document.createElement("span"); ps.className = "muted small"; ps.textContent = " (param: " + e.param + ")"; li.appendChild(ps); }
+      if (isFinNum(e.line)) { var ls = document.createElement("span"); ls.className = "muted small"; ls.textContent = " (line " + String(e.line) + ")"; li.appendChild(ls); }
+      errsList.appendChild(li);
+    }
+    clearChildren(tsList);
+    timestamps.forEach(function (pair) {
+      var dt = document.createElement("dt"); dt.textContent = pair[0]; var dd = document.createElement("dd"); dd.className = "mono"; dd.textContent = pair[1]; tsList.appendChild(dt); tsList.appendChild(dd);
+    });
+    lastUpdated = fmtUTC(Math.floor(Date.now() / 1000)); root.setAttribute("data-last-updated", lastUpdated);
+    if (isTerm) { isTerminal = true; stopped = true; clearTimer(); setBanner("banner-terminal", "Terminal status (" + st + ") — no further updates expected.", false); return; }
+    delayMs = BASE_MS; setBanner("banner-running", "Running — live updates every 5s. Last updated: " + lastUpdated, false);
+  }
+  function pollOnce() {
+    if (stopped || isTerminal || inFlight) return;
+    inFlight = true;
+    fetch(pollUrl, { headers: { "Accept": "application/json" }, credentials: "same-origin", cache: "no-store" })
+      .then(function (resp) {
+        if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+          stopped = true; clearTimer();
+          setBanner("banner-failed", "Refresh stopped: " + (resp.status === 404 ? "Batch not found (HTTP 404)." : "Authentication required (HTTP " + resp.status + ").") + " Showing last known status from " + lastUpdated + ".", true);
+          return null;
+        }
+        if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+          bumpBackoff(); setBanner("banner-unavailable", "Service unavailable (HTTP " + resp.status + "). Showing last known status from " + lastUpdated + ". Retrying in " + Math.round(delayMs / 1000) + "s.", true); return null;
+        }
+        if (!resp.ok) {
+          bumpBackoff(); setBanner("banner-failed", "Failed refresh (HTTP " + resp.status + "). Showing last known status from " + lastUpdated + ". Retrying in " + Math.round(delayMs / 1000) + "s.", true); return null;
+        }
+        return resp.json().then(function (data) {
+          var timestamps = parseSnapshot(data);
+          if (timestamps === null) throw new Error("invalid payload");
+          renderSnapshot(data, timestamps);
+        });
+      })
+      .catch(function (err) {
+        bumpBackoff(); var isParse = err && (err.name === "SyntaxError" || err.message === "invalid payload");
+        setBanner(isParse ? "banner-failed" : "banner-unavailable", (isParse ? "Failed refresh (invalid response)" : "Service unavailable (network error)") + ". Showing last known status from " + lastUpdated + ". Retrying in " + Math.round(delayMs / 1000) + "s.", true);
+      })
+      .finally(function () { inFlight = false; scheduleNext(); });
+  }
+  if (retryBtn) retryBtn.addEventListener("click", function () { if (isTerminal) return; stopped = false; delayMs = BASE_MS; clearTimer(); pollOnce(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) clearTimer(); else if (!stopped && !isTerminal) pollOnce(); });
+  scheduleNext();
+})();
+</script>
+{{end}}{{end}}

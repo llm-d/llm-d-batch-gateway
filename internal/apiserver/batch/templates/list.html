@@ -1,0 +1,36 @@
+{{define "content"}}
+<main>
+  <div class="row-head">
+    <div>
+      <h1 class="page-title">Batches</h1>
+      <div class="muted">Showing {{len .Batches}} batch(es) &middot; limit {{.Limit}}{{if .After}} &middot; after <span class="mono">{{.After}}</span>{{end}}</div>
+    </div>
+    <div class="actions"><a class="btn" href="{{.SelfURL}}">Refresh</a></div>
+  </div>
+  {{if eq (len .Batches) 0}}
+  <section class="card">
+    <p class="muted">No batches found for this page.</p>
+    {{if .FirstURL}}<p><a class="btn" href="{{.FirstURL}}">Back to first page</a></p>{{end}}
+  </section>
+  {{else}}
+  <section class="card table-wrap">
+    <table>
+      <thead><tr><th>Batch ID</th><th>Status</th><th>Progress</th><th>Endpoint</th><th>Created (UTC)</th><th>Result Files</th></tr></thead>
+      <tbody>
+        {{range .Batches}}
+        <tr>
+          <td class="mono"><a href="{{.DetailURL}}">{{.ID}}</a></td>
+          <td><span class="badge {{.StatusClass}}">{{.Status}}</span></td>
+          <td><div>{{.Completed}} / {{.Total}} completed{{if gt .Failed 0}}, {{.Failed}} failed{{end}}</div>{{if gt .Total 0}}<progress class="prog-sm" value="{{.Processed}}" max="{{.Total}}"></progress>{{end}}</td>
+          <td><div class="mono">{{.Endpoint}}</div>{{if .Model}}<div class="muted small">{{.Model}}</div>{{end}}</td>
+          <td class="mono small">{{.CreatedAt}}</td>
+          <td>{{if or .OutputFileID .ErrorFileID}}<div class="actions">{{if .OutputFileID}}<a class="small" href="{{.OutputDownloadURL}}">Output</a>{{end}}{{if .ErrorFileID}}<a class="small" href="{{.ErrorDownloadURL}}">Errors</a>{{end}}</div>{{else}}<span class="muted small">&mdash;</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </section>
+  {{end}}
+  {{if or .FirstURL .NextURL}}<nav class="pager" aria-label="Pagination"><div>{{if .FirstURL}}<a class="btn" href="{{.FirstURL}}">First page</a>{{end}}</div><div>{{if .NextURL}}<a class="btn" href="{{.NextURL}}">Next page &rarr;</a>{{end}}</div></nav>{{end}}
+</main>
+{{end}}

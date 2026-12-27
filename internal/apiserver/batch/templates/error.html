@@ -1,0 +1,16 @@
+{{define "content"}}
+<main>
+  <section class="card">
+    <div class="row-head">
+      <h1 class="page-title">{{.ErrorHeading}}</h1>
+      <span class="badge {{if .IsUnavailable}}badge-expired{{else}}badge-failed{{end}}">HTTP {{.StatusCode}}</span>
+    </div>
+    <p>{{.Message}}</p>
+    {{if .ErrorType}}<p class="muted small">Error type: <span class="mono">{{.ErrorType}}</span></p>{{end}}
+    <div class="actions">
+      <a class="btn" href="/v1/batches">Back to Batches</a>
+      {{if .ShowRetry}}<a class="btn" href="">Retry</a>{{end}}
+    </div>
+  </section>
+</main>
+{{end}}

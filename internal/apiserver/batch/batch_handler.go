@@ -48,6 +48,7 @@ type BatchAPIHandler struct {
 	config            *common.ServerConfig
 	clients           *clientset.Clientset
 	endpointAllowlist openai.EndpointAllowlist
+	htmlRenderer      *batchHTMLRenderer
 }
 
 func NewBatchAPIHandler(config *common.ServerConfig, clients *clientset.Clientset) (*BatchAPIHandler, error) {
@@ -59,7 +60,20 @@ func NewBatchAPIHandler(config *common.ServerConfig, clients *clientset.Clientse
 		config:            config,
 		clients:           clients,
 		endpointAllowlist: endpointAllowlist,
+		htmlRenderer:      newBatchHTMLRenderer(),
 	}, nil
+}
+
+func (c *BatchAPIHandler) writeBatchError(w http.ResponseWriter, r *http.Request, apiErr openai.APIError) {
+	if wantsHTML(r) {
+		c.htmlRenderer.renderError(w, r, apiErr)
+		return
+	}
+	common.WriteAPIError(w, r, apiErr)
+}
+
+func (c *BatchAPIHandler) writeBatchInternalError(w http.ResponseWriter, r *http.Request) {
+	c.writeBatchError(w, r, openai.NewAPIError(http.StatusInternalServerError, "", "Internal Server Error", nil))
 }
 
 func (c *BatchAPIHandler) GetRoutes() []common.Route {
@@ -223,6 +237,7 @@ func (c *BatchAPIHandler) CreateBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
+	addVaryAccept(w.Header())
 	ctx := r.Context()
 	logger := logging.FromRequest(r)
 
@@ -233,13 +248,13 @@ func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
 		var parsedLimit int
 		if _, err := fmt.Sscanf(limitStr, "%d", &parsedLimit); err != nil {
 			apiErr := openai.NewAPIError(http.StatusBadRequest, "", "invalid limit parameter: must be an integer", nil)
-			common.WriteAPIError(w, r, apiErr)
+			c.writeBatchError(w, r, apiErr)
 			return
 		}
 
 		if parsedLimit < 1 || parsedLimit > 100 {
 			apiErr := openai.NewAPIError(http.StatusBadRequest, "", "invalid limit parameter: must be between 1 and 100", nil)
-			common.WriteAPIError(w, r, apiErr)
+			c.writeBatchError(w, r, apiErr)
 			return
 		}
 		limit = parsedLimit
@@ -250,7 +265,7 @@ func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
 	after, afterID, err := common.ParseAfter(query.Get(common.QueryParamAfter), ucom.BatchIDPrefix)
 	if err != nil {
 		apiErr := openai.NewAPIError(http.StatusBadRequest, "", "invalid after parameter: "+err.Error(), nil)
-		common.WriteAPIError(w, r, apiErr)
+		c.writeBatchError(w, r, apiErr)
 		return
 	}
 
@@ -265,7 +280,7 @@ func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
 		true, after, limit)
 	if err != nil {
 		logger.Error(err, "failed to list batches from database")
-		common.WriteInternalServerError(w, r)
+		c.writeBatchInternalError(w, r)
 		return
 	}
 
@@ -275,7 +290,7 @@ func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
 		batch, err := converter.DBItemToBatch(item)
 		if err != nil {
 			logger.Error(err, "failed to convert database item to batch")
-			common.WriteInternalServerError(w, r)
+			c.writeBatchInternalError(w, r)
 			return
 		}
 		batches = append(batches, *batch)
@@ -293,6 +308,14 @@ func (c *BatchAPIHandler) ListBatches(w http.ResponseWriter, r *http.Request) {
 		resp.LastID = &last
 	}
 
+	if wantsHTML(r) {
+		c.htmlRenderer.renderList(w, r, resp, batchListViewParams{
+			Limit:    limit,
+			LimitSet: query.Get(common.QueryParamLimit) != "",
+			After:    query.Get(common.QueryParamAfter),
+		})
+		return
+	}
 	common.WriteJSONResponse(w, r, http.StatusOK, resp)
 }
 
@@ -357,19 +380,20 @@ func (c *BatchAPIHandler) getBatchItemFromDB(r *http.Request, operation string) 
 }
 
 func (c *BatchAPIHandler) RetrieveBatch(w http.ResponseWriter, r *http.Request) {
+	addVaryAccept(w.Header())
 	ctx := r.Context()
 	logger := logging.FromRequest(r)
 
 	item, apiErr := c.getBatchItemFromDB(r, "retrieve")
 	if apiErr != nil {
-		common.WriteAPIError(w, r, *apiErr)
+		c.writeBatchError(w, r, *apiErr)
 		return
 	}
 
 	batch, err := converter.DBItemToBatch(item)
 	if err != nil {
 		logger.Error(err, "failed to convert database item to batch")
-		common.WriteInternalServerError(w, r)
+		c.writeBatchInternalError(w, r)
 		return
 	}
 
@@ -382,6 +406,10 @@ func (c *BatchAPIHandler) RetrieveBatch(w http.ResponseWriter, r *http.Request) 
 	}
 	trace.SpanFromContext(ctx).SetAttributes(spanAttrs...)
 
+	if wantsHTML(r) {
+		c.htmlRenderer.renderDetail(w, r, batch)
+		return
+	}
 	common.WriteJSONResponse(w, r, http.StatusOK, batch)
 }
 
