@@ -359,13 +359,15 @@ func (p *Processor) recoverExpired(ctx context.Context, dbItem *db.BatchItem, jo
 // everything else resumes through the normal durable pipeline.
 // ---------------------------------------------------------------------------
 
-// routeResumedPickup applies the terminal-bound routing for a requeued
-// resumable task before any execution: a cancelling row finalizes as
-// cancelled, a row past its SLO as expired, and a row past its recovery
-// budget as failed — each with partial artifacts (non-terminal entries
-// become not-executed error lines). It returns true when the job was
-// terminalized (or the attempt failed and the row was left for the
-// reconciler); false means execution should resume.
+// routeResumedPickup applies the terminal-bound and already-finalizing routing
+// for a requeued resumable task before any execution: a cancelling row
+// finalizes as cancelled, a row past its SLO as expired, and a row past its
+// recovery budget as failed — each with partial artifacts (non-terminal entries
+// become not-executed error lines). An already-finalizing row completes directly
+// from its checkpointed entries without re-ingesting input or rewriting
+// finalizing (preserving finalizing_at). It returns true when the pickup was
+// consumed (even on error, so the row is left for the reconciler rather than
+// falling through to preprocessing); false means execution should resume.
 func (p *Processor) routeResumedPickup(ctx context.Context, params *jobExecutionParams) bool {
 	logger := logr.FromContextOrDiscard(ctx)
 
@@ -382,13 +384,21 @@ func (p *Processor) routeResumedPickup(ctx context.Context, params *jobExecution
 		status, notExecutedCode = openai.BatchStatusExpired, batch_types.ErrCodeBatchExpired
 	case params.jobItem.RecoveryAttempts > maxRecoveryAttempts:
 		status, notExecutedCode = openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed
+	case expected == openai.BatchStatusFinalizing:
+		status, notExecutedCode = openai.BatchStatusCompleted, ""
 	default:
 		return false
 	}
 
 	logger.V(logging.INFO).Info("Resumable pickup routed to terminal finalization", "status", status)
 	if finErr := p.finalizeResumableTerminal(ctx, params, status, notExecutedCode, expected); finErr != nil {
-		logger.Error(finErr, "Failed to terminalize resumed pickup; leaving it for the reconciler")
+		if errors.Is(finErr, db.ErrConflict) {
+			logger.V(logging.INFO).Info("Lost ownership while terminalizing resumed pickup; leaving batch to current owner",
+				"status", status, "err", finErr)
+			metrics.RecordJobProcessed(metrics.ResultLostOwnership, metrics.ReasonNone)
+		} else {
+			logger.Error(finErr, "Failed to terminalize resumed pickup; leaving it for the reconciler")
+		}
 	}
 	return true
 }

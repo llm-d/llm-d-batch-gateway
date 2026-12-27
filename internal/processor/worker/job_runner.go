@@ -123,8 +123,10 @@ func (p *Processor) runJob(ctx context.Context, params *jobExecutionParams) {
 
 	// A requeued resumable task converges here from the unified dequeue and
 	// the startup requeue. Terminal-bound states (cancelling, SLO-expired,
-	// recovery budget exhausted) finalize with partial artifacts before any
-	// execution; everything else resumes through the normal pipeline.
+	// recovery budget exhausted) finalize with partial artifacts and
+	// already-finalizing rows complete directly from their checkpointed
+	// entries before any ingestion or execution; everything else resumes
+	// through the normal pipeline.
 	if params.task != nil && params.task.Resumable {
 		if p.routeResumedPickup(ctx, params) {
 			return
@@ -425,10 +427,15 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 
 	// A mid-run error on the durable pipeline finalizes through the entry
 	// store: partial artifacts come from the checkpoints and the terminal
-	// write is fenced. The expected status is what the row holds at that
-	// point: the API server flips a cancelling row before the cancel event
-	// is delivered, while an expiry or system error leaves the row at
-	// in_progress (activation wrote it; the in-memory dbJob is stale).
+	// write is fenced. For user cancels the API server flips the row to
+	// cancelling before delivering the cancel event. For expiry or system
+	// errors, a resumed pickup only expects finalizing when the row is
+	// finalizing and otherwise expects in_progress — so an accepted cancelling
+	// transition refreshed into params.jobItem before the cancel event arrives
+	// cannot be overwritten (and empty, unknown, or terminal statuses fall back
+	// to in_progress). Fresh activated jobs also retain in_progress because
+	// activation wrote it directly in Postgres and the in-memory dbJob may
+	// still hold validating.
 	// A resumed pickup (task.Resumable) carries its persisted entry set from
 	// the earlier incarnation, so its ingestion-phase errors — before
 	// recoverResumable constructs the sink — finalize through the entry set
@@ -438,13 +445,17 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 	// entries, nothing checkpointed) keep the legacy routing.
 	resumed := params.task != nil && params.task.Resumable
 	if params.resultSink != nil || resumed {
+		expected := openai.BatchStatusInProgress
+		if resumed && params.jobItem != nil && p.getJobStatus(params.jobItem) == openai.BatchStatusFinalizing {
+			expected = openai.BatchStatusFinalizing
+		}
 		switch {
 		case errors.Is(err, batchctx.ErrCancelled):
 			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusCancelled, batch_types.ErrCodeBatchCancelled, openai.BatchStatusCancelling); finErr != nil {
 				logger.Error(finErr, "Failed to finalize cancelled resumable job")
 			}
 		case errors.Is(err, batchctx.ErrExpired):
-			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusExpired, batch_types.ErrCodeBatchExpired, openai.BatchStatusInProgress); finErr != nil {
+			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusExpired, batch_types.ErrCodeBatchExpired, expected); finErr != nil {
 				logger.Error(finErr, "Failed to finalize expired resumable job")
 			}
 		case errors.Is(err, batchctx.ErrShutdown):
@@ -452,7 +463,7 @@ func (p *Processor) handleJobError(ctx context.Context, params *jobExecutionPara
 			// as the legacy pipeline.
 			logger.V(logging.INFO).Info("SIGTERM received, leaving resumable job for the reconciler")
 		default:
-			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed, openai.BatchStatusInProgress, withBatchErrors(err)); finErr != nil {
+			if finErr := p.finalizeResumableTerminal(ctx, params, openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed, expected, withBatchErrors(err)); finErr != nil {
 				logger.Error(finErr, "Failed to finalize failed resumable job")
 			}
 		}
