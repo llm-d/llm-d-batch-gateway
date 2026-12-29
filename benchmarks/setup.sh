@@ -15,11 +15,11 @@ set -euo pipefail
 #   MODE               — "sim" to use inference-sim instead of real vLLM (default: gpu)
 #   LLM_D_REPO         — path to llm-d checkout (overrides downloading from LLM_D_TAG)
 #   ROUTER_REPO        — path to llm-d-router checkout (overrides OCI chart)
-#   ROUTER_CHART_VERSION — OCI chart version for llm-d-router (default: v0, built from router main branch)
+#   ROUTER_CHART_VERSION — OCI chart version for llm-d-router (default: v1.1.0)
 #   ROUTER_EPP_TAG     — EPP image tag, used with ROUTER_REPO (default: main)
 #   ROUTER_EPP_REGISTRY — EPP image registry, used with ROUTER_REPO (default: ghcr.io)
 #   ROUTER_EPP_REPOSITORY — EPP image path, used with ROUTER_REPO (default: llm-d/llm-d-router-endpoint-picker)
-#   LLM_D_TAG          — git tag for llm-d guide values (default: v0.10.0)
+#   LLM_D_TAG          — git tag for llm-d guide values (default: v1.1.0)
 #   NAMESPACE          — override auto-generated namespace (default: batch-bench-s${SCENARIO})
 #   MODEL              — model to serve (default: Qwen/Qwen3-8B)
 #   GUIDE_NAME         — inference pool name (default: optimized-baseline)
@@ -32,9 +32,9 @@ set -euo pipefail
 #   BENCH_DB_PASSWORD  — PostgreSQL password (default: random 24-char string)
 #   PROMETHEUS_RELEASE — Prometheus Operator release label for ServiceMonitor discovery (default: llmd-kube-prometheus-stack)
 #   PROMETHEUS_NAMESPACE — Namespace where Prometheus is deployed (default: llm-d-monitoring)
-#   DISPATCHER_VERSION — llm-d-async image version for scenario 5 (default: v1.0.0)
+#   DISPATCHER_VERSION — llm-d-async image version for scenario 5 (default: v1.1.0)
 #   DISPATCHER_CHART   — async-processor Helm chart reference (default: OCI chart)
-#   DISPATCHER_CHART_VERSION — llm-d-async chart version (default: v1.0.0)
+#   DISPATCHER_CHART_VERSION — llm-d-async chart version (default: v1.1.0)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -49,15 +49,13 @@ fi
 GUIDE_NAME="${GUIDE_NAME:-optimized-baseline}"
 NAMESPACE="${NAMESPACE:-batch-bench-s${SCENARIO}}"
 LLM_D_REPO="${LLM_D_REPO:-}"
-# The configs here use the llm-d.ai API group (EndpointPickerConfig llm-d.ai/v1),
-# which is only on llm-d-router main until the 1.0.0 release. The router publishes
-# its main build as chart version "v0" and image tag "main".
-# TODO: switch both defaults to v1.0.0 once that release is out.
-ROUTER_CHART_VERSION="${ROUTER_CHART_VERSION:-v0}"
-ROUTER_EPP_TAG="${ROUTER_EPP_TAG:-main}"
+# The configs use the llm-d.ai API group (EndpointPickerConfig llm-d.ai/v1),
+# available in llm-d-router v1.0.0 and later.
+ROUTER_CHART_VERSION="${ROUTER_CHART_VERSION:-v1.1.0}"
+ROUTER_EPP_TAG="${ROUTER_EPP_TAG:-v1.1.0}"
 ROUTER_EPP_REPOSITORY="${ROUTER_EPP_REPOSITORY:-llm-d/llm-d-router-endpoint-picker}"
 ROUTER_EPP_REGISTRY="${ROUTER_EPP_REGISTRY:-ghcr.io}"
-LLM_D_TAG="${LLM_D_TAG:-v0.10.0}"
+LLM_D_TAG="${LLM_D_TAG:-v1.1.0}"
 SIM_IMAGE="${SIM_IMAGE:-ghcr.io/llm-d/llm-d-inference-sim:latest}"
 SIM_TTFT="${SIM_TTFT:-50ms}"
 SIM_ITL="${SIM_ITL:-20ms}"
@@ -249,10 +247,10 @@ if [ "${ROUTER_CRD_REF}" = "v0" ]; then
 fi
 
 # Async-processor settings for scenario 5
-DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.0.0}"
+DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.1.0}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}}"
 DISPATCHER_CHART="${DISPATCHER_CHART:-oci://ghcr.io/llm-d/charts/llm-d-async}"
-DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.0.0}"
+DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.1.0}"
 
 # --- Inference backend ---
 if [ "${MODE}" = "sim" ]; then

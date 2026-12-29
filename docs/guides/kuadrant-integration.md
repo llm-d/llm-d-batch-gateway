@@ -28,11 +28,11 @@ This doc demonstrates how to integrate batch inference with Kuadrant, GAIE, and 
 
 | Component | Version | Description |
 |-----------|---------|-------------|
-| Istio | v1.28.0 | Service mesh with Gateway API and GAIE support |
+| Istio | v1.29.2 | Service mesh with Gateway API and GAIE support |
 | Kuadrant | 1.3.1 | Gateway policy engine (Authorino + Limitador) |
-| Gateway API | v1.1.0 | Kubernetes Gateway API CRDs |
-| GAIE | v1.3.1 | Gateway API Inference Extension (InferencePool + EPP) |
-| cert-manager | v1.15.3 | TLS certificate management (required by Kuadrant) |
+| Gateway API | v1.7.0 | Kubernetes Gateway API CRDs |
+| GAIE | v1.6.2 | Gateway API Inference Extension (InferencePool + EPP) |
+| cert-manager | v1.20.3 | TLS certificate management (required by Kuadrant) |
 
 ### 1.4 Namespace Layout
 
@@ -51,8 +51,8 @@ This doc demonstrates how to integrate batch inference with Kuadrant, GAIE, and 
 Install the Gateway API and Inference Extension CRDs:
 
 ```bash
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/standard-install.yaml
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.3.1/manifests.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/manifests.yaml
 ```
 
 ### 2.2 Install cert-manager
@@ -64,13 +64,13 @@ helm repo add jetstack https://charts.jetstack.io --force-update
 helm install cert-manager jetstack/cert-manager \
     --namespace cert-manager \
     --create-namespace \
-    --version v1.15.3 \
+    --version v1.20.3 \
     --set crds.enabled=true
 ```
 
 ### 2.3 Install Istio
 
-Follow [Istio Guide](https://istio.io/latest/docs/) to install Istio v1.28.0+ with minimal profile and GAIE support
+Follow [Istio Guide](https://istio.io/latest/docs/) to install Istio v1.29.2+ with minimal profile and GAIE support
 ```bash
 # For Kubernetes
 istioctl install -y \
@@ -213,7 +213,7 @@ Deploy one InferencePool per model via the GAIE Helm chart. The InferencePool na
 
 ```bash
 # Download GAIE chart from GitHub
-GAIE_VERSION=v1.3.1
+GAIE_VERSION=v1.6.2
 curl -sL "https://github.com/kubernetes-sigs/gateway-api-inference-extension/archive/refs/tags/${GAIE_VERSION}.tar.gz" \
     | tar -xz -C /tmp
 GAIE_CHART="/tmp/gateway-api-inference-extension-${GAIE_VERSION#v}/config/charts/inferencepool"
