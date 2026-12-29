@@ -236,17 +236,17 @@ Compare TTFT p99 during burst phases across scenarios:
 | `SCENARIO` | Yes | — | Scenario number (0-5) |
 | `LLM_D_REPO` | No | — | Path to llm-d checkout (overrides downloading from tag) |
 | `ROUTER_REPO` | No | — | Path to llm-d-router checkout (overrides OCI chart). |
-| `ROUTER_CHART_VERSION` | No | `v0` | OCI chart version for llm-d-router. `v0` is built from router main; use `v1.0.0` once it is released |
-| `LLM_D_TAG` | No | `v0.10.0` | Git tag for llm-d guide values (used in OCI mode) |
+| `ROUTER_CHART_VERSION` | No | `v1.1.0` | OCI chart version for llm-d-router |
+| `LLM_D_TAG` | No | `v1.1.0` | Git tag for llm-d guide values (used in OCI mode) |
 | `NAMESPACE` | No | `batch-bench-s${SCENARIO}` | Override namespace |
 | `MODEL` | No | `Qwen/Qwen3-8B` | Model to serve |
 | `MODEL_REVISION` | No | — | HuggingFace model revision/commit-sha to pin for reproducibility |
 | `GUIDE_NAME` | No | `optimized-baseline` | Inference pool name |
 | `BG_IMAGE_REPO` | No | — | Batch-gateway image repo override |
 | `BG_IMAGE_TAG` | No | — | Batch-gateway image tag override |
-| `DISPATCHER_VERSION` | No | `v1.0.0` | llm-d-async image version (scenario 5) |
+| `DISPATCHER_VERSION` | No | `v1.1.0` | llm-d-async image version (scenario 5) |
 | `DISPATCHER_CHART` | No | OCI chart | Async-processor Helm chart reference |
-| `DISPATCHER_CHART_VERSION` | No | `v1.0.0` | llm-d-async chart version |
+| `DISPATCHER_CHART_VERSION` | No | `v1.1.0` | llm-d-async chart version |
 
 ## Directory Structure
 

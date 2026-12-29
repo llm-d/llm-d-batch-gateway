@@ -175,7 +175,7 @@ export BATCH_PROXY_TOKEN=${BATCH_PROXY_TOKEN:-$(head -c 32 /dev/urandom | od -An
 export CERT_MANAGER_VERSION=v1.20.3
 export KUADRANT_VERSION=1.3.1
 export ISTIO_VERSION=1.29.2
-export LLMD_VERSION=v0.8.1
+export LLMD_VERSION=v1.1.0
 export LLMD_GIT_DIR="/tmp/llm-d-${LLMD_VERSION}"
 
 # llm-d model
@@ -189,7 +189,7 @@ export BATCH_FLOW_CONTROL_OBJECTIVE=batch-sheddable
 
 # Async dispatcher (optional — set ENABLE_DISPATCHER=true to use)
 export ENABLE_DISPATCHER=false
-export DISPATCHER_VERSION=v1.0.0
+export DISPATCHER_VERSION=v1.1.0
 ```
 
 > **Note**: `GAIE_VERSION`, `ROUTER_CHART_VERSION`, and `ROUTER_GATEWAY_CHART` are automatically sourced from the llm-d repo's `guides/env.sh` after cloning (see step 3.2). You do not need to set them manually.
@@ -1066,11 +1066,11 @@ kubectl rollout status deployment/${PROMETHEUS_NAME} -n ${LLM_NAMESPACE} --timeo
 <details>
 <summary>Deploy async-processor</summary>
 
-> Do not set `result_queue_name` inside `transportConfig.queues`. Batch Processor replicas provide their own result destinations on each request; a static per-queue value overrides that routing in llm-d Async v1.0.0. When upgrading, remove the per-queue override and wait for the Async Processor rollout to complete before upgrading the Batch Processors. Reversing this order strands results even with one Processor replica.
+> Do not set `result_queue_name` inside `transportConfig.queues`. Batch Processor replicas provide their own result destinations on each request; a static per-queue value overrides that routing in llm-d Async v1.0.0 and earlier. When upgrading, remove the per-queue override and wait for the Async Processor rollout to complete before upgrading the Batch Processors. Reversing this order strands results even with one Processor replica.
 
 ```bash
 DISPATCHER_RELEASE=dispatcher
-DISPATCHER_VERSION=${DISPATCHER_VERSION:-v1.0.0}
+DISPATCHER_VERSION=${DISPATCHER_VERSION:-v1.1.0}
 DISPATCHER_IMAGE="ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}"
 DISPATCHER_CHART="oci://ghcr.io/llm-d/charts/llm-d-async"
 

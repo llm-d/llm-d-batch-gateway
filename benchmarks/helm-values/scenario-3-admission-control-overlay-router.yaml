@@ -1,7 +1,6 @@
 # Admission control overlay for llm-d Router.
 #
-# Needs llm-d-router main (chart v0) until the 1.0.0 release: EndpointPickerConfig
-# llm-d.ai/v1 is not in released charts yet. Values use the router.epp.* format.
+# Requires llm-d-router v1.0.0 or later. Values use the router.epp.* format.
 #
 # Applied in scenario 3 to enable saturation-based admission control:
 #   - Flow control feature gate is OFF (no priority dispatch ordering)

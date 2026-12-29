@@ -158,7 +158,7 @@ Use that only on **ephemeral or dedicated** demo clusters. See [issue #309](http
 | `GATEWAY_LOCAL_PORT` | `8080` | Port-forward local port |
 | `BATCH_INTERNAL_GATEWAY_NAME` | `batch-internal-gateway` | Internal Gateway resource name |
 | `BATCH_INTERNAL_GATEWAY_NAMESPACE` | `${GATEWAY_NAMESPACE}` | Internal Gateway namespace |
-| `LLMD_VERSION` | `v0.8.1` | llm-d git ref to install |
+| `LLMD_VERSION` | `v1.1.0` | llm-d git ref to install |
 | `LLMD_RELEASE_POSTFIX` | `llmd` | Helm release postfix |
 | `MODEL_NAME` | `random` | Model name for routing |
 | `CERT_MANAGER_VERSION` | `v1.20.3` | cert-manager Helm chart version |
@@ -168,5 +168,5 @@ Use that only on **ephemeral or dedicated** demo clusters. See [issue #309](http
 | `ENABLE_FLOW_CONTROL` | `true` | Enable Router EPP priority-based flow control |
 | `BATCH_FLOW_CONTROL_OBJECTIVE` | `batch-sheddable` | InferenceObjective name for batch requests (priority -1) |
 | `ENABLE_DISPATCHER` | `false` | Use normal HTTP sync dispatch by default; set `true` to deploy llm-d-async and Prometheus for async dispatch |
-| `DISPATCHER_VERSION` | `v1.0.0` | llm-d-async version (image tag and chart version) |
+| `DISPATCHER_VERSION` | `v1.1.0` | llm-d-async version (image tag and chart version) |
 | `UNINSTALL_ALL` | `0` | Set to `1` to remove Kuadrant, Istio, cert-manager, CRDs (ephemeral clusters only) |

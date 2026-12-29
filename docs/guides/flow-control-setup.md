@@ -40,7 +40,7 @@ For full details, see the [llm-d Router flow-control guide](https://github.com/l
 
 ### EndpointPickerConfig
 
-`llm-d.ai/v1` is only available on llm-d-router main until the 1.0.0 release.
+`llm-d.ai/v1` is available in llm-d-router v1.0.0 and later.
 
 ```yaml
 apiVersion: llm-d.ai/v1
