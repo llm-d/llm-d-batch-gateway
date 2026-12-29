@@ -11,8 +11,8 @@
 
 ## Checklist
 
-- [ ] Commits are signed off (`git commit -s`) per [DCO](PR_SIGNOFF.md)
-- [ ] Code follows project [contributing guidelines](CONTRIBUTING.md)
+- [ ] Commits are signed off (`git commit -s`) per [DCO](../PR_SIGNOFF.md)
+- [ ] Code follows project [contributing guidelines](../CONTRIBUTING.md)
 - [ ] CI checks pass (`make ci`)
 - [ ] E2E tests pass (`make test-e2e`)
 

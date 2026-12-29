@@ -16,6 +16,12 @@ OWNERS
 # IDE and editor files
 .vscode
 .idea
+.claude/
+.cursor/
+.codegraph/
+.venv/
+__pycache__/
+*.pyc
 *.swp
 *.swo
 *~
@@ -40,6 +46,9 @@ coverage.html
 
 # Scripts (only if not needed for runtime)
 scripts/
+
+# Benchmarks (not needed in the container image)
+benchmarks/
 
 # Helm charts (not needed in container)
 charts/
