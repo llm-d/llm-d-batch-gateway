@@ -90,10 +90,9 @@ UPGRADE_FROM_VERSION="${UPGRADE_FROM_VERSION:-}"
 MEDIA_ECHO_IMAGE="${MEDIA_ECHO_IMAGE:-localhost/batch-gateway-mediaecho:dev}"
 # EPP comes from the llm-d-router standalone chart. The InferencePool CRD comes
 # from GAIE; InferenceObjective and InferenceModelRewrite CRDs come from
-# llm-d-router. Chart "v0" is built from router main (llm-d.ai/v1 is only there
-# until the 1.0.0 release). TODO: switch to v1.0.0 once it is released.
+# llm-d-router. Chart v1.1.0 is the current aligned release.
 ROUTER_REPO="${ROUTER_REPO:-}"
-ROUTER_CHART_VERSION="${ROUTER_CHART_VERSION:-v0}"
+ROUTER_CHART_VERSION="${ROUTER_CHART_VERSION:-v1.1.0}"
 ROUTER_CRD_REF="${ROUTER_CHART_VERSION}"
 if [ "${ROUTER_CRD_REF}" = "v0" ]; then
     ROUTER_CRD_REF="main"
@@ -344,7 +343,9 @@ create_secret() {
         exchange_svc="${REDIS_RELEASE}-valkey-primary"
     fi
     local redis_url="redis://${exchange_svc}.${NAMESPACE}.svc.cluster.local:6379/0"
-    local postgresql_url="postgresql://postgres:${POSTGRESQL_PASSWORD}@${POSTGRESQL_RELEASE}.${NAMESPACE}.svc.cluster.local:5432/postgres"
+    # The dev cluster installs PostgreSQL without TLS, so the SQL dispatcher
+    # must not try to upgrade the connection under its TLS 1.3 default.
+    local postgresql_url="postgresql://postgres:${POSTGRESQL_PASSWORD}@${POSTGRESQL_RELEASE}.${NAMESPACE}.svc.cluster.local:5432/postgres?sslmode=disable"
 
     kubectl create secret generic "${APP_SECRET_NAME}" \
         --namespace "${NAMESPACE}" \

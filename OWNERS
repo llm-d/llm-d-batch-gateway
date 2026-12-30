@@ -4,7 +4,7 @@
 reviewers:
   - acardace
   - aneeshkp
-  - lioraron
+  - evacchi
   - madhugoutham
   - wseaton
   - zdtsw
@@ -13,9 +13,13 @@ reviewers:
 approvers:
   - acardace
   - aneeshkp
+  - evacchi
+  - wseaton
+  - zdtsw
+
+# List of usernames who previously approved code
+emeritus_approvers:
   - j-mok-dev
   - lioraron
   - vishbhat
-  - wseaton
   - yizhaodev
-  - zdtsw

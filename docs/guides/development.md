@@ -1,6 +1,6 @@
 # Development
 
-This guide walks through deploying both the **batch-gateway-apiserver** and **batch-gateway-processor** in a Kind(Kubernetes in Docker) cluster for local development and testing.
+This guide walks through deploying the **batch-gateway-apiserver**, **batch-gateway-processor**, and **batch-gateway-gc** in a Kind(Kubernetes in Docker) cluster for local development and testing.
 
 ## Prerequisites
 
@@ -35,7 +35,7 @@ $ kubectl get nodes
 
 ## 2. Build Container Images
 
-From the repository root, build both images. The Makefile auto-detects Docker or Podman.
+From the repository root, build all three images. The Makefile auto-detects Docker or Podman.
 
 ```bash
 $ make image-build
@@ -51,6 +51,7 @@ This produces:
 
 - `ghcr.io/llm-d/batch-gateway-apiserver:0.0.1`
 - `ghcr.io/llm-d/batch-gateway-processor:0.0.1`
+- `ghcr.io/llm-d/batch-gateway-gc:0.0.1`
 
 To use a different tag:
 
@@ -70,6 +71,9 @@ $ kind load docker-image ghcr.io/llm-d/batch-gateway-apiserver:0.0.1 --name batc
 
 # load processor image
 $ kind load docker-image ghcr.io/llm-d/batch-gateway-processor:0.0.1 --name batch-gateway-dev
+
+# load garbage collector image
+$ kind load docker-image ghcr.io/llm-d/batch-gateway-gc:0.0.1 --name batch-gateway-dev
 ```
 
 ### Podman
@@ -80,25 +84,28 @@ If `kind load docker-image` does not work with your Podman setup (e.g. no Docker
 # save images to tar
 $ podman save -o /tmp/apiserver.tar ghcr.io/llm-d/batch-gateway-apiserver:0.0.1
 $ podman save -o /tmp/processor.tar ghcr.io/llm-d/batch-gateway-processor:0.0.1
+$ podman save -o /tmp/gc.tar ghcr.io/llm-d/batch-gateway-gc:0.0.1
 
 # load into Kind
 $ kind load image-archive /tmp/apiserver.tar --name batch-gateway-dev
 $ kind load image-archive /tmp/processor.tar --name batch-gateway-dev
+$ kind load image-archive /tmp/gc.tar --name batch-gateway-dev
 ```
 
 If you built with a custom tag (e.g. `dev`), use that tag in both `make image-build` and the load commands above.
 
 ## 4. Deploy with Helm
 
-The chart defaults to **apiserver only**. To run both apiserver and processor using the images loaded in #3, override the values.
+The chart deploys the API server, processor, and garbage collector by default.
 
 ```bash
 $ helm install batch-gateway ./charts/batch-gateway \
     --set apiserver.image.pullPolicy=IfNotPresent \
     --set apiserver.image.tag=0.0.1 \
-    --set processor.enabled=true \
     --set processor.image.pullPolicy=IfNotPresent \
     --set processor.image.tag=0.0.1 \
+    --set gc.image.pullPolicy=IfNotPresent \
+    --set gc.image.tag=0.0.1 \
     --namespace default
 ```
 
@@ -113,6 +120,7 @@ to add a migration.
 # Pods
 $ kubectl get pods -l app.kubernetes.io/name=batch-gateway-apiserver
 $ kubectl get pods -l app.kubernetes.io/name=batch-gateway-processor
+$ kubectl get pods -l app.kubernetes.io/name=batch-gateway-gc
 
 # Services
 $ kubectl get svc -l app.kubernetes.io/instance=batch-gateway
@@ -141,12 +149,15 @@ $ make image-build
 # load images with docker
 $ kind load docker-image ghcr.io/llm-d/batch-gateway-apiserver:0.0.1 --name batch-gateway-dev
 $ kind load docker-image ghcr.io/llm-d/batch-gateway-processor:0.0.1 --name batch-gateway-dev
+$ kind load docker-image ghcr.io/llm-d/batch-gateway-gc:0.0.1 --name batch-gateway-dev
 
 # load images with podman
 $ podman save -o /tmp/apiserver.tar ghcr.io/llm-d/batch-gateway-apiserver:0.0.1
 $ podman save -o /tmp/processor.tar ghcr.io/llm-d/batch-gateway-processor:0.0.1
+$ podman save -o /tmp/gc.tar ghcr.io/llm-d/batch-gateway-gc:0.0.1
 $ kind load image-archive /tmp/apiserver.tar --name batch-gateway-dev
 $ kind load image-archive /tmp/processor.tar --name batch-gateway-dev
+$ kind load image-archive /tmp/gc.tar --name batch-gateway-dev
 
 # reload deployment
 $ kubectl rollout restart deployment -l app.kubernetes.io/instance=batch-gateway
@@ -161,4 +172,3 @@ $ helm uninstall batch-gateway
 # deletes the Kind cluster
 $ kind delete cluster --name batch-gateway-dev
 ```
-<!-- TODO: Update the file to add any additional setup if required for batch processor -->

@@ -36,7 +36,7 @@ BATCH_INTERNAL_GATEWAY_NAME="${BATCH_INTERNAL_GATEWAY_NAME:-batch-internal-gatew
 BATCH_INTERNAL_GATEWAY_NAMESPACE="${BATCH_INTERNAL_GATEWAY_NAMESPACE:-${GATEWAY_NAMESPACE}}"
 GATEWAY_LOCAL_PORT="${GATEWAY_LOCAL_PORT:-8080}"
 
-LLMD_VERSION="${LLMD_VERSION:-v0.8.1}"
+LLMD_VERSION="${LLMD_VERSION:-v1.1.0}"
 LLMD_GIT_DIR="/tmp/llm-d-${LLMD_VERSION}"
 LLMD_RELEASE_POSTFIX="${LLMD_RELEASE_POSTFIX:-llmd}"
 
@@ -62,10 +62,10 @@ BATCH_FLOW_CONTROL_OBJECTIVE="${BATCH_FLOW_CONTROL_OBJECTIVE:-batch-sheddable}"
 
 # Async dispatcher (llm-d-async) — ENABLE_DISPATCHER is set in common.sh
 DISPATCHER_RELEASE="${DISPATCHER_RELEASE:-dispatcher}"
-DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.0.0}"
+DISPATCHER_VERSION="${DISPATCHER_VERSION:-v1.1.0}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE:-ghcr.io/llm-d/llm-d-async:${DISPATCHER_VERSION}}"
 DISPATCHER_CHART="${DISPATCHER_CHART:-oci://ghcr.io/llm-d/charts/llm-d-async}"
-DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.0.0}"
+DISPATCHER_CHART_VERSION="${DISPATCHER_CHART_VERSION:-v1.1.0}"
 
 # ── Infrastructure ────────────────────────────────────────────────────────────
 
@@ -1403,12 +1403,12 @@ usage() {
     echo "  ENABLE_FLOW_CONTROL   Enable Router EPP flow control (default: true)"
     echo "  BATCH_FLOW_CONTROL_OBJECTIVE InferenceObjective name for batch (default: batch-sheddable)"
     echo "  ENABLE_DISPATCHER      Use normal HTTP sync by default (false); true opts into async dispatch"
-    echo "  DISPATCHER_VERSION     llm-d-async version (default: v1.0.0)"
+    echo "  DISPATCHER_VERSION     llm-d-async version (default: v1.1.0)"
     echo "  UNINSTALL_ALL          Set to 1 to also remove Kuadrant/Istio/cert-manager and CRDs (ephemeral clusters only)"
     echo ""
     echo "Examples:"
     echo "  $0 install"
-    echo "  MODEL_NAME=my-model LLMD_VERSION=v0.8.1 $0 install"
+    echo "  MODEL_NAME=my-model LLMD_VERSION=v1.1.0 $0 install"
     echo "  ENABLE_DISPATCHER=true $0 install"
     exit "${1:-0}"
 }
