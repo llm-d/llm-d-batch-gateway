@@ -3,8 +3,8 @@ module github.com/llm-d/llm-d-batch-gateway/test/e2e
 go 1.27.5
 
 require (
-	github.com/llm-d/llm-d-async/api v1.1.0
-	github.com/llm-d/llm-d-async/producer v1.1.0
+	github.com/llm-d/llm-d-async/api v1.2.0
+	github.com/llm-d/llm-d-async/producer v1.2.0
 	github.com/openai/openai-go/v3 v3.24.0
 	github.com/redis/go-redis/v9 v9.24.1
 	gopkg.in/yaml.v3 v3.0.1
