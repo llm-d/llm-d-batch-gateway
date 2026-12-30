@@ -314,6 +314,7 @@ func doTestCreateFileLargeUploadDoesNotUseSystemTempDir(t *testing.T) {
 }
 
 type recordingFileClient struct {
+	fsapi.BatchFilesClient
 	published bool
 	aborted   bool
 	openErr   error

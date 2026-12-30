@@ -64,8 +64,8 @@ type recoveryResult struct {
 // the processor identity is preserved across restarts).
 //
 // The claim bumps the fencing epoch and the recovery attempt counter of each
-// job in one atomic UPDATE. recoverJob re-reads the row afterwards, so recovery
-// writes at the new epoch and a zombie holding the previous one is fenced out.
+// job in one atomic UPDATE. Every subsequent read must match that claim,
+// including a retry after a conflicting write.
 //
 // Resumable rows are handed back to the queue (recoverResumableOwned) instead
 // of recovered in place: the polling loop's unified dequeue re-claims them
@@ -93,6 +93,7 @@ func (p *Processor) recoverOwnedJobs(ctx context.Context) error {
 
 	for _, task := range tasks {
 		grp.Go(func() error {
+			task.ProcessorID = p.processorID
 			jlogger := logger.WithValues("jobId", task.ID, "recoveryAttempts", task.RecoveryAttempts)
 			jctx := logr.NewContext(ctx, jlogger)
 			if task.Resumable {
@@ -102,13 +103,7 @@ func (p *Processor) recoverOwnedJobs(ctx context.Context) error {
 				}
 				return nil
 			}
-			if task.RecoveryAttempts > maxRecoveryAttempts {
-				if failErr := p.recoverExhausted(jctx, task.ID); failErr != nil {
-					jlogger.Error(failErr, "Startup recovery: failed to fail job past its recovery budget")
-				}
-				return nil
-			}
-			if recoverErr := p.recoverJob(jctx, task.ID); recoverErr != nil {
+			if recoverErr := p.recoverClaimedJob(jctx, task); recoverErr != nil {
 				jlogger.Error(recoverErr, "Startup recovery: failed to recover owned job")
 			}
 			return nil
@@ -145,10 +140,13 @@ func (p *Processor) recoverResumableOwned(ctx context.Context, task *db.BatchJob
 		p.cleanupStaleJobDir(ctx, task.ID)
 		return nil
 	}
+	if p.bindClaim(ctx, task, dbItem) == nil {
+		return nil
+	}
 	// The claim at startup already counted this restart against the
 	// recovery budget (PQClaimOwned), so the requeue must not add a second
 	// attempt: one restart costs one attempt, not two.
-	if err := p.resumable.RequeueResumableOrphan(ctx, task.ID, dbItem.ProcessorID, dbItem.Epoch, false, false); err != nil {
+	if err := p.resumable.RequeueResumableOrphan(ctx, task.ID, p.processorID, task.Epoch, false, false); err != nil {
 		return fmt.Errorf("requeue resumable job: %w", err)
 	}
 	metrics.RecordStartupRecovery(string(p.getJobStatus(dbItem)), recoveryActionReEnqueue)
@@ -156,28 +154,14 @@ func (p *Processor) recoverResumableOwned(ctx context.Context, task *db.BatchJob
 	return nil
 }
 
-// recoverExhausted fails a job whose recovery budget is spent.
-func (p *Processor) recoverExhausted(ctx context.Context, jobID string) error {
-	dbItem, err := p.poller.fetchJobItemByID(ctx, jobID)
-	if err != nil {
-		return err
-	}
-	if dbItem == nil {
-		return nil
-	}
-	jobInfo, _ := batch_utils.FromDBItemToJobInfoObject(dbItem)
-	logr.FromContextOrDiscard(ctx).Info("Startup recovery: recovery budget exhausted, failing job")
-	return p.recoverWithFailed(ctx, dbItem, fmt.Errorf("recovery attempts exhausted after %d", maxRecoveryAttempts), nil, jobInfo)
-}
-
-func (p *Processor) recoverJob(ctx context.Context, jobID string) error {
-	err := p.recoverJobOnce(ctx, jobID, false)
+func (p *Processor) recoverClaimedJob(ctx context.Context, task *db.BatchJobPriority) error {
+	err := p.recoverJobOnce(ctx, task)
 	if !errors.Is(err, db.ErrConflict) {
 		return err
 	}
 
-	logr.FromContextOrDiscard(ctx).Info("Startup recovery: state changed during recovery, retrying", "jobId", jobID)
-	return p.recoverJobOnce(ctx, jobID, true)
+	logr.FromContextOrDiscard(ctx).Info("Startup recovery: state changed during recovery, retrying", "jobId", task.ID)
+	return p.recoverJobOnce(ctx, task)
 }
 
 // recoverJobOnce is the single routing point for one startup recovery attempt.
@@ -185,10 +169,10 @@ func (p *Processor) recoverJob(ctx context.Context, jobID string) error {
 // (*recoveryResult, error) on failure — where the result may be non-nil
 // (carrying partial file IDs for fallback) or nil when no partial state was
 // created. It handles fallback, cleanup, and metrics recording uniformly.
-func (p *Processor) recoverJobOnce(ctx context.Context, jobID string, isRetry bool) error {
+func (p *Processor) recoverJobOnce(ctx context.Context, task *db.BatchJobPriority) error {
 	logger := logr.FromContextOrDiscard(ctx)
 
-	dbItem, err := p.poller.fetchJobItemByID(ctx, jobID)
+	dbItem, err := p.poller.fetchJobItemByID(ctx, task.ID)
 	// DB unreachable — can't read status or mark as failed. Leave workdir on disk so the
 	// next container restart retries. If the pod is evicted (emptyDir destroyed), this job
 	// becomes an orphan that only an external entity can detect.
@@ -202,7 +186,12 @@ func (p *Processor) recoverJobOnce(ctx context.Context, jobID string, isRetry bo
 	if dbItem == nil {
 		logger.Info("Startup recovery: job not found in DB, cleaning up stale directory")
 		metrics.RecordStartupRecovery(string(recoveryUnknownStatus), recoveryActionCleanedUp)
-		p.cleanupStaleJobDir(ctx, jobID)
+		p.cleanupStaleJobDir(ctx, task.ID)
+		return nil
+	}
+	dbItem = p.bindClaim(ctx, task, dbItem)
+	if dbItem == nil {
+		metrics.RecordStartupRecovery(string(recoveryUnknownStatus), recoveryActionCleanedUp)
 		return nil
 	}
 
@@ -213,13 +202,10 @@ func (p *Processor) recoverJobOnce(ctx context.Context, jobID string, isRetry bo
 	}
 
 	status := jobInfo.BatchJob.Status
-	// A conflict can mean the handoff succeeded but its verification read failed.
-	if isRetry && !status.IsTerminal() && p.processorID != "" && dbItem.ProcessorID != p.processorID {
-		logger.Info("Startup recovery: batch no longer owned by this processor, cleaning up local artifacts",
-			"status", string(status), "owner", dbItem.ProcessorID)
-		metrics.RecordStartupRecovery(string(status), recoveryActionCleanedUp)
-		p.cleanupJobArtifacts(ctx, dbItem.ID, dbItem.TenantID)
-		return nil
+	if task.RecoveryAttempts > maxRecoveryAttempts && !status.IsTerminal() {
+		logger.Info("Startup recovery: recovery budget exhausted, failing job")
+		cause := fmt.Errorf("recovery attempts exhausted after %d", maxRecoveryAttempts)
+		return p.recoverWithFailed(ctx, dbItem, cause, nil, jobInfo)
 	}
 	logger.V(logging.INFO).Info("Startup recovery: recovering job", "status", string(status))
 
@@ -341,6 +327,7 @@ func (p *Processor) recoverExpired(ctx context.Context, dbItem *db.BatchItem, jo
 			counts: counts,
 		}, fmt.Errorf("failed to update expired status: %w", err)
 	}
+	p.purgeResultObjects(ctx, dbItem.ID, dbItem.TenantID)
 
 	return &recoveryResult{
 		action:      recoveryActionExpired,
@@ -510,6 +497,7 @@ func (p *Processor) recoverWithFailed(ctx context.Context, dbItem *db.BatchItem,
 		return err
 	}
 
+	p.purgeResultObjects(ctx, dbItem.ID, dbItem.TenantID)
 	p.cleanupJobArtifacts(ctx, dbItem.ID, dbItem.TenantID)
 	recordE2ELatency(jobInfo, metrics.E2EStatusFailed)
 	metrics.RecordStartupRecovery(string(p.getJobStatus(dbItem)), recoveryActionFailed)

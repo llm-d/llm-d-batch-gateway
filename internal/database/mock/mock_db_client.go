@@ -196,6 +196,15 @@ func (m *MockDBClient[T, Q]) DBUpdate(ctx context.Context, item *T, expectedStat
 				reflect.ValueOf(item).Elem().FieldByName("Resumable").SetBool(existingResumable.Bool())
 			}
 		}
+
+		// Status-only writes leave the batch's tenant and retention policy
+		// unchanged in PostgreSQL. GC needs both to identify result objects.
+		if prev, ok := any(existingItem).(*api.BatchItem); ok {
+			next := *item
+			batch := any(&next).(*api.BatchItem)
+			batch.TenantID, batch.Expiry = prev.TenantID, prev.Expiry
+			item = &next
+		}
 	}
 
 	m.items.Store(id, item)

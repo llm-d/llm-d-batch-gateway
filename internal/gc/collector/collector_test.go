@@ -18,6 +18,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,7 +31,10 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
 	fsapi "github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
+	"github.com/llm-d/llm-d-batch-gateway/internal/files_store/retryclient"
+	"github.com/llm-d/llm-d-batch-gateway/internal/files_store/tracing"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
+	"github.com/llm-d/llm-d-batch-gateway/internal/util/retry"
 )
 
 // errorBatchDBClient wraps a batch MockDBClient and injects errors.
@@ -250,6 +254,140 @@ func TestCollector_Run_PurgesResumableResultPrefixBeforeRowDelete(t *testing.T) 
 	if _, _, err := filesClient.Retrieve(ctx, "results/other-job/req-1.jsonl", folderName); err != nil {
 		t.Errorf("Expected other job's result objects to survive: %v", err)
 	}
+}
+
+func TestCollector_ResultCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		purge        bool
+	}{
+		{"crash_after_commit", "completed", true},
+		{"gc_dry_run_does_not_delete", "failed", true},
+		{"cancelled", "cancelled", true},
+		{"expired", "expired", true},
+		{"gc_preserves_non_terminal_batch_results", "in_progress", false},
+		{"validating", "validating", false},
+		{"finalizing", "finalizing", false},
+		{"cancelling", "cancelling", false},
+		{"unknown", "future", false},
+		{"malformed", "", false},
+		{"wrong_tenant", "completed", false},
+		{"missing", "", false},
+		{"lookup_error", "failed", false},
+		{"expired_active", "in_progress", false},
+		{"retry_retained", "failed", true},
+		{"retry_expired", "failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			rows := newTestBatchDBClient()
+			job := createTestJob("batch_test", 0)
+			job.TenantID = "tenant"
+			job.Status = []byte(fmt.Sprintf(`{"status":%q}`, tc.status))
+			switch tc.name {
+			case "malformed":
+				job.Status = []byte("{")
+			case "wrong_tenant":
+				job.TenantID = "other"
+			case "expired_active", "retry_expired":
+				job.Expiry = time.Now().Unix() - 10
+			}
+			if tc.name != "missing" {
+				if err := rows.DBStore(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := newTestFilesClient(t.TempDir())
+			folder, _ := ucom.GetFolderNameByTenantID("tenant")
+			key := "results/" + job.ID + "/request.jsonl"
+			storeResult(t, store, folder, key)
+			checkResult := func(present bool) {
+				t.Helper()
+				objects, err := store.List(ctx, folder+"/results/"+job.ID)
+				if err != nil || (len(objects) > 0) != present {
+					t.Fatalf("expected present=%t, objects=%v, err=%v", present, objects, err)
+				}
+			}
+			gc := NewGarbageCollector(rows, newTestFileDBClient(), store,
+				tc.name == "gc_dry_run_does_not_delete", defaultInterval, defaultMaxConcurrency, nil)
+			if tc.name == "lookup_error" {
+				gc.batchDBClient = &errorBatchDBClient{BatchDBClient: rows, getErr: errors.New("unavailable")}
+			}
+			if gc.dryRun {
+				gc.run(ctx)
+				checkResult(true)
+				gc.dryRun = false
+			}
+			if strings.HasPrefix(tc.name, "retry_") {
+				// A status-only update must preserve both tenant and expiry.
+				update := &api.BatchItem{BaseIndexes: api.BaseIndexes{ID: job.ID}, BaseContents: job.BaseContents}
+				if err := rows.DBUpdate(ctx, update, nil); err != nil {
+					t.Fatal(err)
+				}
+				gc.filesClient = failedPurge{store}
+				if r := gc.run(ctx); r.BatchesFailed != 1 || r.BatchesDeleted != 0 || len(dbGetAllBatch(ctx, rows)) != 1 {
+					t.Fatalf("failed purge: %+v", r)
+				}
+				checkResult(true)
+				gc.filesClient = store
+			}
+			deleted := 0
+			if tc.name == "retry_expired" {
+				deleted = 1
+			}
+			r := gc.run(ctx)
+			if r.BatchesDeleted != deleted || (tc.name != "missing" && len(dbGetAllBatch(ctx, rows)) != 1-deleted) {
+				t.Errorf("unexpected row deletion: %+v", r)
+			}
+			checkResult(!tc.purge)
+		})
+	}
+}
+
+func storeResult(t *testing.T, store fsapi.BatchFilesClient, folder, key string) {
+	t.Helper()
+	if _, err := store.Store(t.Context(), key, folder, 0, 0, strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollector_ResultCleanupPages(t *testing.T) {
+	rows := newTestBatchDBClient()
+	lookedUp := 0
+	rows.QueryFilter = func(_ *api.BatchItem, q *api.BatchQuery) bool {
+		if len(q.IDs) == 0 || len(q.IDs) > pageSize {
+			t.Fatalf("unexpected lookup of %d IDs", len(q.IDs))
+		}
+		lookedUp++
+		return true
+	}
+	store := newTestFilesClient(t.TempDir())
+	folder, _ := ucom.GetFolderNameByTenantID("tenant")
+	const pending = pageSize + 1
+	for i := range pending * 2 {
+		job := createTestJob(fmt.Sprintf("batch_%d", i), 0)
+		job.TenantID = "tenant"
+		job.Status = []byte(`{"status":"completed"}`)
+		if err := rows.DBStore(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+		if i < pending {
+			storeResult(t, store, folder, "results/"+job.ID+"/request.jsonl")
+		}
+	}
+	wrapped := retryclient.New(tracing.Wrap(store, "mock"), retry.Config{}, ucom.ComponentGC)
+	gc := NewGarbageCollector(rows, newTestFileDBClient(), wrapped, false, defaultInterval, defaultMaxConcurrency, nil)
+	for i := range 2 {
+		if r := gc.run(t.Context()); r.BatchesDeleted != 0 || r.BatchesFailed != 0 || lookedUp != pending {
+			t.Fatalf("cycle %d: %+v, cumulative lookups %d, want %d", i, r, lookedUp, pending)
+		}
+	}
+}
+
+type failedPurge struct{ fsapi.BatchFilesClient }
+
+func (failedPurge) DeletePrefix(context.Context, string, string) (int, error) {
+	return 0, errors.New("storage unavailable")
 }
 
 func TestCollector_Run_SkipsNonExpiredJobs(t *testing.T) {

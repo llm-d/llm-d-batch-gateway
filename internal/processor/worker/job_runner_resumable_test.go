@@ -40,6 +40,7 @@ import (
 	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
 	filesapi "github.com/llm-d/llm-d-batch-gateway/internal/files_store/api"
 	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
+	"github.com/llm-d/llm-d-batch-gateway/internal/gc/collector"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/batchctx"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/config"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/metrics"
@@ -249,11 +250,16 @@ func setupDurableJob(t *testing.T, jobID string, models []string) *durableJobEnv
 
 func (e *durableJobEnv) runJob(t *testing.T) {
 	t.Helper()
+	e.runJobWithContext(t, testLoggerCtx(t))
+}
+
+func (e *durableJobEnv) runJobWithContext(t *testing.T, ctx context.Context) {
+	t.Helper()
 	if !e.p.acquire(context.Background()) {
 		t.Fatalf("expected token acquire before runJob")
 	}
 	e.p.wg.Add(1)
-	e.p.runJob(testLoggerCtx(t), &jobExecutionParams{
+	e.p.runJob(ctx, &jobExecutionParams{
 		updater: NewStatusUpdater(e.dbClient),
 		jobItem: e.jobItem,
 		jobInfo: e.jobInfo,
@@ -2483,5 +2489,138 @@ func TestRunJob_Resumable_ResumeWithRejectedEntries(t *testing.T) {
 	// already terminal.
 	if got := env.asyncClient.submitCount(); got != 1 {
 		t.Fatalf("submitted requests = %d, want 1", got)
+	}
+}
+
+type activationFault struct {
+	db.ResumableStore
+	fail func() error
+}
+
+func (f activationFault) ActivateResumableBatch(context.Context, *db.ResumableActivation) error {
+	return f.fail()
+}
+
+type purgeProbe struct {
+	filesapi.BatchFilesClient
+	calls       int
+	failFirst   bool
+	beforeFirst func(context.Context)
+}
+
+func (s *purgeProbe) DeletePrefix(ctx context.Context, folder, prefix string) (int, error) {
+	s.calls++
+	if s.calls == 1 {
+		s.beforeFirst(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if s.failFirst && s.calls == 1 {
+		return 0, errors.New("purge unavailable")
+	}
+	return s.BatchFilesClient.DeletePrefix(ctx, folder, prefix)
+}
+
+func TestRunJob_ResultCleanup(t *testing.T) {
+	const id = "batch_cleanup"
+	for _, tc := range []struct {
+		name      string
+		want      openai.BatchStatus
+		failPurge bool
+	}{
+		{"activation_fails", openai.BatchStatusFailed, false},
+		{"activation_fails_after_shutdown", openai.BatchStatusFailed, false},
+		{"activation_and_purge_fail", openai.BatchStatusFailed, true},
+		{"rejected_write_fails", openai.BatchStatusFailed, false},
+		{"activation_conflict_preserves_other_owner_results", openai.BatchStatusValidating, false},
+		{"failed_write_conflict_preserves_other_owner_results", openai.BatchStatusValidating, false},
+		{"finalizer_purge_fails", openai.BatchStatusCompleted, true},
+		{"control_no_fault", openai.BatchStatusCompleted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupDurableJob(t, id, []string{"missing-model", "missing-model"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			folder, _ := ucom.GetFolderNameByTenantID(env.jobInfo.TenantID)
+			probe := &purgeProbe{BatchFilesClient: env.filesClient, failFirst: tc.failPurge}
+			probe.beforeFirst = func(purgeCtx context.Context) {
+				if _, ok := purgeCtx.Deadline(); !ok {
+					t.Error("unbounded purge context")
+				}
+				assertJobStatus(t, env.dbClient, id, tc.want)
+			}
+			env.p.files.storage = probe
+			check := func(stage string, want int) {
+				t.Helper()
+				objs, err := env.filesClient.List(t.Context(), folder+"/results/"+id)
+				if err != nil || len(objs) != want {
+					t.Fatalf("%s: %d result objects, want %d (err=%v)", stage, len(objs), want, err)
+				}
+			}
+			// The mock row must reflect whether activation commits.
+			env.jobItem.Resumable = tc.want == openai.BatchStatusCompleted
+			if tc.name == "rejected_write_fails" {
+				// Force verification of the second rejected line to fail after
+				// the first PUT, before ActivateResumableBatch can run.
+				key := resumableResultKey(id, stableBatchRequestID(id, "req-2"))
+				if _, err := probe.Store(ctx, key, folder, 0, 0, strings.NewReader("wrong bytes")); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.want != openai.BatchStatusCompleted {
+				env.p.resumable = activationFault{env.p.resumable, func() error {
+					check("before activation", 2)
+					switch tc.name {
+					case "activation_fails_after_shutdown":
+						cancel()
+					case "activation_conflict_preserves_other_owner_results":
+						return fmt.Errorf("lost ownership: %w", db.ErrConflict)
+					case "failed_write_conflict_preserves_other_owner_results":
+						other := *env.jobItem
+						other.Epoch++
+						if err := env.dbClient.DBStore(ctx, &other); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return errors.New("activation unavailable")
+				}}
+			}
+			env.runJobWithContext(t, ctx)
+			for cycle := range 3 {
+				if cycle > 0 {
+					runResultGC(t, env.dbClient, probe)
+				}
+				wantObjects, wantCalls := 0, 1
+				switch {
+				case !tc.want.IsTerminal():
+					wantObjects, wantCalls = 2, 0
+				case tc.failPurge && cycle == 0:
+					wantObjects = 2
+				case tc.failPurge:
+					wantCalls = 2
+				}
+				check(fmt.Sprintf("after %d GC cycles", cycle), wantObjects)
+				assertJobStatus(t, env.dbClient, id, tc.want)
+				if probe.calls != wantCalls {
+					t.Fatalf("GC cycle %d: total purge calls = %d, want %d", cycle, probe.calls, wantCalls)
+				}
+			}
+		})
+	}
+}
+
+func runResultGC(t *testing.T, rows db.BatchDBClient, files filesapi.BatchFilesClient) {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := func(r *collector.Result) {
+		stop()
+		if r.BatchesDeleted != 0 || r.BatchesFailed != 0 {
+			t.Errorf("GC cycle: %+v", r)
+		}
+	}
+	gc := collector.NewGarbageCollector(rows, newMockFileDBClient(), files, false, time.Hour, 2, done)
+	if err := gc.RunLoop(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

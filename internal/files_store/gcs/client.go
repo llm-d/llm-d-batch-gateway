@@ -91,9 +91,9 @@ type Client struct {
 	// statObject returns nil when the object exists and
 	// storage.ErrObjectNotExist when it does not.
 	statObject func(ctx context.Context, key string) error
-	// listObjects calls fn with the name of every object under prefix and
-	// stops at fn's first error.
-	listObjects func(ctx context.Context, prefix string, fn func(key string) error) error
+	// With a delimiter, listObjects visits only common prefixes. Otherwise
+	// it visits every object under prefix.
+	listObjects func(ctx context.Context, prefix, delimiter string, fn func(key string) error) error
 	prefix      string
 	bucketName  string
 	closer      io.Closer // the underlying *storage.Client; nil when constructed with a test bucket
@@ -202,8 +202,8 @@ func newFromClient(ctx context.Context, cfg Config, gcsClient *storage.Client) (
 			_, err := bucket.Object(key).Attrs(ctx)
 			return err
 		},
-		listObjects: func(ctx context.Context, prefix string, fn func(key string) error) error {
-			q := &storage.Query{Prefix: prefix}
+		listObjects: func(ctx context.Context, prefix, delimiter string, fn func(key string) error) error {
+			q := &storage.Query{Prefix: prefix, Delimiter: delimiter}
 			if err := q.SetAttrSelection([]string{"Name"}); err != nil {
 				return err
 			}
@@ -216,7 +216,14 @@ func newFromClient(ctx context.Context, cfg Config, gcsClient *storage.Client) (
 				if err != nil {
 					return err
 				}
-				if err := fn(attrs.Name); err != nil {
+				key := attrs.Name
+				if delimiter != "" {
+					if attrs.Prefix == "" {
+						continue
+					}
+					key = attrs.Prefix
+				}
+				if err := fn(key); err != nil {
 					return err
 				}
 			}
@@ -441,6 +448,16 @@ func (c *Client) Delete(ctx context.Context, fileName, folderName string) error 
 	return nil
 }
 
+func (c *Client) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	base := ""
+	if c.prefix != "" {
+		base = c.prefix + "/"
+	}
+	return c.listObjects(ctx, base+prefix, "/", func(key string) error {
+		return visit(strings.TrimPrefix(key, base))
+	})
+}
+
 // DeletePrefix deletes every object under folderName/prefix and returns the
 // number of deleted objects. A prefix with no stored objects is a no-op. An
 // object that disappears between the listing and its delete is not counted
@@ -460,7 +477,7 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 	var deleted atomic.Int64
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(deletePrefixConcurrency)
-	listErr := c.listObjects(gctx, keyPrefix, func(key string) error {
+	listErr := c.listObjects(gctx, keyPrefix, "", func(key string) error {
 		g.Go(func() error {
 			if err := c.deleteObject(gctx, key); err != nil {
 				if errors.Is(err, storage.ErrObjectNotExist) {

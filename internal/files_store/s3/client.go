@@ -688,6 +688,30 @@ func (c *Client) Delete(ctx context.Context, fileName, folderName string) error 
 // call.
 const deleteObjectsBatchLimit = 1000
 
+func (c *Client) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	base := ""
+	if c.prefix != "" {
+		base = c.prefix + "/"
+	}
+	pages := s3.NewListObjectsV2Paginator(c.s3Client, &s3.ListObjectsV2Input{
+		Bucket:    aws.String(c.bucket),
+		Prefix:    aws.String(base + prefix),
+		Delimiter: aws.String("/"),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		for _, dir := range page.CommonPrefixes {
+			if err := visit(strings.TrimPrefix(aws.ToString(dir.Prefix), base)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // DeletePrefix deletes every object under folderName/prefix and returns the
 // number of deleted objects. A prefix with no stored objects is a no-op.
 func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (int, error) {

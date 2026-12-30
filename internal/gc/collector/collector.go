@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package collector implements the garbage collection logic for expired batch jobs and files.
+// Package collector removes expired jobs and files and leftover terminal batch results.
 package collector
 
 import (
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,7 +71,7 @@ type Result struct {
 	FilesFailed    int
 }
 
-// pageSize is the number of expired items to fetch per database query.
+// pageSize limits the number of items fetched per database query.
 const pageSize = 100
 
 // collectBatchJobs fetches and processes expired batch jobs.
@@ -207,6 +208,9 @@ func (c *GarbageCollector) run(ctx context.Context) *Result {
 	if err := c.collectFiles(ctx, result); err != nil {
 		logger.Error(err, "Failed to collect files")
 	}
+	if err := c.collectResultObjects(ctx, result); err != nil {
+		logger.Error(err, "Failed to collect result objects")
+	}
 
 	logger.Info("Garbage collection cycle completed",
 		"batchesDeleted", result.BatchesDeleted,
@@ -222,25 +226,110 @@ func (c *GarbageCollector) run(ctx context.Context) *Result {
 	return result
 }
 
+// collectResultObjects uses the remaining result directories as the retry
+// set. Delimited listings skip both tenant uploads and individual requests.
+// A crash after the terminal write needs no marker or schema change.
+func (c *GarbageCollector) collectResultObjects(ctx context.Context, result *Result) error {
+	var firstErr error
+	err := c.filesClient.WalkPrefixes(ctx, ucom.TenantFolderPrefix, func(tenant string) error {
+		folder, ok := strings.CutSuffix(tenant, "/")
+		if !ok || !strings.HasPrefix(folder, ucom.TenantFolderPrefix) || strings.ContainsAny(folder, `/\`) {
+			return nil
+		}
+		prefix := tenant + "results/"
+		var ids []string
+		err := c.filesClient.WalkPrefixes(ctx, prefix, func(dir string) error {
+			id, ok := strings.CutPrefix(strings.TrimSuffix(dir, "/"), prefix)
+			if !ok || id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+				return nil
+			}
+			ids = append(ids, id)
+			if len(ids) < pageSize {
+				return nil
+			}
+			err := c.purgeRetainedResults(ctx, folder, ids, result)
+			ids = ids[:0]
+			return err
+		})
+		if err == nil && len(ids) > 0 {
+			err = c.purgeRetainedResults(ctx, folder, ids, result)
+		}
+		// An inaccessible tenant must not starve every later tenant. Surface
+		// one error per cycle even during a storage outage.
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("collect results under %s: %w", prefix, err)
+		}
+		return ctx.Err()
+	})
+	return errors.Join(err, firstErr)
+}
+
+func (c *GarbageCollector) purgeRetainedResults(
+	ctx context.Context, folder string, ids []string, result *Result,
+) error {
+	query := &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: ids}}
+	jobs, _, _, err := c.batchDBClient.DBGet(ctx, query, false, 0, len(ids))
+	if err != nil {
+		return fmt.Errorf("look up batches with result objects: %w", err)
+	}
+	logger := logr.FromContextOrDiscard(ctx)
+	var mu sync.Mutex
+	var group errgroup.Group
+	group.SetLimit(c.maxConcurrency)
+	for _, job := range jobs {
+		// Terminal states cannot be requeued. Never infer completion from
+		// a missing row, a released lease, or an unfamiliar status.
+		if job == nil || job.Expiry != 0 || !isTerminal(job) {
+			continue
+		}
+		owner, err := ucom.GetFolderNameByTenantID(job.TenantID)
+		if err != nil || owner != folder {
+			continue
+		}
+		if c.dryRun {
+			logger.V(logging.DEBUG).Info("Found terminal batch results", "jobID", job.ID, "action", "dry-run")
+			continue
+		}
+		group.Go(func() error {
+			if _, err := c.filesClient.DeletePrefix(ctx, folder, "results/"+job.ID+"/"); err != nil {
+				mu.Lock()
+				result.BatchesFailed++
+				mu.Unlock()
+				logger.Error(err, "Failed to purge retained batch results", "jobID", job.ID)
+			}
+			return nil
+		})
+	}
+	return group.Wait()
+}
+
+func isTerminal(job *db.BatchItem) bool {
+	batch, err := converter.DBItemToBatch(job)
+	return err == nil && batch.Status.IsTerminal()
+}
+
 // processBatch deletes an expired batch job. Returns true if the job was deleted.
 func (c *GarbageCollector) processBatch(ctx context.Context, job *db.BatchItem) (bool, error) {
 	logger := logr.FromContextOrDiscard(ctx)
+
+	// A past retention timestamp alone cannot fence out a live owner.
+	// Legacy expiry-only records can have no status document.
+	if len(job.Status) > 0 && !isTerminal(job) {
+		return false, nil
+	}
 
 	if c.dryRun {
 		logger.V(logging.DEBUG).Info("Expired job found", "jobID", job.ID, "expiry", job.Expiry, "action", "dry-run")
 		return false, nil
 	}
 
-	// Purge the resumable result objects before the row goes away: the
-	// entries cascade with the row, so afterwards nobody can derive the
-	// object keys anymore. Best-effort — for non-resumable jobs the prefix
-	// simply holds no objects, and a missing tenant only skips the purge.
+	// Keep the row on purge failure so the next cycle can retry. Without
+	// it GC cannot verify the tenant and terminal status of the prefix.
 	if folderName, err := ucom.GetFolderNameByTenantID(job.TenantID); err != nil {
 		logger.Error(err, "Failed to derive folder name; skipping result prefix purge",
 			"jobID", job.ID, "tenantID", job.TenantID)
 	} else if _, err := c.filesClient.DeletePrefix(ctx, folderName, "results/"+job.ID+"/"); err != nil {
-		logger.Error(err, "Failed to purge resumable result objects",
-			"jobID", job.ID, "folderName", folderName)
+		return false, fmt.Errorf("purge resumable result objects: %w", err)
 	}
 
 	deletedIDs, err := c.batchDBClient.DBDelete(ctx, []string{job.ID})

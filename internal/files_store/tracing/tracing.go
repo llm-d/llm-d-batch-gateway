@@ -173,6 +173,18 @@ func (c *Client) Delete(ctx context.Context, fileName, folderName string) error 
 	return err
 }
 
+func (c *Client) WalkPrefixes(ctx context.Context, prefix string, visit func(string) error) error {
+	ctx, span := uotel.StartSpan(ctx, "storage.WalkPrefixes")
+	defer span.End()
+	span.SetAttributes(c.backend, attribute.String("storage.prefix", prefix))
+	err := c.inner.WalkPrefixes(ctx, prefix, visit)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "list prefixes failed")
+	}
+	return err
+}
+
 func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (int, error) {
 	ctx, span := uotel.StartSpan(ctx, "storage.DeletePrefix")
 	defer span.End()

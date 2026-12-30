@@ -301,7 +301,10 @@ func (p *Processor) cleanupLosingArtifacts(ctx context.Context, dbJob *db.BatchI
 	}
 }
 
-// purgeResultObjects deletes the batch's checkpointed result objects.
+// purgeResultObjects runs only after a committed terminal transition. Even a
+// validating batch can have rejected lines from an earlier interrupted attempt.
+// Give storage its own budget: shutdown or the end of the finalization deadline
+// must not cancel the purge. GC retries any prefixes left behind.
 func (p *Processor) purgeResultObjects(ctx context.Context, jobID, tenantID string) {
 	logger := logr.FromContextOrDiscard(ctx)
 	folder, err := ucom.GetFolderNameByTenantID(tenantID)
@@ -310,7 +313,9 @@ func (p *Processor) purgeResultObjects(ctx context.Context, jobID, tenantID stri
 		return
 	}
 	prefix := "results/" + jobID + "/"
-	if _, err := p.files.storage.DeletePrefix(ctx, folder, prefix); err != nil {
+	purgeCtx, purgeCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
+	defer purgeCancel()
+	if _, err := p.files.storage.DeletePrefix(purgeCtx, folder, prefix); err != nil {
 		logger.Error(err, "Failed to purge result objects", "prefix", prefix)
 	}
 }

@@ -36,6 +36,7 @@ import (
 )
 
 type mockFilesClient struct {
+	api.BatchFilesClient
 	storeCalls        int
 	retrieveCalls     int
 	deleteCalls       int
@@ -91,6 +92,7 @@ type nonSeekableReader struct {
 }
 
 type stagedStoreMock struct {
+	api.BatchFilesClient
 	files         map[string][]byte
 	deleted       map[string]bool
 	openNames     []string
@@ -446,6 +448,7 @@ func TestStore_SeekFailureAbortsImmediately(t *testing.T) {
 // verify that permanent sentinels are not retried (call count stays 1) while the
 // returned error still unwraps to the bare sentinel so callers' errors.Is match.
 type permanentErrClient struct {
+	api.BatchFilesClient
 	storeErr    error
 	retrieveErr error
 	deleteErr   error
