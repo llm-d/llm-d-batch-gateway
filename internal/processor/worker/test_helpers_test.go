@@ -238,6 +238,9 @@ func (s *spyPQ) GetContext(parentCtx context.Context, timeLimit time.Duration) (
 func (s *spyPQ) PQClaimOwned(ctx context.Context) ([]*db.BatchJobPriority, error) {
 	return s.inner.PQClaimOwned(ctx)
 }
+func (s *spyPQ) PQReclaimUnstarted(ctx context.Context, running []string) ([]*db.BatchJobPriority, error) {
+	return s.inner.PQReclaimUnstarted(ctx, running)
+}
 func (s *spyPQ) PQGetIDs(ctx context.Context) (map[string]bool, error) {
 	return s.inner.PQGetIDs(ctx)
 }

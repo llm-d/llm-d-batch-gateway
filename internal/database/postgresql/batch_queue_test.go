@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -166,6 +167,71 @@ func TestPQClaimOwned(t *testing.T) {
 		defer mock.Close()
 		client := &PostgresBatchQueueClient{pgCore: &pgCore{pool: mock, desc: batchDescriptor{}}}
 		if _, err := client.PQClaimOwned(ctx); err == nil {
+			t.Fatal("expected error for empty processor ID")
+		}
+	})
+}
+
+func TestPQReclaimUnstarted(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("returns owned jobs that never started", func(t *testing.T) {
+		client, mock := newTestQueueClient(t)
+		defer mock.Close()
+
+		mock.ExpectQuery("(?s)UPDATE batch_items.*resumable = FALSE").
+			WithArgs(testProcessorID, []string{"batch-2"}).
+			WillReturnRows(pgxmock.NewRows([]string{"id", "priority", "epoch", "status"}).
+				AddRow("batch-1", int64(1234567890123456), int64(2), "validating"))
+
+		jobs, err := client.PQReclaimUnstarted(ctx, []string{"batch-2"})
+		if err != nil {
+			t.Fatalf("PQReclaimUnstarted: %v", err)
+		}
+		if len(jobs) != 1 {
+			t.Fatalf("expected 1 job, got %d", len(jobs))
+		}
+		want := api.BatchJobPriority{
+			ID:             "batch-1",
+			SLO:            time.UnixMicro(1234567890123456),
+			Epoch:          2,
+			ProcessorID:    testProcessorID,
+			ExpectedStatus: "validating",
+		}
+		if !reflect.DeepEqual(*jobs[0], want) {
+			t.Errorf("job: got %+v, want %+v", *jobs[0], want)
+		}
+	})
+
+	t.Run("sends an empty list when nothing is running", func(t *testing.T) {
+		client, mock := newTestQueueClient(t)
+		defer mock.Close()
+
+		mock.ExpectQuery("UPDATE batch_items").
+			WithArgs(testProcessorID, []string{}).
+			WillReturnRows(pgxmock.NewRows([]string{"id", "priority", "epoch", "status"}))
+
+		if _, err := client.PQReclaimUnstarted(ctx, nil); err != nil {
+			t.Fatalf("PQReclaimUnstarted: %v", err)
+		}
+	})
+
+	t.Run("returns error on failure", func(t *testing.T) {
+		client, mock := newTestQueueClient(t)
+		defer mock.Close()
+
+		mock.ExpectQuery("UPDATE batch_items").
+			WithArgs(testProcessorID, []string{}).
+			WillReturnError(fmt.Errorf("connection refused"))
+
+		if _, err := client.PQReclaimUnstarted(ctx, nil); err == nil {
+			t.Fatal("expected error")
+		}
+	})
+
+	t.Run("returns error when processor ID is empty", func(t *testing.T) {
+		client := &PostgresBatchQueueClient{}
+		if _, err := client.PQReclaimUnstarted(ctx, nil); err == nil {
 			t.Fatal("expected error for empty processor ID")
 		}
 	})

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -247,4 +248,67 @@ func TestProcessorTokenHelpers(t *testing.T) {
 	if p.releaseAndWaitPollInterval(ctx) {
 		t.Fatalf("expected false when context canceled")
 	}
+}
+
+// TestNextTask_ReclaimsAfterFailedDequeue checks when the polling loop looks for
+// jobs that a failed dequeue may have claimed.
+func TestNextTask_ReclaimsAfterFailedDequeue(t *testing.T) {
+	ctx := testLoggerCtx(t)
+	mockPQ := mockdb.NewMockBatchPriorityQueueClient()
+	pq := &pqSpy{inner: mockPQ}
+	p := mustNewProcessor(t, config.NewConfig(), &clientset.Clientset{BatchDB: newMockBatchDBClient(), Queue: pq})
+	p.running.Store(&db.BatchJobPriority{ID: "running"}, struct{}{})
+
+	reclaims := 0
+	var reclaimed []*db.BatchJobPriority
+	var reclaimErr error
+	mockPQ.OnReclaimUnstarted = func(_ context.Context, running []string) ([]*db.BatchJobPriority, error) {
+		reclaims++
+		if !slices.Equal(running, []string{"running"}) {
+			t.Errorf("running = %v, want [running]", running)
+		}
+		return reclaimed, reclaimErr
+	}
+	next := func(wantID string, wantReclaimed bool, wantReclaims int) {
+		t.Helper()
+		task, fromReclaim := p.nextTask(ctx)
+		id := ""
+		if task != nil {
+			id = task.ID
+		}
+		if id != wantID || fromReclaim != wantReclaimed || reclaims != wantReclaims {
+			t.Fatalf("nextTask = (%q, %v) after %d reclaims, want (%q, %v) after %d",
+				id, fromReclaim, reclaims, wantID, wantReclaimed, wantReclaims)
+		}
+	}
+	enqueue := func(id string) {
+		t.Helper()
+		if err := mockPQ.PQEnqueue(ctx, &db.BatchJobPriority{ID: id}); err != nil {
+			t.Fatalf("PQEnqueue: %v", err)
+		}
+	}
+
+	// Nothing failed: the queue is read, and nothing is reclaimed.
+	next("", false, 0)
+
+	// The dequeue fails. The next polls return every reclaimed job, then the queue.
+	pq.dequeueErr = errors.New("connection reset by peer")
+	next("", false, 0)
+	pq.dequeueErr = nil
+	reclaimed = []*db.BatchJobPriority{{ID: "lost-1"}, {ID: "lost-2"}}
+	enqueue("queued-1")
+	next("lost-1", true, 1)
+	next("lost-2", true, 1)
+	next("queued-1", false, 1)
+
+	// A failed reclaim does not stop the queue, and it is tried again.
+	pq.dequeueErr = errors.New("connection reset by peer")
+	next("", false, 1)
+	pq.dequeueErr = nil
+	reclaimErr = errors.New("connection reset by peer")
+	enqueue("queued-2")
+	next("queued-2", false, 2)
+	reclaimed, reclaimErr = nil, nil
+	next("", false, 3)
+	next("", false, 3)
 }

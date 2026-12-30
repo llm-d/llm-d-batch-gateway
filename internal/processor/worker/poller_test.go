@@ -55,6 +55,10 @@ func (p *pqSpy) PQDelete(ctx context.Context, jobPriority *db.BatchJobPriority) 
 
 func (p *pqSpy) PQClaimOwned(context.Context) ([]*db.BatchJobPriority, error) { return nil, nil }
 
+func (p *pqSpy) PQReclaimUnstarted(ctx context.Context, running []string) ([]*db.BatchJobPriority, error) {
+	return p.inner.PQReclaimUnstarted(ctx, running)
+}
+
 func (p *pqSpy) GetContext(parentCtx context.Context, timeLimit time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parentCtx, timeLimit)
 }

@@ -54,6 +54,16 @@ type Processor struct {
 	tokens            semaphore.Semaphore
 	wg                sync.WaitGroup
 
+	// running holds the *db.BatchJobPriority of every launched job until its
+	// goroutine returns, so that a reclaim leaves these jobs alone.
+	running sync.Map
+
+	// claimUncertain is set when a dequeue failed: its claim may have committed.
+	// reclaimed holds the jobs found by the reclaim that follows. Both belong to
+	// the polling loop goroutine.
+	claimUncertain bool
+	reclaimed      []*db.BatchJobPriority
+
 	// globalSem limits total in-flight inference requests across all workers.
 	// Fixed capacity — serves as a ceiling only.
 	globalSem semaphore.Semaphore
@@ -283,12 +293,10 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 
 		// check queue for available tasks
 		logger.V(logging.DEBUG).Info("Checking queue for available tasks")
-		// The resumable lease rides the dequeue: every processor offers one,
-		// so any replica can claim a requeued resumable row.
-		task, err := p.poller.dequeueOne(pollingCtx, p.cfg.Resumable.LeaseDuration)
+		task, reclaimed := p.nextTask(pollingCtx)
 
 		// when there's no waiting tasks in the queue or poller returned an error
-		if task == nil || err != nil {
+		if task == nil {
 			// wait for poll interval to protect db from frequent queueing
 			if !p.releaseAndWaitPollInterval(pollingCtx) {
 				return nil
@@ -306,6 +314,16 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 		jobItem, err := p.poller.fetchJobItemByID(pollCtx, task.ID)
 		if err != nil {
 			pollLogger.Error(err, "Failed to fetch job item from DB")
+			if reclaimed {
+				// The job is still owned by this processor, so the next poll can
+				// reclaim it again. A re-enqueue would reset a cancelling job to
+				// validating.
+				p.claimUncertain = true
+				if !p.releaseAndWaitPollInterval(pollingCtx) {
+					return nil
+				}
+				continue
+			}
 			p.releaseForNextPoll()
 			pollLogger.V(logging.DEBUG).Info("Re-enqueue the job to the queue")
 			// Use a detached context because pollCtx may already be cancelled
@@ -439,13 +457,68 @@ func (p *Processor) runPollingLoop(pollingCtx, jobBaseCtx context.Context) error
 		jobCtx := logr.NewContext(jobBaseCtx, jobLogger)
 
 		p.wg.Add(1)
-		go p.runJob(jobCtx, &jobExecutionParams{
-			updater: p.updater,
-			jobItem: jobItem,
-			jobInfo: jobInfo,
-			task:    task,
-		})
+		p.running.Store(task, struct{}{})
+		go func() {
+			defer p.running.Delete(task)
+			p.runJob(jobCtx, &jobExecutionParams{
+				updater: p.updater,
+				jobItem: jobItem,
+				jobInfo: jobInfo,
+				task:    task,
+			})
+		}()
 	}
+}
+
+// nextTask returns the next job for the polling loop, or nil when there is none
+// or the queue cannot be read. reclaimed reports that this processor already
+// owned the job.
+//
+// A dequeue can commit its claim and still fail here because the reply is lost.
+// Then this processor owns a job that it does not know about. No other processor
+// can dequeue that job, and the GC reconciler skips it because the owner is
+// alive. So after a failed dequeue, the next poll looks for owned jobs that are
+// not running before it dequeues again.
+func (p *Processor) nextTask(ctx context.Context) (task *db.BatchJobPriority, reclaimed bool) {
+	logger := logr.FromContextOrDiscard(ctx)
+
+	if p.claimUncertain && len(p.reclaimed) == 0 {
+		jobs, err := p.poller.reclaimUnstarted(ctx, p.runningJobIDs())
+		if err != nil {
+			logger.Error(err, "Failed to look for jobs claimed by a failed dequeue")
+		} else {
+			p.claimUncertain = false
+			p.reclaimed = jobs
+		}
+	}
+	if len(p.reclaimed) > 0 {
+		task, p.reclaimed = p.reclaimed[0], p.reclaimed[1:]
+		logger.V(logging.INFO).Info("Reclaimed an owned job that was not running", "jobId", task.ID)
+		return task, true
+	}
+
+	// The resumable lease rides the dequeue: every processor offers one,
+	// so any replica can claim a requeued resumable row.
+	task, err := p.poller.dequeueOne(ctx, p.cfg.Resumable.LeaseDuration)
+	if err != nil {
+		p.claimUncertain = true
+		if ctx.Err() == nil {
+			logger.Error(err, "Failed to dequeue a job")
+		}
+		return nil, false
+	}
+	return task, false
+}
+
+func (p *Processor) runningJobIDs() []string {
+	ids := []string{}
+	p.running.Range(func(key, _ any) bool {
+		if task, ok := key.(*db.BatchJobPriority); ok {
+			ids = append(ids, task.ID)
+		}
+		return true
+	})
+	return ids
 }
 
 func (p *Processor) acquire(ctx context.Context) bool {

@@ -41,6 +41,9 @@ type MockBatchPriorityQueueClient struct {
 
 	// OnClaimOwned backs PQClaimOwned; nil means no owned jobs.
 	OnClaimOwned func(ctx context.Context) ([]*api.BatchJobPriority, error)
+
+	// OnReclaimUnstarted backs PQReclaimUnstarted; nil means no such jobs.
+	OnReclaimUnstarted func(ctx context.Context, running []string) ([]*api.BatchJobPriority, error)
 }
 
 func NewMockBatchPriorityQueueClient() *MockBatchPriorityQueueClient {
@@ -54,6 +57,13 @@ func (m *MockBatchPriorityQueueClient) PQClaimOwned(ctx context.Context) ([]*api
 		return nil, nil
 	}
 	return m.OnClaimOwned(ctx)
+}
+
+func (m *MockBatchPriorityQueueClient) PQReclaimUnstarted(ctx context.Context, running []string) ([]*api.BatchJobPriority, error) {
+	if m.OnReclaimUnstarted == nil {
+		return nil, nil
+	}
+	return m.OnReclaimUnstarted(ctx, running)
 }
 
 func (m *MockBatchPriorityQueueClient) PQEnqueue(ctx context.Context, jobPriority *api.BatchJobPriority) error {

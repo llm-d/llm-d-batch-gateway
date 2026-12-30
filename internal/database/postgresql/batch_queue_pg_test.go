@@ -223,3 +223,81 @@ func TestPQDequeueUnifiedPG(t *testing.T) {
 		}
 	})
 }
+
+// TestPQReclaimUnstartedPG checks which rows count as claimed but never
+// started, on real rows: only this processor's fresh ones that do not run.
+func TestPQReclaimUnstartedPG(t *testing.T) {
+	env := newResumablePgEnv(t)
+
+	const (
+		lost      = "batch-reclaim-lost"
+		cancelled = "batch-reclaim-cancelling"
+		running   = "batch-reclaim-running"
+		foreign   = "batch-reclaim-foreign"
+		activated = "batch-reclaim-activated"
+		queued    = "batch-reclaim-queued"
+	)
+	for _, id := range []string{lost, cancelled, running, foreign} {
+		env.seedValidatingBatch(t, id)
+	}
+	if jobs, err := env.queue.PQDequeue(env.ctx, 0, 10); err != nil || len(jobs) != 4 {
+		t.Fatalf("PQDequeue: got %d jobs, err=%v, want 4", len(jobs), err)
+	}
+	env.activate(t, activated)
+	env.seedValidatingBatch(t, queued)
+	if _, err := env.pool.Exec(env.ctx,
+		`UPDATE batch_items SET processor_id = 'other-processor' WHERE id = $1`, foreign); err != nil {
+		t.Fatalf("seed foreign owner: %v", err)
+	}
+	if _, err := env.pool.Exec(env.ctx,
+		`UPDATE batch_items SET status = jsonb_set(status, '{status}', '"cancelling"') WHERE id = $1`, cancelled); err != nil {
+		t.Fatalf("seed cancelling: %v", err)
+	}
+	epochs := func() map[string]int64 {
+		t.Helper()
+		rows, err := env.pool.Query(env.ctx, `SELECT id, epoch FROM batch_items`)
+		if err != nil {
+			t.Fatalf("read epochs: %v", err)
+		}
+		defer rows.Close()
+		got := map[string]int64{}
+		for rows.Next() {
+			var id string
+			var epoch int64
+			if err := rows.Scan(&id, &epoch); err != nil {
+				t.Fatalf("scan epoch: %v", err)
+			}
+			got[id] = epoch
+		}
+		return got
+	}
+	before := epochs()
+
+	jobs, err := env.queue.PQReclaimUnstarted(env.ctx, []string{running})
+	if err != nil {
+		t.Fatalf("PQReclaimUnstarted: %v", err)
+	}
+
+	got := map[string]string{}
+	after := epochs()
+	for _, job := range jobs {
+		got[job.ID] = job.ExpectedStatus
+		if job.Epoch != before[job.ID]+1 || job.Epoch != after[job.ID] || job.ProcessorID != testProcessorID || job.Resumable {
+			t.Errorf("unexpected job %+v, epoch before %d, in the row %d", job, before[job.ID], after[job.ID])
+		}
+	}
+	if len(got) != 2 || got[lost] != "validating" || got[cancelled] != "cancelling" {
+		t.Fatalf("reclaimed %v, want %s and %s", got, lost, cancelled)
+	}
+	for _, id := range []string{running, foreign, activated, queued} {
+		if after[id] != before[id] {
+			t.Errorf("%s: epoch changed from %d to %d", id, before[id], after[id])
+		}
+	}
+
+	// With nothing running, the row that was left alone is found as well.
+	jobs, err = env.queue.PQReclaimUnstarted(env.ctx, nil)
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("PQReclaimUnstarted(nil): got %d jobs, err=%v, want 3", len(jobs), err)
+	}
+}

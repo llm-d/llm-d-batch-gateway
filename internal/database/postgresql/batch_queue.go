@@ -229,6 +229,54 @@ func (c *PostgresBatchQueueClient) PQClaimOwned(ctx context.Context) ([]*api.Bat
 	return result, nil
 }
 
+// PQReclaimUnstarted returns the non-resumable jobs that carry this processor's
+// ID, were never activated and are not in running, and bumps their epoch. Such
+// a row is left behind when a PQDequeue claim commits but its reply is lost.
+// A user cancel can reach the row before it is reclaimed, so cancelling rows
+// are returned as well.
+func (c *PostgresBatchQueueClient) PQReclaimUnstarted(ctx context.Context, running []string) ([]*api.BatchJobPriority, error) {
+	if c.processorID == "" {
+		return nil, fmt.Errorf("PQReclaimUnstarted: processor ID is empty, only processors can reclaim")
+	}
+	if running == nil {
+		running = []string{} // a nil slice is sent as NULL, and id <> ALL(NULL) matches no row
+	}
+	rows, err := c.pool.Query(ctx,
+		`UPDATE batch_items
+		SET epoch = epoch + 1
+		WHERE processor_id = $1
+		  AND resumable = FALSE
+		  AND status::jsonb->>'status' IN ('validating', 'cancelling')
+		  AND id <> ALL($2)
+		RETURNING id, priority, epoch, status::jsonb->>'status'`,
+		c.processorID, running,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("PQReclaimUnstarted: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*api.BatchJobPriority
+	for rows.Next() {
+		var id, expectedStatus string
+		var priority, epoch int64
+		if err := rows.Scan(&id, &priority, &epoch, &expectedStatus); err != nil {
+			return nil, fmt.Errorf("PQReclaimUnstarted: scan: %w", err)
+		}
+		result = append(result, &api.BatchJobPriority{
+			ID:             id,
+			SLO:            time.UnixMicro(priority),
+			Epoch:          epoch,
+			ProcessorID:    c.processorID,
+			ExpectedStatus: expectedStatus,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("PQReclaimUnstarted: rows: %w", err)
+	}
+	return result, nil
+}
+
 // PQDelete atomically removes a job from the queue by transitioning it to
 // cancelled with a cancelled_at timestamp, but only if it is non-resumable and
 // still unclaimed (validating with no processor_id).
