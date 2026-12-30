@@ -17,9 +17,9 @@ require (
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/llm-d/llm-d-async/api v1.1.0
-	github.com/llm-d/llm-d-async/producer v1.1.0
-	github.com/llm-d/llm-d-async/producer-sql v1.1.0
+	github.com/llm-d/llm-d-async/api v1.2.0
+	github.com/llm-d/llm-d-async/producer v1.2.0
+	github.com/llm-d/llm-d-async/producer-sql v1.2.0
 	github.com/pashagolub/pgxmock/v6 v6.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
