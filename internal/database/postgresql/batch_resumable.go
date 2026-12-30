@@ -176,6 +176,85 @@ func (c *PostgresResumableStore) RenewResumableBatchLease(ctx context.Context, b
 	return nil
 }
 
+// BeginResumableFinalization performs the only non-terminal lifecycle write
+// owned by the resumable store. It admits in_progress into finalizing and
+// treats finalizing as an idempotent re-entry without replacing the persisted
+// document. Returning the row's document keeps the caller synchronized with a
+// transition whose successful response may previously have been lost.
+func (c *PostgresResumableStore) BeginResumableFinalization(ctx context.Context, start *api.ResumableFinalizationStart) ([]byte, error) {
+	if start == nil {
+		return nil, fmt.Errorf("BeginResumableFinalization: nil start")
+	}
+	if start.BatchID == "" || start.ProcessorID == "" {
+		return nil, fmt.Errorf("BeginResumableFinalization: batch ID and processor ID are required")
+	}
+	var target struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(start.Status, &target); err != nil || target.Status != "finalizing" {
+		return nil, fmt.Errorf("BeginResumableFinalization: target status must be finalizing")
+	}
+
+	var persisted []byte
+	err := c.pool.QueryRow(ctx,
+		`UPDATE batch_items
+		 SET status = CASE
+		     WHEN status::jsonb->>'status' = 'in_progress' THEN $4
+		     ELSE status
+		 END
+		 WHERE id = $1 AND processor_id = $2 AND epoch = $3
+		   AND resumable = TRUE AND owner_lease_expires_at > NOW()
+		   AND status::jsonb->>'status' IN ('in_progress', 'finalizing')
+		 RETURNING status`,
+		start.BatchID, start.ProcessorID, start.Epoch, start.Status,
+	).Scan(&persisted)
+	if err == nil {
+		return persisted, nil
+	}
+
+	// QueryRow can fail after PostgreSQL committed the statement but before the
+	// response reached this process. Classify the durable row before deciding
+	// whether the caller lost ownership. This mirrors terminal finalization's
+	// ambiguous-response verification.
+	var (
+		currentStatus []byte
+		currentOwner  string
+		currentEpoch  int64
+		resumable     bool
+		leaseLive     bool
+	)
+	verifyErr := c.pool.QueryRow(ctx,
+		`SELECT status, COALESCE(processor_id, ''), epoch, resumable,
+		        COALESCE(owner_lease_expires_at > NOW(), FALSE)
+		 FROM batch_items WHERE id = $1`, start.BatchID,
+	).Scan(&currentStatus, &currentOwner, &currentEpoch, &resumable, &leaseLive)
+	if verifyErr != nil {
+		if errors.Is(verifyErr, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("BeginResumableFinalization: %s no longer exists: %w", start.BatchID, api.ErrConflict)
+		}
+		return nil, fmt.Errorf("BeginResumableFinalization: verify %s after update error %v: %w",
+			start.BatchID, err, verifyErr)
+	}
+
+	var current struct {
+		Status string `json:"status"`
+	}
+	if jsonErr := json.Unmarshal(currentStatus, &current); jsonErr != nil {
+		return nil, fmt.Errorf("BeginResumableFinalization: verify status of %s: %w", start.BatchID, jsonErr)
+	}
+	fenceMatches := currentOwner == start.ProcessorID && currentEpoch == start.Epoch && resumable && leaseLive
+	if fenceMatches && current.Status == "finalizing" {
+		return currentStatus, nil
+	}
+	if fenceMatches && current.Status == "in_progress" && !errors.Is(err, pgx.ErrNoRows) {
+		// The row proves the attempted write did not commit. Preserve the
+		// transport/database error so the caller can retry it as transient.
+		return nil, fmt.Errorf("BeginResumableFinalization: %w", err)
+	}
+	return nil, fmt.Errorf("BeginResumableFinalization: %s is not owned by %s at epoch %d in an admissible status: %w",
+		start.BatchID, start.ProcessorID, start.Epoch, api.ErrConflict)
+}
+
 // RequeueResumableOrphan clears ownership of an orphaned resumable batch so it
 // becomes dequeuable again, keeping status and entries. The fenced CAS on
 // (processor_id, epoch) makes a race with a renewal or finalization a no-op.

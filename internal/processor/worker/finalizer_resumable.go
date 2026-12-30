@@ -82,14 +82,39 @@ func (p *Processor) finalizeResumableJob(
 	resumable := true
 	dbJob.ExpectedResumable = &resumable
 
-	// in_progress → finalizing, before artifact assembly so the API server
-	// can reject cancel requests once finalization has begun. It carries the
-	// execution counts: progress writes update the stored row only, so
-	// without them the document is built from dbJob's stale counts and
-	// request_counts loses the batch's progress for the whole finalization.
-	if err := updater.UpdatePersistentStatus(ioCtx, dbJob, openai.BatchStatusFinalizing, execCounts, nil); err != nil {
-		return fmt.Errorf("failed to update job status to finalizing: %w", err)
+	// Enter finalizing before artifact assembly so the API server rejects new
+	// cancel requests. The resumable-store operation fences the transition on
+	// both ownership and lifecycle state: once a concurrent cancellation has
+	// committed, it cannot be overwritten by this finalizer. Re-entry from an
+	// already-finalizing row preserves its original timestamp and counts.
+	currentStatus := p.getJobStatus(dbJob)
+	var proposed []byte
+	switch currentStatus {
+	case openai.BatchStatusInProgress:
+		// Progress writes update the stored row only, so carry the execution
+		// counts into the first finalizing document rather than rebuilding it
+		// solely from dbJob's stale counts.
+		var err error
+		proposed, err = updater.BuildStatus(dbJob, openai.BatchStatusFinalizing, execCounts, nil)
+		if err != nil {
+			return fmt.Errorf("build finalizing status: %w", err)
+		}
+	case openai.BatchStatusFinalizing:
+		proposed = dbJob.Status
+	default:
+		return fmt.Errorf("refuse transition from %s to finalizing: %w", currentStatus, db.ErrConflict)
 	}
+
+	persisted, err := p.resumable.BeginResumableFinalization(ioCtx, &db.ResumableFinalizationStart{
+		BatchID:     dbJob.ID,
+		ProcessorID: p.processorID,
+		Epoch:       dbJob.Epoch,
+		Status:      proposed,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to begin resumable finalization: %w", err)
+	}
+	dbJob.Status = persisted
 
 	counts, outputFileID, errorFileID, err := p.assembleResumableArtifacts(ioCtx, dbJob, jobInfo, "")
 	if err != nil {
