@@ -22,10 +22,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/store"
 )
+
+// ErrInvalidCursor is returned when an after cursor does not match a published
+// entry belonging to the requested batch.
+var ErrInvalidCursor = errors.New("invalid cursor")
 
 // ResumableEntryStatus is the lifecycle state of a single batch request entry.
 type ResumableEntryStatus string
@@ -68,6 +73,9 @@ type ResumableEntry struct {
 	// failed entry whose line preserves a non-2xx HTTP response (an output
 	// line, like the sync pipeline's routing).
 	ErrorCode string
+	// PublicationSeq is the monotonic per-batch commit-order sequence assigned
+	// atomically with the entry's first terminal transition; 0 if unpublished.
+	PublicationSeq int64
 }
 
 // ResumableActivationEntry is one entry of the activation set derived from the
@@ -219,11 +227,59 @@ type ResumableEntryStore interface {
 	HasOpenEntryByRequest(ctx context.Context, requestID string) (bool, error)
 }
 
-// ResumableStore combines the resumable batch, lease, and entry capabilities
-// with client lifecycle.
+// BatchResultsMeta holds batch metadata and DB-clock expiry state for reading
+// committed partial results.
+type BatchResultsMeta struct {
+	TenantID                string
+	Spec                    []byte
+	Status                  []byte
+	ResultsRetentionSeconds int64
+	ResultsExpiresAt        int64
+	ResultsExpired          bool
+}
+
+// BatchResultsPage holds a snapshot-consistent metadata row and published page.
+type BatchResultsPage struct {
+	Meta    *BatchResultsMeta
+	Entries []*ResumableEntry
+	HasMore bool
+}
+
+// BatchResultsPageQuery controls whether ReadBatchResultsPage lists published
+// entries after inspecting the snapshot metadata.
+type BatchResultsPageQuery struct {
+	AfterRequestID string
+	Limit          int
+	List           bool
+}
+
+// ResumableResultsStore supports opt-in partial-result polling and post-expiry cleanup.
+type ResumableResultsStore interface {
+	// GetBatchResultsMeta loads batch metadata and DB-clock expiry state scoped
+	// to (batchID, tenantID). Returns (nil, nil) when missing or owned by another tenant.
+	GetBatchResultsMeta(ctx context.Context, batchID, tenantID string) (*BatchResultsMeta, error)
+
+	// ReadBatchResultsPage reads batch metadata, invokes resolve inside the same
+	// read-only snapshot, and (when plan.List is true) resolves AfterRequestID
+	// and lists up to plan.Limit published entries in that exact snapshot.
+	// Returns (nil, nil) when missing or owned by another tenant.
+	ReadBatchResultsPage(ctx context.Context, batchID, tenantID string,
+		resolve func(meta *BatchResultsMeta) (BatchResultsPageQuery, error)) (*BatchResultsPage, error)
+
+	// DeleteBatchEntries removes all batch_entries rows for batchID.
+	DeleteBatchEntries(ctx context.Context, batchID string) error
+
+	// MarkBatchResultsPurged stamps results_purged_at on batch_items using the
+	// DB clock while keeping the batch row retained for 410 Gone responses.
+	MarkBatchResultsPurged(ctx context.Context, batchID string) error
+}
+
+// ResumableStore combines the resumable batch, lease, entry, and partial-results
+// capabilities with client lifecycle.
 type ResumableStore interface {
 	ResumableBatchStore
 	ResumableBatchLeaseStore
 	ResumableEntryStore
+	ResumableResultsStore
 	store.BatchClientAdmin
 }

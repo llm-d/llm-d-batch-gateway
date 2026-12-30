@@ -91,7 +91,9 @@ func (r *rowSyncedResumable) FinalizeResumableBatch(ctx context.Context, fin *db
 		return fmt.Errorf("mirror finalize of %s into row mock: err=%v len=%d", fin.BatchID, err, len(items))
 	}
 	item := *items[0]
-	item.Status = fin.Status
+	if item.ResultsExpiresAt == 0 {
+		item.Status = fin.Status
+	}
 	item.Resumable = false
 	item.ExpectedResumable = nil
 	item.OwnerLeaseExpiresAt = time.Time{}
@@ -2484,4 +2486,70 @@ func TestRunJob_Resumable_ResumeWithRejectedEntries(t *testing.T) {
 	if got := env.asyncClient.submitCount(); got != 1 {
 		t.Fatalf("submitted requests = %d, want 1", got)
 	}
+}
+
+func TestRunJob_Resumable_PartialResultsRetainsResultObjectsAcrossTakeover(t *testing.T) {
+	const jobID = "job-resumable-partial-retain"
+	env := setupDurableJob(t, jobID, []string{"test-model", "test-model", "test-model"})
+	ctx, tenant := testLoggerCtx(t), env.jobInfo.TenantID
+	check := func(ok bool, detail ...any) {
+		t.Helper()
+		if !ok {
+			t.Fatal(detail...)
+		}
+	}
+	env.resumable.BindBatchDB(env.dbClient)
+	env.jobItem.Status = mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusInProgress})
+	env.jobItem.Epoch, env.jobItem.ResultsRetentionSeconds = 2, 3600
+	err := env.dbClient.DBStore(ctx, env.jobItem)
+	check(err == nil, err)
+	env.stageResumedClaim(t, 2, pendingLineEntry(jobID, "req-1", 0),
+		pendingLineEntry(jobID, "req-2", 1), pendingLineEntry(jobID, "req-3", 2))
+	id := func(cid string) string { return stableBatchRequestID(jobID, cid) }
+	key, digest, size := storeCheckpointedResult(t, env.filesClient, tenant, jobID, "req-1")
+	ok, err := env.resumable.CheckpointEntryResult(ctx, jobID, id("req-1"), env.jobItem.ProcessorID, 2, &db.ResumableResult{
+		Status: db.ResumableEntryCompleted, ResultKey: key, ResultBytes: size, ResultSHA256: digest,
+	})
+	check(err == nil && ok, "prior checkpoint", err)
+
+	// Use the synchronized submit count so an unexpected extra submission cannot block.
+	env.asyncClient.submittedCh = nil
+	done := env.runResumedJobAsync(t, &db.BatchJobPriority{ID: jobID, Epoch: 2, Resumable: true, SLO: time.Now().Add(time.Hour)})
+	waitFor := func(what string, ready func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !ready(); time.Sleep(5 * time.Millisecond) {
+			check(time.Now().Before(deadline), "timed out waiting for", what)
+		}
+	}
+	waitFor("two submissions", func() bool { return env.asyncClient.submitCount() == 2 })
+	env.asyncClient.deliver(id("req-3"), map[string]any{"choices": []any{map[string]any{"text": "ok-3"}}})
+	waitFor("req-3 checkpoint", func() bool {
+		entry, err := env.resumable.FindEntryByRequestID(ctx, jobID, id("req-3"))
+		check(err == nil && entry != nil, "req-3", err)
+		return entry.PublicationSeq > 0
+	})
+	env.asyncClient.deliver(id("req-2"), map[string]any{"choices": []any{map[string]any{"text": "ok-2"}}})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("finalization timed out")
+	}
+
+	status := durableJobStatus(t, env)
+	check(env.asyncClient.submitCount() == 2 && status.Status == openai.BatchStatusCompleted, env.asyncClient.submitCount(), status)
+	check(ptr.Deref(status.ResultsExpiresAt, 0) > 0 && ptr.Deref(status.OutputFileID, "") != "", "missing expiry or output", status)
+	page, err := env.resumable.ReadBatchResultsPage(ctx, jobID, tenant, func(*db.BatchResultsMeta) (db.BatchResultsPageQuery, error) {
+		return db.BatchResultsPageQuery{Limit: 10, List: true}, nil
+	})
+	check(err == nil && page != nil && !page.HasMore && len(page.Entries) == 3, "page", page, err)
+	for i, cid := range []string{"req-1", "req-3", "req-2"} {
+		e := page.Entries[i]
+		check(e.RequestID == id(cid) && e.PublicationSeq == int64(i+1), "publication", i+1, e, "want", cid)
+		lines := readArtifactLines(t, env, resumableResultKey(jobID, id(cid)))
+		check(len(lines) == 1 && lines[0].CustomID == cid, "retained", cid, lines)
+	}
+	out := readArtifactLines(t, env, ucom.FileStorageName(*status.OutputFileID, jobOutputStorageName(jobID)))
+	check(len(out) == 3 && out[0].CustomID == "req-1" && out[1].CustomID == "req-2" && out[2].CustomID == "req-3", "final output order", out)
+	meta, err := env.resumable.GetBatchResultsMeta(ctx, jobID, tenant)
+	check(err == nil && meta != nil && meta.ResultsExpiresAt == *status.ResultsExpiresAt, "expiry", meta, err)
 }

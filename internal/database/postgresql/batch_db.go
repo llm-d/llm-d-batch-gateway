@@ -18,6 +18,7 @@ package postgresql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -30,28 +31,73 @@ import (
 
 // nonTerminalCondition is the SQL WHERE clause fragment that filters for
 // non-terminal batch statuses. Computed once since terminal statuses are fixed.
-var nonTerminalCondition = buildNonTerminalCondition(colStatus)
+var (
+	nonTerminalCondition = buildNonTerminalCondition(colStatus)
+	terminalCondition    = buildTerminalCondition(colStatus)
+)
 
 // buildNonTerminalCondition builds the fragment against the given status
 // column reference, letting a caller qualify it (e.g. "b.status") when the
 // query joins another table that also has a status column.
 func buildNonTerminalCondition(column string) string {
+	return column + `::jsonb->>'status' NOT IN (` + quotedTerminalStatuses() + `)`
+}
+
+func buildTerminalCondition(column string) string {
+	return column + `::jsonb->>'status' IN (` + quotedTerminalStatuses() + `)`
+}
+
+func quotedTerminalStatuses() string {
 	statuses := openai.TerminalStatuses()
 	quoted := make([]string, len(statuses))
 	for i, s := range statuses {
 		quoted[i] = "'" + string(s) + "'"
 	}
-	return column + `::jsonb->>'status' NOT IN (` + strings.Join(quoted, ",") + `)`
+	return strings.Join(quoted, ",")
+}
+
+func isTerminalStatusJSON(status []byte) bool {
+	if len(status) == 0 {
+		return false
+	}
+	var info struct {
+		Status openai.BatchStatus `json:"status"`
+	}
+	if err := json.Unmarshal(status, &info); err != nil {
+		return false
+	}
+	return info.Status.IsTerminal()
 }
 
 const (
-	colProcessorID        = "processor_id"
-	colPriority           = "priority"
-	colEpoch              = "epoch"
-	colRecoveryAttempts   = "recovery_attempts"
-	colResumable          = "resumable"
-	colOwnerLeaseExpiryAt = "owner_lease_expires_at"
+	colProcessorID             = "processor_id"
+	colPriority                = "priority"
+	colEpoch                   = "epoch"
+	colRecoveryAttempts        = "recovery_attempts"
+	colResumable               = "resumable"
+	colOwnerLeaseExpiryAt      = "owner_lease_expires_at"
+	colPublishedSeq            = "published_seq"
+	colResultsRetentionSeconds = "results_retention_seconds"
+	colResultsExpiresAt        = "results_expires_at"
+	colResultsPurgedAt         = "results_purged_at"
 )
+
+var resultsExpiredCondition = colResultsExpiresAt + " IS NOT NULL AND " +
+	colResultsPurgedAt + " IS NULL AND " +
+	colResultsExpiresAt + " <= FLOOR(EXTRACT(EPOCH FROM NOW()))::BIGINT AND " +
+	terminalCondition
+
+const setResultsExpiresAtOnTerminal = colResultsExpiresAt +
+	" = CASE WHEN " + colResultsRetentionSeconds + " IS NOT NULL AND " + colResultsRetentionSeconds +
+	" > 0 AND " + colResultsExpiresAt + " IS NULL THEN FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint + " +
+	colResultsRetentionSeconds + " ELSE " + colResultsExpiresAt + " END"
+
+func nullablePositiveInt64(v int64) any {
+	if v > 0 {
+		return v
+	}
+	return nil
+}
 
 // Compile-time checks.
 var _ api.BatchProgressDBClient = (*PostgresBatchDBClient)(nil)
@@ -64,7 +110,10 @@ type batchDescriptor struct{}
 
 func (batchDescriptor) TableName() string { return "batch_items" }
 func (batchDescriptor) ExtraColumns() []string {
-	return []string{colProcessorID, colPriority, colEpoch, colRecoveryAttempts, colResumable, colOwnerLeaseExpiryAt}
+	return []string{
+		colProcessorID, colPriority, colEpoch, colRecoveryAttempts, colResumable, colOwnerLeaseExpiryAt,
+		colPublishedSeq, colResultsRetentionSeconds, colResultsExpiresAt, colResultsPurgedAt,
+	}
 }
 
 // PostgresBatchDBClient implements api.BatchDBClient using PostgreSQL.
@@ -107,12 +156,16 @@ func (c *PostgresBatchDBClient) DBStore(ctx context.Context, item *api.BatchItem
 		ownerLeaseExpiresAt = item.OwnerLeaseExpiresAt
 	}
 	if err = c.store(ctx, &item.BaseIndexes, &item.BaseContents, map[string]any{
-		colProcessorID:        processorID,
-		colPriority:           item.Priority,
-		colEpoch:              item.Epoch,
-		colRecoveryAttempts:   item.RecoveryAttempts,
-		colResumable:          item.Resumable,
-		colOwnerLeaseExpiryAt: ownerLeaseExpiresAt,
+		colProcessorID:             processorID,
+		colPriority:                item.Priority,
+		colEpoch:                   item.Epoch,
+		colRecoveryAttempts:        item.RecoveryAttempts,
+		colResumable:               item.Resumable,
+		colOwnerLeaseExpiryAt:      ownerLeaseExpiresAt,
+		colPublishedSeq:            item.PublishedSeq,
+		colResultsRetentionSeconds: nullablePositiveInt64(item.ResultsRetentionSeconds),
+		colResultsExpiresAt:        nullablePositiveInt64(item.ResultsExpiresAt),
+		colResultsPurgedAt:         nullablePositiveInt64(item.ResultsPurgedAt),
 	}); err != nil {
 		return
 	}
@@ -133,6 +186,9 @@ func (c *PostgresBatchDBClient) DBGet(
 	}
 	if query.HasProcessorID {
 		rawConditions = append(rawConditions, colProcessorID+" IS NOT NULL")
+	}
+	if query.ResultsExpired {
+		rawConditions = append(rawConditions, resultsExpiredCondition)
 	}
 
 	var extraFilters map[string]any
@@ -157,15 +213,23 @@ func (c *PostgresBatchDBClient) DBGet(
 		if v, ok := extras[i][colOwnerLeaseExpiryAt].(time.Time); ok {
 			ownerLeaseExpiresAt = v
 		}
+		publishedSeq, _ := extras[i][colPublishedSeq].(int64)
+		resultsRetention, _ := extras[i][colResultsRetentionSeconds].(int64)
+		resultsExpiresAt, _ := extras[i][colResultsExpiresAt].(int64)
+		resultsPurgedAt, _ := extras[i][colResultsPurgedAt].(int64)
 		items[i] = &api.BatchItem{
-			BaseIndexes:         *indexes[i],
-			BaseContents:        *contents[i],
-			ProcessorID:         processorID,
-			Priority:            priority,
-			Epoch:               epoch,
-			RecoveryAttempts:    recoveryAttempts,
-			Resumable:           resumable,
-			OwnerLeaseExpiresAt: ownerLeaseExpiresAt,
+			BaseIndexes:             *indexes[i],
+			BaseContents:            *contents[i],
+			ProcessorID:             processorID,
+			Priority:                priority,
+			Epoch:                   epoch,
+			RecoveryAttempts:        recoveryAttempts,
+			Resumable:               resumable,
+			OwnerLeaseExpiresAt:     ownerLeaseExpiresAt,
+			PublishedSeq:            publishedSeq,
+			ResultsRetentionSeconds: resultsRetention,
+			ResultsExpiresAt:        resultsExpiresAt,
+			ResultsPurgedAt:         resultsPurgedAt,
 		}
 	}
 
@@ -184,6 +248,9 @@ func (c *PostgresBatchDBClient) DBUpdate(ctx context.Context, item *api.BatchIte
 	var rawSets []string
 	if item.BumpEpoch {
 		rawSets = append(rawSets, colEpoch+" = "+colEpoch+" + 1")
+	}
+	if isTerminalStatusJSON(item.Status) {
+		rawSets = append(rawSets, setResultsExpiresAtOnTerminal)
 	}
 	if item.ExpectedResumable != nil {
 		if updateConditions == nil {

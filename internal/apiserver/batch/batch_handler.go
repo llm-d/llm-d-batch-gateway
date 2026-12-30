@@ -62,6 +62,11 @@ func NewBatchAPIHandler(config *common.ServerConfig, clients *clientset.Clientse
 	}, nil
 }
 
+func (c *BatchAPIHandler) partialResultsAvailable() bool {
+	return c.config != nil && c.config.BatchAPI.PartialResultsEnabled &&
+		c.clients != nil && c.clients.Resumable != nil && c.clients.File != nil
+}
+
 func (c *BatchAPIHandler) GetRoutes() []common.Route {
 	return []common.Route{
 		{
@@ -81,6 +86,13 @@ func (c *BatchAPIHandler) GetRoutes() []common.Route {
 			Pattern:     "/v1/batches/{batch_id}",
 			HandlerFunc: c.RetrieveBatch,
 			SpanName:    "api-get-batch",
+		},
+		{
+			Method:      http.MethodGet,
+			Pattern:     "/v1/batches/{batch_id}/results",
+			HandlerFunc: c.ListBatchResults,
+			SpanName:    "api-list-batch-results",
+			SkipAuth:    !c.partialResultsAvailable(),
 		},
 		{
 			Method:      http.MethodPost,
@@ -112,6 +124,20 @@ func (c *BatchAPIHandler) CreateBatch(w http.ResponseWriter, r *http.Request) {
 		apiErr := openai.NewAPIError(http.StatusBadRequest, "", err.Error(), nil)
 		common.WriteAPIError(w, r, apiErr)
 		return
+	}
+	if batchReq.PartialResults {
+		if !c.partialResultsAvailable() {
+			param := "partial_results"
+			apiErr := openai.NewAPIError(http.StatusBadRequest, "invalid_request_error", "partial_results is not enabled on this server", &param)
+			common.WriteAPIError(w, r, apiErr)
+			return
+		}
+		if batchReq.OutputExpiresAfter == nil {
+			param := "output_expires_after"
+			apiErr := openai.NewAPIError(http.StatusBadRequest, "invalid_request_error", "output_expires_after is required when partial_results is true", &param)
+			common.WriteAPIError(w, r, apiErr)
+			return
+		}
 	}
 
 	// Get tenant ID from context
@@ -172,6 +198,7 @@ func (c *BatchAPIHandler) CreateBatch(w http.ResponseWriter, r *http.Request) {
 			CompletionWindow: batchReq.CompletionWindow,
 			Metadata:         batchReq.Metadata,
 			CreatedAt:        createdAt,
+			PartialResults:   batchReq.PartialResults,
 		},
 		BatchStatusInfo: openai.BatchStatusInfo{
 			Status: openai.BatchStatusValidating,
@@ -211,6 +238,9 @@ func (c *BatchAPIHandler) CreateBatch(w http.ResponseWriter, r *http.Request) {
 		logger.Error(err, "failed to convert batch to database item")
 		common.WriteInternalServerError(w, r)
 		return
+	}
+	if batchReq.PartialResults && batchReq.OutputExpiresAfter != nil {
+		dbItem.ResultsRetentionSeconds = batchReq.OutputExpiresAfter.Seconds
 	}
 
 	if err := c.clients.BatchDB.DBStore(ctx, dbItem); err != nil {

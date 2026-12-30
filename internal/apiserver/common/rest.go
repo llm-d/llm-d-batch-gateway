@@ -33,6 +33,7 @@ type Route struct {
 	Pattern     string
 	HandlerFunc http.HandlerFunc
 	SpanName    string // OTel span operation name; empty to skip tracing
+	SkipAuth    bool   // bypass ProxyToken and RequireTenant middleware (e.g. disabled feature route returning 404)
 }
 
 type ApiHandler interface {

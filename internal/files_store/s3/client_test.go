@@ -69,6 +69,7 @@ type mockS3Client struct {
 	aborts        int
 	deleteCalls   int
 	failDeleteFor int
+	deleteErrors  map[string]types.Error
 	// abortCtxErr and abortDeadline record the state of the context the
 	// last AbortMultipartUpload received.
 	abortCtxErr   error
@@ -208,7 +209,14 @@ func (m *mockS3Client) DeleteObjects(_ context.Context, params *s3.DeleteObjects
 	}
 	out := &s3.DeleteObjectsOutput{}
 	for _, id := range params.Delete.Objects {
-		delete(m.objects, *id.Key)
+		key := aws.ToString(id.Key)
+		if m.deleteErrors != nil {
+			if e, ok := m.deleteErrors[key]; ok {
+				out.Errors = append(out.Errors, e)
+				continue
+			}
+		}
+		delete(m.objects, key)
 	}
 	return out, nil
 }
@@ -640,6 +648,40 @@ func TestDeletePrefix(t *testing.T) {
 
 		if _, err := client.DeletePrefix(ctx, testFolderName, prefix); err == nil {
 			t.Fatal("expected error when listing fails")
+		}
+	})
+
+	t.Run("per-key delete errors", func(t *testing.T) {
+		dir := testFolderName + "/" + prefix
+		key := dir + "req-2.jsonl"
+		for name, failure := range map[string]types.Error{
+			"InternalError": {Key: &key, Code: aws.String("InternalError")},
+			"NoSuchKey":     {Key: &key, Code: aws.String("NoSuchKey")},
+			"nil fields":    {},
+		} {
+			t.Run(name, func(t *testing.T) {
+				wantErr := name != "NoSuchKey"
+				mock := seed(t)
+				delete(mock.objects, dir+"req-2.fallback.jsonl")
+				mock.deleteErrors = map[string]types.Error{key: failure}
+				client := newTestClient(mock)
+				deleted, err := client.DeletePrefix(ctx, testFolderName, prefix)
+				if deleted != 1 || (err != nil) != wantErr {
+					t.Fatalf("deleted=%d err=%v, want 1 deletion and error=%t", deleted, err, wantErr)
+				}
+				if !wantErr {
+					return
+				}
+				_, failedRemains := mock.objects[key]
+				if _, successRemains := mock.objects[dir+"req-1.jsonl"]; !failedRemains || successRemains {
+					t.Fatal("only the failed key should remain under the prefix")
+				}
+				mock.deleteErrors = nil
+				deleted, err = client.DeletePrefix(ctx, testFolderName, prefix)
+				if _, remains := mock.objects[key]; err != nil || deleted != 1 || remains {
+					t.Fatalf("retry deleted=%d err=%v remaining=%t", deleted, err, remains)
+				}
+			})
 		}
 	})
 }

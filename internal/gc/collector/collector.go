@@ -41,10 +41,17 @@ type GarbageCollector struct {
 	batchDBClient   db.BatchDBClient
 	fileDBClient    db.FileDBClient
 	filesClient     fs.BatchFilesClient
+	resumableStore  db.ResumableStore
 	dryRun          bool
 	interval        time.Duration
 	maxConcurrency  int
 	onCycleComplete func(*Result)
+}
+
+// SetResumableStore wires the resumable store used to clean up expired
+// opted-in partial-result entries and stamp results_purged_at.
+func (c *GarbageCollector) SetResumableStore(store db.ResumableStore) {
+	c.resumableStore = store
 }
 
 // NewGarbageCollector creates a new garbage collector.
@@ -204,6 +211,9 @@ func (c *GarbageCollector) run(ctx context.Context) *Result {
 	if err := c.collectBatchJobs(ctx, result); err != nil {
 		logger.Error(err, "Failed to collect batch jobs")
 	}
+	if err := c.collectExpiredPartialResults(ctx, result); err != nil {
+		logger.Error(err, "Failed to collect expired partial results")
+	}
 	if err := c.collectFiles(ctx, result); err != nil {
 		logger.Error(err, "Failed to collect files")
 	}
@@ -222,9 +232,95 @@ func (c *GarbageCollector) run(ctx context.Context) *Result {
 	return result
 }
 
+// collectExpiredPartialResults purges retained checkpoint objects and entries
+// for terminal opted-in batches past results_expires_at while keeping the
+// batch_items row retained so subsequent reads return 410 Gone.
+//
+// Strict retryable order per batch:
+//  1. DeletePrefix(folder, "results/<id>/") — on error, abort and retry next cycle.
+//  2. DeleteBatchEntries(id) — on error, abort and retry next cycle.
+//  3. MarkBatchResultsPurged(id) — stamps results_purged_at only after 1 and 2 succeed.
+func (c *GarbageCollector) collectExpiredPartialResults(ctx context.Context, result *Result) error {
+	if c.resumableStore == nil {
+		return nil
+	}
+	logger := logr.FromContextOrDiscard(ctx)
+	afterID := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		query := &db.BatchQuery{
+			BaseQuery:      db.BaseQuery{AfterID: afterID},
+			ResultsExpired: true,
+		}
+		batches, _, expectMore, err := c.batchDBClient.DBGet(ctx, query, false, 0, pageSize)
+		if err != nil {
+			return fmt.Errorf("failed to query expired partial results: %w", err)
+		}
+		if len(batches) == 0 {
+			break
+		}
+		afterID = batches[len(batches)-1].ID
+
+		var mu sync.Mutex
+		var grp errgroup.Group
+		grp.SetLimit(c.maxConcurrency)
+		for _, batch := range batches {
+			grp.Go(func() error {
+				if err := c.processExpiredPartialResults(ctx, batch); err != nil {
+					mu.Lock()
+					result.BatchesFailed++
+					mu.Unlock()
+					logger.Error(err, "Failed to purge expired partial results", "jobID", batch.ID)
+				}
+				return nil
+			})
+		}
+		_ = grp.Wait()
+		if !expectMore {
+			break
+		}
+	}
+	return nil
+}
+
+func (c *GarbageCollector) processExpiredPartialResults(ctx context.Context, job *db.BatchItem) error {
+	logger := logr.FromContextOrDiscard(ctx)
+	if c.dryRun {
+		logger.V(logging.DEBUG).Info("Expired partial results found", "jobID", job.ID, "resultsExpiresAt", job.ResultsExpiresAt, "action", "dry-run")
+		return nil
+	}
+	folderName, err := ucom.GetFolderNameByTenantID(job.TenantID)
+	if err != nil {
+		return fmt.Errorf("derive folder name: %w", err)
+	}
+	if _, err := c.filesClient.DeletePrefix(ctx, folderName, "results/"+job.ID+"/"); err != nil {
+		return fmt.Errorf("delete result objects: %w", err)
+	}
+	if err := c.resumableStore.DeleteBatchEntries(ctx, job.ID); err != nil {
+		return fmt.Errorf("delete batch entries: %w", err)
+	}
+	if err := c.resumableStore.MarkBatchResultsPurged(ctx, job.ID); err != nil {
+		return fmt.Errorf("mark results purged: %w", err)
+	}
+	logger.V(logging.DEBUG).Info("Expired partial results purged", "jobID", job.ID, "resultsExpiresAt", job.ResultsExpiresAt)
+	return nil
+}
+
 // processBatch deletes an expired batch job. Returns true if the job was deleted.
 func (c *GarbageCollector) processBatch(ctx context.Context, job *db.BatchItem) (bool, error) {
 	logger := logr.FromContextOrDiscard(ctx)
+
+	// Retain opted-in batches until DB-clock retryable cleanup has purged their
+	// checkpoint objects/entries and stamped results_purged_at.
+	if job.ResultsRetentionSeconds > 0 && job.ResultsPurgedAt == 0 {
+		logger.V(logging.DEBUG).Info("Skipping batch with unpurged partial-results retention",
+			"jobID", job.ID, "resultsExpiresAt", job.ResultsExpiresAt)
+		return false, nil
+	}
 
 	if c.dryRun {
 		logger.V(logging.DEBUG).Info("Expired job found", "jobID", job.ID, "expiry", job.Expiry, "action", "dry-run")

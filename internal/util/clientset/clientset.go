@@ -113,6 +113,12 @@ func NewGCSFileClient(ctx context.Context, cfg *gcsclient.Config) (fsapi.BatchFi
 	return c, nil
 }
 
+var (
+	newPostgresBatchDB   = postgresql.NewPostgresBatchDBClient
+	newPostgresFileDB    = postgresql.NewPostgresFileDBClient
+	closePostgresBatchDB = func(c *postgresql.PostgresBatchDBClient) error { return c.Close() }
+)
+
 // NewPostgreSQLDBClients creates PostgreSQL-backed batch and file database clients.
 // It reads the URL from the mounted secrets when not set in the config.
 func NewPostgreSQLDBClients(ctx context.Context, cfg *postgresql.PostgreSQLConfig) (*postgresql.PostgresBatchDBClient, dbapi.FileDBClient, error) {
@@ -126,12 +132,13 @@ func NewPostgreSQLDBClients(ctx context.Context, cfg *postgresql.PostgreSQLConfi
 		}
 		cfg.Url = postgreSQLURL
 	}
-	batchDB, err := postgresql.NewPostgresBatchDBClient(ctx, cfg)
+	batchDB, err := newPostgresBatchDB(ctx, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create postgresql batch-db client: %w", err)
 	}
-	fileDB, err := postgresql.NewPostgresFileDBClient(ctx, cfg)
+	fileDB, err := newPostgresFileDB(ctx, cfg)
 	if err != nil {
+		_ = closePostgresBatchDB(batchDB)
 		return nil, nil, fmt.Errorf("failed to create postgresql file-db client: %w", err)
 	}
 	logr.FromContextOrDiscard(ctx).Info("PostgreSQL-based database client created")
@@ -256,12 +263,19 @@ func NewClientset(ctx context.Context, component ucom.Component, opts ...Option)
 			cs.Queue = queueClient
 
 			// The resumable store serves the processor (activation, leases,
-			// entry writes) and the GC (orphan requeue); the apiserver has no
-			// resumable role.
-			if component == ucom.ComponentProcessor || component == ucom.ComponentGC {
+			// entry writes), the GC (orphan requeue, retention cleanup), and
+			// the apiserver (opt-in partial-result reads sharing batchDB's pool).
+			switch component {
+			case ucom.ComponentProcessor, ucom.ComponentGC:
 				resumable, err := postgresql.NewPostgresResumableStore(ctx, &cfg.dbCfg.PostgreSQLCfg)
 				if err != nil {
 					return nil, fmt.Errorf("failed to create postgres resumable store: %w", err)
+				}
+				cs.Resumable = resumable
+			case ucom.ComponentApiserver:
+				resumable, err := postgresql.NewPostgresResumableStoreFromBatchDB(batchDB)
+				if err != nil {
+					return nil, fmt.Errorf("failed to create shared postgres resumable store: %w", err)
 				}
 				cs.Resumable = resumable
 			}

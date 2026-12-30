@@ -37,6 +37,8 @@ const (
 	DefaultFileExpirationSeconds = 90 * 24 * 60 * 60 // 7776000 seconds
 	// DefaultBatchEventTTLSeconds is the default batch event TTL (30 days)
 	DefaultBatchEventTTLSeconds = 30 * 24 * 60 * 60 // 2592000 seconds
+	// DefaultPartialResultsMaxBytes is the default soft response byte cap for partial-result pages (16 MiB).
+	DefaultPartialResultsMaxBytes = 16 << 20
 	// DefaultMaxFileLineCount is the default maximum number of lines per file
 	DefaultMaxFileLineCount = 50000
 	// InputHeaderKeyTenant is the key for the tenant header in InputHeaders
@@ -67,19 +69,31 @@ const (
 )
 
 type BatchAPIConfig struct {
-	BatchEventTTLSeconds int      `yaml:"batch_event_ttl_seconds"`
-	PassThroughHeaders   []string `yaml:"pass_through_headers"`
-	ExtraEndpoints       []string `yaml:"extra_endpoints"`
+	BatchEventTTLSeconds   int      `yaml:"batch_event_ttl_seconds"`
+	PassThroughHeaders     []string `yaml:"pass_through_headers"`
+	ExtraEndpoints         []string `yaml:"extra_endpoints"`
+	PartialResultsEnabled  bool     `yaml:"partial_results_enabled"`
+	PartialResultsMaxBytes int64    `yaml:"partial_results_max_bytes"`
 }
 
 func (b *BatchAPIConfig) applyDefaults() {
 	if b.BatchEventTTLSeconds <= 0 {
 		b.BatchEventTTLSeconds = DefaultBatchEventTTLSeconds
 	}
+	if b.PartialResultsMaxBytes <= 0 {
+		b.PartialResultsMaxBytes = DefaultPartialResultsMaxBytes
+	}
 }
 
 func (b *BatchAPIConfig) GetBatchEventTTLSeconds() int {
 	return b.BatchEventTTLSeconds
+}
+
+func (b *BatchAPIConfig) GetPartialResultsMaxBytes() int64 {
+	if b.PartialResultsMaxBytes <= 0 {
+		return DefaultPartialResultsMaxBytes
+	}
+	return b.PartialResultsMaxBytes
 }
 
 type FileAPIConfig struct {

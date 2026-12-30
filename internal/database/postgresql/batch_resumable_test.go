@@ -101,8 +101,43 @@ func TestResumableStoreInputValidation(t *testing.T) {
 		if _, err := store.ListBatchEntries(ctx, "batch-1", 0, 0); err == nil {
 			t.Fatal("expected error for zero limit")
 		}
+		_, err := store.ReadBatchResultsPage(ctx, "batch-1", "tenant-1", nil)
+		require(t, err != nil, "expected error for nil resolve callback in ReadBatchResultsPage")
+		_, _, err = listPublishedEntries(ctx, mock, "batch-1", "", 0)
+		require(t, err != nil, "expected error for zero limit in listPublishedEntries")
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("validation must reject before issuing SQL: %v", err)
 		}
 	})
+}
+
+func require(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	require(t, err == nil, "%v", err)
+}
+
+func TestNewPostgresResumableStoreFromBatchDB_SharedPoolCloseSafety(t *testing.T) {
+	_, err := NewPostgresResumableStoreFromBatchDB(nil)
+	require(t, err != nil, "expected error for nil batchDB")
+	_, err = NewPostgresResumableStoreFromBatchDB(&PostgresBatchDBClient{})
+	require(t, err != nil, "expected error for nil pgCore")
+
+	batchDB, mock := newTestBatchClient(t)
+	batchDB.ownsPool = true
+	resumable, err := NewPostgresResumableStoreFromBatchDB(batchDB)
+	requireNoError(t, err)
+	require(t, !resumable.ownsPool && resumable.pool == mock, "resumable must borrow the batchDB pool")
+	requireNoError(t, resumable.Close())
+	mock.ExpectPing()
+	requireNoError(t, mock.Ping(t.Context()))
+	mock.ExpectClose()
+	requireNoError(t, batchDB.Close())
+	requireNoError(t, mock.ExpectationsWereMet())
 }

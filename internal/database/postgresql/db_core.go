@@ -60,6 +60,7 @@ type TableDescriptor interface {
 type pgCore struct {
 	pool      pgxPool
 	desc      TableDescriptor
+	ownsPool  bool
 	closeOnce sync.Once
 }
 
@@ -70,8 +71,9 @@ func newPgCore(ctx context.Context, config *PostgreSQLConfig, tableDescriptor Ta
 	}
 
 	pgCore := &pgCore{
-		pool: pool,
-		desc: tableDescriptor,
+		pool:     pool,
+		desc:     tableDescriptor,
+		ownsPool: true,
 	}
 
 	if err := migrate.Check(ctx, pool); err != nil {
@@ -80,6 +82,14 @@ func newPgCore(ctx context.Context, config *PostgreSQLConfig, tableDescriptor Ta
 	}
 
 	return pgCore, nil
+}
+
+func newSharedPgCore(pool pgxPool, tableDescriptor TableDescriptor) *pgCore {
+	return &pgCore{
+		pool:     pool,
+		desc:     tableDescriptor,
+		ownsPool: false,
+	}
 }
 
 func packTags(tags api.Tags) (string, error) {
@@ -481,7 +491,7 @@ func (c *pgCore) delete(ctx context.Context, ids []string) (deletedIDs []string,
 
 func (c *pgCore) close() error {
 	c.closeOnce.Do(func() {
-		if c.pool != nil {
+		if c.pool != nil && c.ownsPool {
 			c.pool.Close()
 		}
 	})

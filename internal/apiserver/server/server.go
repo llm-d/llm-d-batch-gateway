@@ -67,6 +67,43 @@ func buildClients(ctx context.Context, config *common.ServerConfig) (*clientset.
 	return clients, nil
 }
 
+func newAPIMux(config *common.ServerConfig, clients *clientset.Clientset, logger logr.Logger) (http.Handler, error) {
+	// API mux: business endpoints with per-route middleware.
+	// Request flow:
+	//   Matched:   Client → ServeMux → Recovery → RequestMiddleware (+ OTel) → SecurityHeaders → ProxyToken → RequireTenant → Handler
+	//   Unmatched: Client → ServeMux → Recovery → RequestMiddleware → SecurityHeaders → ProxyToken → RequireTenant → NotFoundHandler
+	//   SkipAuth:  Client → ServeMux → Recovery → RequestMiddleware → SecurityHeaders → Handler
+	apiMux := http.NewServeMux()
+	fileHandler := file.NewFileAPIHandler(config, clients)
+	batchHandler, err := batch.NewBatchAPIHandler(config, clients)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create batch API handler: %w", err)
+	}
+	skipIfRouteSkipsAuth := func(mw common.RouteMiddleware) common.RouteMiddleware {
+		return func(route common.Route, next http.HandlerFunc) http.HandlerFunc {
+			if route.SkipAuth {
+				return next
+			}
+			return mw(route, next)
+		}
+	}
+	apiMiddlewares := []common.RouteMiddleware{
+		middleware.Recovery,                                              // outermost: catches panics from all inner layers
+		middleware.NewRequestMiddleware(config),                          // request ID, tenant, logging, metrics, OTel tracing
+		middleware.SecurityHeaders,                                       // security response headers, CORS preflight
+		skipIfRouteSkipsAuth(middleware.NewProxyTokenMiddleware(config)), // rejects requests without the auth proxy's token
+		skipIfRouteSkipsAuth(middleware.RequireTenant),                   // innermost: rejects requests without a tenant
+	}
+	if config.AllowAnonymousTenant {
+		logger.Info("anonymous tenant allowed: the proxy token is not checked and requests without the tenant header are served as the default tenant")
+	}
+	for _, h := range []common.ApiHandler{fileHandler, batchHandler} {
+		common.RegisterHandler(apiMux, h, apiMiddlewares...)
+	}
+	common.RegisterNotFoundHandler(apiMux, apiMiddlewares...)
+	return apiMux, nil
+}
+
 func New(ctx context.Context, config *common.ServerConfig) (*Server, error) {
 	if config == nil {
 		return nil, fmt.Errorf("config cannot be nil")
@@ -81,30 +118,10 @@ func New(ctx context.Context, config *common.ServerConfig) (*Server, error) {
 		return nil, err
 	}
 
-	// API mux: business endpoints with per-route middleware.
-	// Request flow:
-	//   Matched:   Client → ServeMux → Recovery → RequestMiddleware (+ OTel) → SecurityHeaders → ProxyToken → RequireTenant → Handler
-	//   Unmatched: Client → ServeMux → Recovery → RequestMiddleware → SecurityHeaders → ProxyToken → RequireTenant → NotFoundHandler
-	apiMux := http.NewServeMux()
-	fileHandler := file.NewFileAPIHandler(config, clients)
-	batchHandler, err := batch.NewBatchAPIHandler(config, clients)
+	apiMux, err := newAPIMux(config, clients, logger)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create batch API handler: %w", err)
+		return nil, err
 	}
-	apiMiddlewares := []common.RouteMiddleware{
-		middleware.Recovery,                        // outermost: catches panics from all inner layers
-		middleware.NewRequestMiddleware(config),    // request ID, tenant, logging, metrics, OTel tracing
-		middleware.SecurityHeaders,                 // security response headers, CORS preflight
-		middleware.NewProxyTokenMiddleware(config), // rejects requests without the auth proxy's token
-		middleware.RequireTenant,                   // innermost: rejects requests without a tenant
-	}
-	if config.AllowAnonymousTenant {
-		logger.Info("anonymous tenant allowed: the proxy token is not checked and requests without the tenant header are served as the default tenant")
-	}
-	for _, h := range []common.ApiHandler{fileHandler, batchHandler} {
-		common.RegisterHandler(apiMux, h, apiMiddlewares...)
-	}
-	common.RegisterNotFoundHandler(apiMux, apiMiddlewares...)
 
 	// Observability mux: health, readiness, metrics (always plain HTTP)
 	obsMux := http.NewServeMux()

@@ -18,6 +18,7 @@ limitations under the License.
 package openai
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -212,6 +213,9 @@ type BatchSpec struct {
 
 	// required. The Unix timestamp (in seconds) for when the batch was created.
 	CreatedAt int64 `json:"created_at"`
+
+	// optional. When true, committed request results may be polled before completion.
+	PartialResults bool `json:"partial_results,omitempty"`
 }
 
 type BatchStatusInfo struct {
@@ -260,6 +264,9 @@ type BatchStatusInfo struct {
 	// optional, nullable. Represents token usage details including input tokens, output tokens, a
 	// breakdown of output tokens, and the total tokens used.
 	Usage *BatchUsage `json:"usage"`
+
+	// optional. The Unix timestamp (in seconds) when retained partial results expire.
+	ResultsExpiresAt *int64 `json:"results_expires_at,omitempty"`
 }
 
 type Batch struct {
@@ -371,6 +378,30 @@ type CreateBatchRequest struct {
 
 	// optional. The expiration policy for the output and/or error file that are generated for a batch.
 	OutputExpiresAfter *OutputExpiresAfter `json:"output_expires_after"`
+
+	// optional. When true, retain committed request results for polling via GET /v1/batches/{batch_id}/results.
+	PartialResults bool `json:"partial_results,omitempty"`
+}
+
+// BatchResultRecord is one committed request result matching the OpenAI batch output/error JSONL schema.
+type BatchResultRecord struct {
+	ID       string          `json:"id"`
+	CustomID string          `json:"custom_id"`
+	Response json.RawMessage `json:"response"`
+	Error    json.RawMessage `json:"error"`
+}
+
+// ListBatchResultsResponse is the paginated response for GET /v1/batches/{batch_id}/results.
+type ListBatchResultsResponse struct {
+	Object           string              `json:"object"`
+	BatchID          string              `json:"batch_id"`
+	BatchStatus      BatchStatus         `json:"batch_status"`
+	RequestCounts    BatchRequestCounts  `json:"request_counts"`
+	ResultsExpiresAt *int64              `json:"results_expires_at"`
+	Data             []BatchResultRecord `json:"data"`
+	FirstID          *string             `json:"first_id"`
+	LastID           *string             `json:"last_id"`
+	HasMore          bool                `json:"has_more"`
 }
 
 type OutputExpiresAfter struct {

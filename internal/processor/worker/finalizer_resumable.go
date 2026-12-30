@@ -259,11 +259,12 @@ func (p *Processor) finalizeResumableStatus(
 	dbJob.Status = doc
 	p.cleanupLosingArtifacts(ctx, dbJob)
 
-	// The entry objects are baked into the final artifacts and cascade with
-	// the row; purge the result prefix so the objects do not outlive the
-	// batch. Best-effort — the GC's prefix purge backstops a process that
-	// dies between the terminal write and this call.
-	p.purgeResultObjects(ctx, dbJob.ID, dbJob.TenantID)
+	// For opted-in partial-results jobs, retain checkpoint objects until
+	// results_expires_at so polling continues cleanly across finalization;
+	// batch-gc purges objects then entries once expired.
+	if dbJob.ResultsRetentionSeconds <= 0 {
+		p.purgeResultObjects(ctx, dbJob.ID, dbJob.TenantID)
+	}
 	return nil
 }
 

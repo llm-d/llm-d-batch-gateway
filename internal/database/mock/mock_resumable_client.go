@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -36,16 +37,20 @@ var _ api.ResumableStore = (*MockResumableStore)(nil)
 // mockResumableBatch is one in-memory batch_items row relevant to resumable
 // ownership.
 type mockResumableBatch struct {
-	processorID      string
-	epoch            int64
-	recoveryAttempts int64
-	resumable        bool
-	terminal         bool
-	leaseExpiresAt   time.Time
-	leaseRenewals    int
-	entries          []*api.ResumableEntry // ordered by ordinal
-	statusName       string                // current status name, for expected-status fences
-	statusDoc        []byte                // persisted terminal status document
+	processorID             string
+	epoch                   int64
+	recoveryAttempts        int64
+	resumable               bool
+	terminal                bool
+	leaseExpiresAt          time.Time
+	leaseRenewals           int
+	entries                 []*api.ResumableEntry // ordered by ordinal
+	publishedSeq            int64
+	resultsRetentionSeconds int64
+	resultsExpiresAt        int64
+	resultsPurgedAt         int64
+	statusName              string // current status name, for expected-status fences
+	statusDoc               []byte // persisted terminal status document
 }
 
 // MockResumableStore is a stateful in-memory api.ResumableStore. Writes are
@@ -54,10 +59,19 @@ type mockResumableBatch struct {
 type MockResumableStore struct {
 	mu      sync.Mutex
 	batches map[string]*mockResumableBatch
+	batchDB api.BatchDBClient
 
-	// Now resolves the current time for lease checks; defaults to time.Now.
-	// Tests can freeze it to exercise lease fencing deterministically.
+	// Now resolves the current time for lease and expiry checks; defaults to time.Now.
+	// Tests can freeze it to exercise lease fencing and retention deterministically.
 	Now func() time.Time
+}
+
+// BindBatchDB links a BatchDBClient so mock queries and finalization mirror
+// the single-table batch_items state shared in Postgres.
+func (m *MockResumableStore) BindBatchDB(db api.BatchDBClient) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.batchDB = db
 }
 
 func NewMockResumableStore() *MockResumableStore {
@@ -153,7 +167,9 @@ func (m *MockResumableStore) ActivateResumableBatch(ctx context.Context, activat
 			activation.BatchID, activation.Epoch, api.ErrConflict)
 	}
 
-	for _, e := range activation.Entries {
+	entries := slices.Clone(activation.Entries)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Ordinal < entries[j].Ordinal })
+	for _, e := range entries {
 		entry := &api.ResumableEntry{
 			BatchID:      activation.BatchID,
 			RequestID:    e.RequestID,
@@ -165,9 +181,12 @@ func (m *MockResumableStore) ActivateResumableBatch(ctx context.Context, activat
 			ResultSHA256: e.ResultSHA256,
 			ErrorCode:    e.ErrorCode,
 		}
+		if entry.Status == api.ResumableEntryFailed {
+			b.publishedSeq++
+			entry.PublicationSeq = b.publishedSeq
+		}
 		b.entries = append(b.entries, entry)
 	}
-	sort.Slice(b.entries, func(i, j int) bool { return b.entries[i].Ordinal < b.entries[j].Ordinal })
 
 	b.resumable = true
 	b.leaseExpiresAt = m.now().Add(activation.LeaseTTL)
@@ -205,37 +224,98 @@ func (m *MockResumableStore) FinalizeResumableBatch(ctx context.Context, fin *ap
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	syncDB := m.batchDB
+	nowUnix := m.now().Unix()
 	b, ok := m.batches[fin.BatchID]
+	var needsDBRetention bool
+	if ok && b.resultsRetentionSeconds == 0 && syncDB != nil {
+		needsDBRetention = true
+	}
+	m.mu.Unlock()
+
+	var dbRetention int64
+	if needsDBRetention {
+		items, _, _, err := syncDB.DBGet(ctx, &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{fin.BatchID}}}, true, 0, 1)
+		if err != nil {
+			return fmt.Errorf("FinalizeResumableBatch: read batch %s: %w", fin.BatchID, err)
+		}
+		if len(items) == 1 {
+			dbRetention = items[0].ResultsRetentionSeconds
+		}
+	}
+
+	m.mu.Lock()
+	b, ok = m.batches[fin.BatchID]
+	var statusToPersist []byte
+	var expiresAt int64
 	if ok && m.ownedFence(b, fin.ProcessorID, fin.Epoch) && b.statusName == fin.ExpectedStatus {
-		b.statusDoc = fin.Status
+		statusToPersist = fin.Status
+		if b.resultsRetentionSeconds == 0 && dbRetention > 0 {
+			b.resultsRetentionSeconds = dbRetention
+		}
+		if b.resultsRetentionSeconds > 0 {
+			if b.resultsExpiresAt == 0 {
+				b.resultsExpiresAt = nowUnix + b.resultsRetentionSeconds
+			}
+			expiresAt = b.resultsExpiresAt
+			var statusMap map[string]any
+			if err := json.Unmarshal(fin.Status, &statusMap); err == nil {
+				statusMap["results_expires_at"] = expiresAt
+				if stamped, err := json.Marshal(statusMap); err == nil {
+					statusToPersist = stamped
+				}
+			}
+		}
+		b.statusDoc = statusToPersist
 		b.terminal = true
 		b.resumable = false
 		b.leaseExpiresAt = time.Time{}
+	}
+	alreadyFinalized := ok && b.terminal && finalizeStatusEqual(b.statusDoc, fin.Status)
+	m.mu.Unlock()
+
+	if statusToPersist != nil {
+		if syncDB != nil {
+			items, _, _, err := syncDB.DBGet(ctx, &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{fin.BatchID}}}, true, 0, 1)
+			if err != nil {
+				return fmt.Errorf("FinalizeResumableBatch: reload batch %s: %w", fin.BatchID, err)
+			}
+			if len(items) == 1 {
+				updated := *items[0]
+				updated.Status = statusToPersist
+				updated.Resumable = false
+				updated.OwnerLeaseExpiresAt = time.Time{}
+				if expiresAt > 0 {
+					updated.ResultsExpiresAt = expiresAt
+				}
+				if err := syncDB.DBUpdate(ctx, &updated, nil); err != nil {
+					return fmt.Errorf("FinalizeResumableBatch: update batch %s: %w", fin.BatchID, err)
+				}
+			}
+		}
 		return nil
 	}
 	// Zero rows: the fence failed, or an earlier attempt committed the
-	// identical status document (ambiguous response). The comparison is
-	// semantic, mirroring the jsonb canonicalization of the row store.
-	if ok && b.terminal && jsonEqual(b.statusDoc, fin.Status) {
+	// transition (ambiguous response).
+	if alreadyFinalized {
 		return nil
 	}
 	return fmt.Errorf("FinalizeResumableBatch: %s is not owned by %s at epoch %d in status %q: %w",
 		fin.BatchID, fin.ProcessorID, fin.Epoch, fin.ExpectedStatus, api.ErrConflict)
 }
 
-// jsonEqual reports whether two JSON documents hold the same value,
-// ignoring key order and whitespace.
-func jsonEqual(a, b []byte) bool {
-	var av, bv any
-	if err := json.Unmarshal(a, &av); err != nil {
+func finalizeStatusEqual(committed, requested []byte) bool {
+	var cv, rv map[string]any
+	if err := json.Unmarshal(committed, &cv); err != nil {
 		return false
 	}
-	if err := json.Unmarshal(b, &bv); err != nil {
+	if err := json.Unmarshal(requested, &rv); err != nil {
 		return false
 	}
-	return reflect.DeepEqual(av, bv)
+	if _, hasReq := rv["results_expires_at"]; !hasReq {
+		delete(cv, "results_expires_at")
+	}
+	return reflect.DeepEqual(cv, rv)
 }
 
 func (m *MockResumableStore) RequeueResumableOrphan(ctx context.Context, batchID, processorID string, epoch int64, requireExpiredLease, bumpAttempts bool) error {
@@ -320,6 +400,8 @@ func (m *MockResumableStore) CheckpointEntryResult(ctx context.Context, batchID,
 		e.ResultBytes = result.ResultBytes
 		e.ResultSHA256 = result.ResultSHA256
 		e.ErrorCode = result.ErrorCode
+		b.publishedSeq++
+		e.PublicationSeq = b.publishedSeq
 		return true, nil
 	}
 	return false, entryNotUpdatable("CheckpointEntryResult", b, e, batchID, requestID, processorID, epoch)
@@ -416,4 +498,145 @@ func (m *MockResumableStore) HasOpenEntryByRequest(_ context.Context, requestID 
 		}
 	}
 	return false, nil
+}
+
+func (m *MockResumableStore) getBatchResultsMetaLocked(ctx context.Context, batchID, tenantID string) (*api.BatchResultsMeta, error) {
+	if m.batchDB == nil {
+		return nil, nil
+	}
+	nowUnix := m.now().Unix()
+	items, _, _, err := m.batchDB.DBGet(ctx, &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{batchID}, TenantID: tenantID}}, true, 0, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 || items[0].TenantID != tenantID {
+		return nil, nil
+	}
+	it := items[0]
+	purgedAt := it.ResultsPurgedAt
+	if b, ok := m.batches[batchID]; ok && purgedAt == 0 && b.resultsPurgedAt > 0 {
+		purgedAt = b.resultsPurgedAt
+	}
+	expired := purgedAt > 0 || (it.ResultsExpiresAt > 0 && nowUnix >= it.ResultsExpiresAt)
+	return &api.BatchResultsMeta{
+		TenantID:                it.TenantID,
+		Spec:                    it.Spec,
+		Status:                  it.Status,
+		ResultsRetentionSeconds: it.ResultsRetentionSeconds,
+		ResultsExpiresAt:        it.ResultsExpiresAt,
+		ResultsExpired:          expired,
+	}, nil
+}
+
+func (m *MockResumableStore) GetBatchResultsMeta(ctx context.Context, batchID, tenantID string) (*api.BatchResultsMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.getBatchResultsMetaLocked(ctx, batchID, tenantID)
+}
+
+func (m *MockResumableStore) ReadBatchResultsPage(
+	ctx context.Context, batchID, tenantID string,
+	resolve func(meta *api.BatchResultsMeta) (api.BatchResultsPageQuery, error),
+) (*api.BatchResultsPage, error) {
+	if resolve == nil {
+		return nil, fmt.Errorf("ReadBatchResultsPage: nil resolve callback")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	meta, err := m.getBatchResultsMetaLocked(ctx, batchID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if meta == nil {
+		return nil, nil
+	}
+	plan, err := resolve(meta)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.List {
+		return &api.BatchResultsPage{Meta: meta}, nil
+	}
+	entries, hasMore, err := m.listPublishedEntriesLocked(batchID, plan.AfterRequestID, plan.Limit)
+	if err != nil {
+		return nil, err
+	}
+	return &api.BatchResultsPage{
+		Meta:    meta,
+		Entries: entries,
+		HasMore: hasMore,
+	}, nil
+}
+
+func (m *MockResumableStore) listPublishedEntriesLocked(batchID, afterRequestID string, limit int) ([]*api.ResumableEntry, bool, error) {
+	if limit <= 0 {
+		return nil, false, fmt.Errorf("listPublishedEntries: limit must be > 0")
+	}
+	b, ok := m.batches[batchID]
+	if !ok {
+		if afterRequestID != "" {
+			return nil, false, api.ErrInvalidCursor
+		}
+		return nil, false, nil
+	}
+	var cursorSeq int64
+	if afterRequestID != "" {
+		found := false
+		for _, e := range b.entries {
+			if e.RequestID == afterRequestID && e.PublicationSeq > 0 {
+				cursorSeq = e.PublicationSeq
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false, api.ErrInvalidCursor
+		}
+	}
+	var published []*api.ResumableEntry
+	for _, e := range b.entries {
+		if e.PublicationSeq > cursorSeq {
+			entry := *e
+			published = append(published, &entry)
+		}
+	}
+	sort.Slice(published, func(i, j int) bool { return published[i].PublicationSeq < published[j].PublicationSeq })
+	hasMore := len(published) > limit
+	if hasMore {
+		published = published[:limit]
+	}
+	return published, hasMore, nil
+}
+
+func (m *MockResumableStore) DeleteBatchEntries(_ context.Context, batchID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if b, ok := m.batches[batchID]; ok {
+		b.entries = nil
+	}
+	return nil
+}
+
+func (m *MockResumableStore) MarkBatchResultsPurged(ctx context.Context, batchID string) error {
+	m.mu.Lock()
+	batchDB := m.batchDB
+	nowUnix := m.now().Unix()
+	if b, ok := m.batches[batchID]; ok && b.resultsPurgedAt == 0 {
+		b.resultsPurgedAt = nowUnix
+	}
+	m.mu.Unlock()
+	if batchDB == nil {
+		return nil
+	}
+	items, _, _, err := batchDB.DBGet(ctx, &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{batchID}}}, true, 0, 1)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 || items[0].ResultsPurgedAt > 0 {
+		return nil
+	}
+	updated := *items[0]
+	updated.ResultsPurgedAt = nowUnix
+	return batchDB.DBUpdate(ctx, &updated, nil)
 }

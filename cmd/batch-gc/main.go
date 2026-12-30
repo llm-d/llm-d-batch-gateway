@@ -116,6 +116,7 @@ func run() error {
 	}
 
 	gc := collector.NewGarbageCollector(clients.BatchDB, clients.FileDB, clients.File, cfg.DryRun, cfg.Collector.Interval, cfg.Collector.MaxConcurrency, nil)
+	gc.SetResumableStore(clients.Resumable)
 
 	g, gCtx := errgroup.WithContext(ctx)
 	g.Go(func() error {

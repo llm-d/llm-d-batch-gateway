@@ -190,6 +190,29 @@ An `s3://` reference into the gateway's files bucket must sit under the batch te
 | `processor.config.resumable.finalizeConcurrency` | `16` | Bounds the parallel result-object fetches during resumable finalization. |
 | `processor.config.resumable.finalizeTimeout` | `"30m"` | Budget for one resumable finalization attempt. |
 
+### Partial results
+
+Opt-in partial-result polling (`GET /v1/batches/{batch_id}/results`) is
+disabled by default. It reuses the API server's existing `batch` PostgreSQL
+pool (no additional pool is opened).
+
+| Key | Default | Description |
+| --- | ------- | ----------- |
+| `apiserver.config.batchAPI.partialResultsEnabled` | `false` | Enables `partial_results: true` on `POST /v1/batches` and serves `GET /v1/batches/{batch_id}/results`. |
+| `apiserver.config.batchAPI.partialResultsMaxBytes` | `16777216` | Soft response byte cap (16 MiB) applied before object-store reads; the first valid record is always returned even if larger. |
+
+**Mandatory rollout order:**
+
+1. Apply database migration `0002_partial_results.sql`.
+2. Upgrade all Processors, API servers (with `partialResultsEnabled: false`), and GC to the release containing partial-results support.
+3. Enable `partialResultsEnabled: true` only after every replica is upgraded.
+
+**Safe downgrade order:**
+
+1. Set `partialResultsEnabled: false` on all API servers.
+2. Wait until every opted-in batch (`results_retention_seconds > 0`) has `results_purged_at IS NOT NULL`.
+3. Only then downgrade Processor or GC. The database `chk_batch_items_results_expiry` constraint blocks older writers from terminalizing an opted-in batch without `results_expires_at`.
+
 ### PostgreSQL connection pools
 
 Each pod opens several independent PostgreSQL connection pools from the same
@@ -197,7 +220,7 @@ URL:
 
 | Component | Pools | Count |
 | --------- | ----- | ----- |
-| API server | batch, file, queue, events | 4 |
+| API server | batch (shared with partial-result reads), file, queue, events | 4 |
 | Processor | batch, file, queue, resumable, events | 5 |
 | GC | batch, file, queue, resumable | 4 |
 

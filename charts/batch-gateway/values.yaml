@@ -266,6 +266,14 @@ apiserver:
     observabilityShutdownTimeoutSeconds: 60
     batchAPI:
       eventTTLSeconds: 2592000
+      # Rollout order: (1) apply migration 0002, (2) upgrade all Processors,
+      # API servers (with partialResultsEnabled: false), and GC to vN+1,
+      # (3) set partialResultsEnabled: true.
+      # Safe downgrade: set partialResultsEnabled: false and wait until every
+      # opted-in batch has results_purged_at IS NOT NULL before downgrading
+      # Processor or GC.
+      partialResultsEnabled: false
+      partialResultsMaxBytes: 16777216
       passThroughHeaders:
         - Authorization
       # null inherits global.extraEndpoints. A list, including [], overrides it.

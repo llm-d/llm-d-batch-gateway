@@ -620,6 +620,40 @@ func TestDeletePrefix_SucceedsAfterRetry(t *testing.T) {
 	}
 }
 
+type scriptedDeletePrefixClient struct {
+	api.BatchFilesClient
+	calls, retryDeleted int
+	transient, retryErr error
+}
+
+func (s *scriptedDeletePrefixClient) DeletePrefix(context.Context, string, string) (int, error) {
+	s.calls++
+	if s.calls == 1 {
+		return 1, s.transient
+	}
+	return s.retryDeleted, s.retryErr
+}
+
+func TestDeletePrefix_AccumulatesPartialCount(t *testing.T) {
+	transient := errors.New("transient partial delete failure")
+	for _, tc := range []struct {
+		name                                 string
+		retryErr                             error
+		retryDeleted, wantDeleted, wantCalls int
+	}{
+		{"recovery", nil, 1, 2, 2},
+		{"exhaustion", transient, 0, 1, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &scriptedDeletePrefixClient{transient: transient, retryDeleted: tc.retryDeleted, retryErr: tc.retryErr}
+			deleted, err := New(mock, retryCfg(), "test").DeletePrefix(t.Context(), "folder", "results/job-1/")
+			if deleted != tc.wantDeleted || !errors.Is(err, tc.retryErr) || mock.calls != tc.wantCalls {
+				t.Fatalf("deleted=%d err=%v calls=%d, want %d %v %d", deleted, err, mock.calls, tc.wantDeleted, tc.retryErr, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func metricsCtx() context.Context {
 	return context.Background()
 }

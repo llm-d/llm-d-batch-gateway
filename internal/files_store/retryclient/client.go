@@ -327,8 +327,8 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 			logr.FromContextOrDiscard(ctx).Info("Retrying file delete prefix",
 				"prefix", prefix, "attempt", attempt, "maxRetries", c.cfg.MaxRetries)
 		}
-		var delErr error
-		deleted, delErr = c.inner.DeletePrefix(ctx, folderName, prefix)
+		n, delErr := c.inner.DeletePrefix(ctx, folderName, prefix)
+		deleted += n
 		return delErr
 	})
 	if err != nil {

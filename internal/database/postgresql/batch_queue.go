@@ -251,10 +251,26 @@ func (c *PostgresBatchQueueClient) PQDelete(ctx context.Context, jobPriority *ap
 			FOR UPDATE SKIP LOCKED
 		)
 		UPDATE batch_items
-		SET status = jsonb_set(
-			jsonb_set(status, '{status}', '"cancelled"'),
-			'{cancelled_at}', to_jsonb($2::bigint)
-		),
+		SET status = CASE
+				WHEN results_retention_seconds IS NOT NULL AND results_retention_seconds > 0 THEN
+					jsonb_set(
+						jsonb_set(
+							jsonb_set(status, '{status}', '"cancelled"'),
+							'{cancelled_at}', to_jsonb($2::bigint)
+						),
+						'{results_expires_at}', to_jsonb(FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint + results_retention_seconds)
+					)
+				ELSE
+					jsonb_set(
+						jsonb_set(status, '{status}', '"cancelled"'),
+						'{cancelled_at}', to_jsonb($2::bigint)
+					)
+			END,
+			results_expires_at = CASE
+				WHEN results_retention_seconds IS NOT NULL AND results_retention_seconds > 0 AND results_expires_at IS NULL
+					THEN FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint + results_retention_seconds
+				ELSE results_expires_at
+			END,
 		    epoch = epoch + 1
 		FROM queued
 		WHERE batch_items.id = queued.id`,

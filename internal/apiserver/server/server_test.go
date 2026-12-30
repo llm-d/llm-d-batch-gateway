@@ -29,8 +29,10 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +40,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
 	"github.com/llm-d/llm-d-batch-gateway/internal/apiserver/common"
+	mockdb "github.com/llm-d/llm-d-batch-gateway/internal/database/mock"
+	mockfiles "github.com/llm-d/llm-d-batch-gateway/internal/files_store/mock"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
 )
 
@@ -283,5 +287,68 @@ func TestGracefulShutdown_InFlightRequestCompletes(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Start() to return")
+	}
+}
+
+func newPartialTestMux(t *testing.T, enabled, withResumable, withFile bool) http.Handler {
+	t.Helper()
+	cfg := &common.ServerConfig{
+		InputHeaders: map[string]string{common.InputHeaderKeyTenant: "X-MaaS-Username", common.InputHeaderKeyProxyToken: "X-Gateway-Token"},
+		ProxyToken:   "secret-token",
+		BatchAPI:     common.BatchAPIConfig{PartialResultsEnabled: enabled, PartialResultsMaxBytes: 16 << 20},
+	}
+	cs := &clientset.Clientset{}
+	if withResumable {
+		cs.Resumable = mockdb.NewMockResumableStore()
+	}
+	if withFile {
+		cs.File = mockfiles.NewMockBatchFilesClient(t.TempDir())
+	}
+	mux, err := newAPIMux(cfg, cs, testr.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mux
+}
+
+func TestPartialResultsRouteAuthAndAvailability(t *testing.T) {
+	disabled := newPartialTestMux(t, false, true, true)
+	enabled := newPartialTestMux(t, true, true, true)
+	noStore := newPartialTestMux(t, true, false, true)
+	noFile := newPartialTestMux(t, true, true, false)
+	const batches = "/v1/batches"
+	const results = batches + "/batch_missing/results"
+	const body = `{"input_file_id":"file_1","endpoint":"/v1/chat/completions","completion_window":"24h","partial_results":true,"output_expires_after":{"anchor":"created_at","seconds":3600}}`
+	token := http.Header{"X-Gateway-Token": {"secret-token"}}
+	tenant := http.Header{"X-Maas-Username": {"tenant-a"}}
+	auth := token.Clone()
+	auth.Set("X-MaaS-Username", "tenant-a")
+	for _, tc := range []struct {
+		name               string
+		mux                http.Handler
+		method, path, body string
+		headers            http.Header
+		want               int
+	}{
+		{"disabled before auth", disabled, "GET", results, "", nil, 404},
+		{"disabled with auth", disabled, "GET", results, "", auth, 404},
+		{"no store before auth", noStore, "GET", results, "", nil, 404},
+		{"no file before auth", noFile, "GET", results, "", nil, 404},
+		{"missing token", enabled, "GET", results, "", tenant, 401},
+		{"missing tenant", enabled, "GET", results, "", token, 401},
+		{"missing batch", enabled, "GET", results, "", auth, 404},
+		{"list still requires auth", disabled, "GET", batches, "", nil, 401},
+		{"create without file", noFile, "POST", batches, body, auth, 400},
+		{"create without store", noStore, "POST", batches, body, auth, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header = tc.headers.Clone()
+			rr := httptest.NewRecorder()
+			tc.mux.ServeHTTP(rr, req)
+			if rr.Code != tc.want || (tc.method == http.MethodPost && !strings.Contains(rr.Body.String(), `"param":"partial_results"`)) {
+				t.Fatalf("got %d %s, want %d", rr.Code, rr.Body, tc.want)
+			}
+		})
 	}
 }

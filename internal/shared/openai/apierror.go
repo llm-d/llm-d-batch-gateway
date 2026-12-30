@@ -45,6 +45,15 @@ func NewAPIError(httpStatus int, errorType string, message string, param *string
 	}
 }
 
+func NewAPIErrorWithCode(httpStatus int, errorType, code, message string, param *string) APIError {
+	apiErr := NewAPIError(httpStatus, errorType, message, param)
+	if code != "" {
+		c := code
+		apiErr.Code = &c
+	}
+	return apiErr
+}
+
 type ErrorResponse struct {
 	Error APIError `json:"error"`
 }

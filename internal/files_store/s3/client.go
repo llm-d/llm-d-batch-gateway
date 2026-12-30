@@ -704,6 +704,7 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 
 	logger := logr.FromContextOrDiscard(ctx).V(logging.INFO)
 	var deleted int
+	var deleteErrs []error
 	var token *string
 	for {
 		out, err := c.s3Client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
@@ -712,7 +713,7 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 			ContinuationToken: token,
 		})
 		if err != nil {
-			return deleted, err
+			return deleted, errors.Join(append(deleteErrs, err)...)
 		}
 
 		objects := make([]types.ObjectIdentifier, 0, len(out.Contents))
@@ -728,10 +729,17 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 				Delete: &types.Delete{Objects: objects[start:end], Quiet: aws.Bool(true)},
 			})
 			if err != nil {
-				return deleted, err
+				return deleted, errors.Join(append(deleteErrs, err)...)
 			}
 			for _, e := range del.Errors {
-				logger.Info("Failed to delete object", "key", *e.Key, "message", *e.Message)
+				code := aws.ToString(e.Code)
+				key := aws.ToString(e.Key)
+				msg := aws.ToString(e.Message)
+				if code == "NoSuchKey" {
+					continue
+				}
+				logger.Info("Failed to delete object", "key", key, "code", code, "message", msg)
+				deleteErrs = append(deleteErrs, fmt.Errorf("delete %q (%s): %s", key, code, msg))
 			}
 			deleted += end - start - len(del.Errors)
 		}
@@ -742,6 +750,9 @@ func (c *Client) DeletePrefix(ctx context.Context, folderName, prefix string) (i
 		token = out.NextContinuationToken
 	}
 
+	if len(deleteErrs) > 0 {
+		return deleted, errors.Join(deleteErrs...)
+	}
 	logger.Info("Prefix deleted", "bucket", c.bucket, "prefix", keyPrefix, "objects", deleted)
 	return deleted, nil
 }

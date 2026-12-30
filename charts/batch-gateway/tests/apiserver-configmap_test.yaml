@@ -220,3 +220,24 @@ tests:
     asserts:
       - isKind:
           of: ConfigMap
+
+  - it: should render partial results disabled by default with 16 MiB cap
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'partial_results_enabled: false'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'partial_results_max_bytes: 16777216'
+
+  - it: should render overridden partial results config
+    set:
+      apiserver.config.batchAPI.partialResultsEnabled: true
+      apiserver.config.batchAPI.partialResultsMaxBytes: 8388608
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'partial_results_enabled: true'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'partial_results_max_bytes: 8388608'
