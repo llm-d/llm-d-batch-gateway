@@ -19,6 +19,7 @@ package inference
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +168,81 @@ func TestAsyncSharedClient_Cancel(t *testing.T) {
 		}
 		if got != active {
 			t.Fatalf("cancellation marker = %q, want active token %q", got, active)
+		}
+	})
+
+	t.Run("cancel covers every generation of a reused request ID", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		poolName := "cancel-generations-pool"
+		requestQueue := asyncQueuePrefix + "requests:" + poolName
+
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+
+		p, err := producer.NewRedisSortedSetProducer(
+			producer.RedisSortedSetConfig{
+				RequestQueueName: requestQueue,
+				ResultQueueName:  asyncQueuePrefix + "results:" + poolName,
+			},
+			producer.WithRedisClient(rdb),
+		)
+		if err != nil {
+			t.Fatalf("NewRedisSortedSetProducer: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+
+		client := newAsyncSharedClient(p, time.Second, testLogger(t))
+		const requestID = "cancel-reused"
+
+		submit := func() string {
+			t.Helper()
+			if submitErr := client.Submit(context.Background(), &GenerateRequest{
+				RequestID: requestID,
+				Endpoint:  "/v1/completions",
+				Params:    map[string]any{"model": "test-model"},
+			}); submitErr != nil {
+				t.Fatalf("Submit error: %s", submitErr.Message)
+			}
+			token, err := mr.Get(api.RequestActiveTokenKey(requestID))
+			if err != nil || token == "" {
+				t.Fatalf("expected active request token after Submit, got %q err=%v", token, err)
+			}
+			return token
+		}
+
+		first := submit()
+		second := submit()
+		if first == second {
+			t.Fatal("expected each submission to create a new request generation")
+		}
+
+		if err := client.Cancel(context.Background(), []string{requestID}); err != nil {
+			t.Fatalf("Cancel error: %v", err)
+		}
+
+		cancelled, err := rdb.SMembers(context.Background(), api.RequestCancelledGenerationsKey(requestID)).Result()
+		if err != nil {
+			t.Fatalf("read cancelled generations: %v", err)
+		}
+		if len(cancelled) != 2 || !slices.Contains(cancelled, first) || !slices.Contains(cancelled, second) {
+			t.Fatalf("cancelled generations = %v, want %q and %q", cancelled, first, second)
+		}
+
+		marker, err := mr.Get(api.RequestCancellationKey(requestID))
+		if err != nil {
+			t.Fatalf("get cancellation marker: %v", err)
+		}
+		if marker != second {
+			t.Fatalf("cancellation marker = %q, want active token %q", marker, second)
+		}
+
+		third := submit()
+		cancelled, err = rdb.SMembers(context.Background(), api.RequestCancelledGenerationsKey(requestID)).Result()
+		if err != nil {
+			t.Fatalf("read cancelled generations after resubmit: %v", err)
+		}
+		if slices.Contains(cancelled, third) {
+			t.Fatalf("submission after cancel was cancelled: generation %q", third)
 		}
 	})
 

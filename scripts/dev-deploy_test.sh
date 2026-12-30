@@ -213,7 +213,7 @@ for existing in false true; do
     assert_log 'helm upgrade --install dispatcher '
     assert_log 'helm upgrade --install dispatcher-scrape '
     assert_log 'helm upgrade --install dispatcher-prom '
-    assert_log 'oci://ghcr.io/llm-d/charts/llm-d-async --version v1.1.0'
+    assert_log 'oci://ghcr.io/llm-d/charts/llm-d-async --version v1.2.0'
     assert_log '--set-string ap.image.repository=localhost:5000/async --set-string ap.image.tag=dispatcher-test@sha256:62a3e78320b0423c3c2ed327e6b870f786c3daf48f81a34f9e0332c80905663c --set-string ap.imagePullPolicy=IfNotPresent'
     assert_log 'docker buildx imagetools inspect --format {{.Manifest.Digest}} localhost:5000/async:dispatcher-test'
     for release in dispatcher dispatcher-scrape dispatcher-prom; do
