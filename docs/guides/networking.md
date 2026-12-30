@@ -45,6 +45,12 @@ apiserver:
 
 The chart creates a `Certificate` resource; cert-manager handles issuance, storage, and rotation of the TLS Secret automatically.
 
+#### Certificate rotation
+
+With either option, the API server picks up a renewed certificate without a restart. It checks the mounted files at most every 10 seconds, when a client connects. Kubernetes can take a minute or more to update the mounted files after the Secret changes. If the new files cannot be loaded, the API server logs an error and keeps serving the previous certificate.
+
+Open connections and resumed TLS sessions do not check the new certificate. If a private key is compromised, restart the API server after replacing the certificate so that every client does.
+
 ### 1.2 Endpoints
 
 #### API port (default 8000)
