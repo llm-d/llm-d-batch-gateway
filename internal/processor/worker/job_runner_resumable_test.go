@@ -29,6 +29,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"crypto/sha256"
@@ -2275,6 +2276,65 @@ func TestRenewBatchLease(t *testing.T) {
 			t.Fatal("renewBatchLease did not stop after done closed")
 		}
 	})
+
+	failures := []struct {
+		name string
+		fail func(ctx context.Context) error
+	}{
+		{
+			name: "lease survives a single renewal error",
+			fail: func(context.Context) error { return errors.New("connection reset") },
+		},
+		{
+			name: "lease survives a single hung renewal",
+			fail: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+	}
+	for _, tt := range failures {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Only the first renewal fails: it is the one that runs
+				// against the lease taken at activation.
+				store := &failFirstRenewalStore{MockResumableStore: seedActivated(t), fail: tt.fail}
+				cfg := config.NewConfig()
+				cfg.Resumable.LeaseDuration = time.Minute // the lease seedActivated takes
+				p := mustNewProcessor(t, cfg, &clientset.Clientset{Resumable: store})
+
+				lost := false
+				done := make(chan struct{})
+				go p.renewBatchLease(t.Context(), jobItem, func() { lost = true }, done)
+
+				time.Sleep(3 * cfg.Resumable.LeaseDuration)
+				close(done)
+				synctest.Wait()
+
+				if lost {
+					t.Fatal("a single failed renewal must not trip onOwnershipLost")
+				}
+				if got := store.LeaseRenewals(jobID); got < 1 {
+					t.Fatalf("lease renewals = %d, want >= 1", got)
+				}
+			})
+		})
+	}
+}
+
+// failFirstRenewalStore fails the first lease renewal with fail and passes
+// later ones through.
+type failFirstRenewalStore struct {
+	*mockdb.MockResumableStore
+	fail  func(ctx context.Context) error
+	calls atomic.Int32
+}
+
+func (s *failFirstRenewalStore) RenewResumableBatchLease(ctx context.Context, batchID, processorID string, epoch int64, ttl time.Duration) error {
+	if s.calls.Add(1) == 1 {
+		return s.fail(ctx)
+	}
+	return s.MockResumableStore.RenewResumableBatchLease(ctx, batchID, processorID, epoch, ttl)
 }
 
 // gateFilesClient wraps a files client whose Retrieve blocks until gate
