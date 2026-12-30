@@ -367,7 +367,7 @@ test-postgres-local:
 	if [ "$$ready" -ne 1 ]; then "$$tool" logs "$$container"; exit 1; fi; \
 	mapped="$$("$$tool" port "$$container" 5432/tcp)"; \
 	port="$${mapped##*:}"; \
-	TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:$$port/batch_gateway_test?sslmode=disable" $(MAKE) test-postgres
+	TEST_POSTGRES_URL="postgresql://postgres:postgres@127.0.0.1:$$port/batch_gateway_test?sslmode=disable" $(MAKE) test-postgres
 
 ## test-integration-gcs: Run the standalone GCS integration tests against a
 ##                       containerized fake-gcs-server (fsouza/fake-gcs-server),

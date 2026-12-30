@@ -71,6 +71,56 @@ helm upgrade my-release ./charts/batch-gateway \
   --dry-run --debug
 ```
 
+### Upgrading to Batch Gateway v1.2: prepare an existing PostgreSQL Secret
+
+The chart does not create this Secret. The existing release refers to an application Secret through `global.secretName`;
+that Secret was created outside Helm and contains the `postgresql-url` key. Find its name with:
+
+```bash
+helm get values <release-name> --namespace <namespace> --all -o jsonpath='{.global.secretName}'
+```
+
+Before upgrading to Batch Gateway v1.2, inspect that Secret when its `postgresql-url` value omits `sslmode`:
+
+```bash
+kubectl get secret <secret-name> -o jsonpath='{.data.postgresql-url}' | base64 -d
+```
+
+pgx treats an omitted `sslmode` as `prefer`, which can fall back to plaintext.
+Before the upgrade, update the `postgresql-url` key in the existing Secret:
+
+- For a TLS database, use `sslmode=require`, `sslmode=verify-ca`, or `sslmode=verify-full`. These values work with both TLS 1.2 and TLS 1.3.
+- For an intentional local plaintext database, use `sslmode=disable`.
+
+```bash
+kubectl patch secret <secret-name> \
+  --namespace <namespace> \
+  --type merge \
+  -p '{"stringData":{"postgresql-url":"postgresql://<user>:<password>@<host>:5432/<database>?sslmode=require"}}'
+```
+
+Above command shows `sslmode=require` as one valid example. Replace it with `verify-ca` or `verify-full` when certificate verification is required.
+
+Use `?sslmode=...` when the URL has no query string. If it already has one,
+use `&sslmode=...` instead. The patch changes only the `postgresql-url` key and leaves the other Secret keys unchanged.
+
+If a Batch Gateway-connected PostgreSQL endpoint supports TLS 1.2 but not TLS 1.3, also set in chart:
+
+```yaml
+global:
+  clientTLS:
+    minVersion: "VersionTLS12"
+```
+
+With that compatibility mode, omitted `sslmode`, `sslmode=prefer` and `sslmode=allow` can still use plaintext; use one of the explicit TLS modes to require TLS.
+
+In async dispatch, the external Async Processor uses its own `ap.tls.minVersion` for the inference gateway and its own queue connections.
+Set that value separately when those endpoints support TLS 1.2 but not TLS 1.3.
+For a TLS 1.2-only endpoint shared by both components, set Batch Gateway to `global.clientTLS.minVersion: "VersionTLS12"` and Async Processor to `ap.tls.minVersion: "1.2"`.
+
+If an existing release sets `apiserver.tls.cipherSuites`, set `apiserver.tls.minVersion: "VersionTLS12"` before upgrading or remove the
+cipher-suite list. Cipher suites apply only to TLS 1.2; the chart rejects them with the TLS 1.3 default.
+
 ### What a rolling upgrade does
 
 Any `helm upgrade` or `helm rollback` that changes an image, a pod template or a
