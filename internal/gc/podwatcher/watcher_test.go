@@ -45,6 +45,9 @@ func readyPod(name string) *corev1.Pod {
 			Conditions: []corev1.PodCondition{
 				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
 			},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "processor", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			},
 		},
 	}
 }
@@ -225,31 +228,54 @@ func TestWatcher(t *testing.T) {
 	})
 }
 
-func TestIsPodReady(t *testing.T) {
-	t.Run("ready pod", func(t *testing.T) {
-		pod := readyPod("test")
-		if !isPodReady(pod) {
-			t.Error("expected pod to be ready")
-		}
-	})
+func TestLivePods(t *testing.T) {
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	waiting := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	terminated := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
+	processor := func(state corev1.ContainerState) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: "processor", State: state}
+	}
+	sidecar := func(state corev1.ContainerState) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: "sidecar", State: state}
+	}
 
-	t.Run("not ready pod", func(t *testing.T) {
-		pod := &corev1.Pod{
-			Status: corev1.PodStatus{
-				Conditions: []corev1.PodCondition{
-					{Type: corev1.PodReady, Status: corev1.ConditionFalse},
-				},
-			},
-		}
-		if isPodReady(pod) {
-			t.Error("expected pod to not be ready")
-		}
-	})
+	tests := []struct {
+		name        string
+		ready       corev1.ConditionStatus
+		containers  []corev1.ContainerStatus
+		terminating bool
+		want        bool
+	}{
+		{name: "ready and running", ready: corev1.ConditionTrue, containers: []corev1.ContainerStatus{processor(running)}, want: true},
+		{name: "unready but running", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{processor(running)}, want: true},
+		{name: "running with a terminated sidecar", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{sidecar(terminated), processor(running)}, want: true},
+		{name: "terminated with a running sidecar", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{processor(terminated), sidecar(running)}, want: false},
+		{name: "waiting to restart", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{processor(waiting)}, want: false},
+		{name: "terminated", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{processor(terminated)}, want: false},
+		{name: "not started", ready: corev1.ConditionFalse, want: false},
+		{name: "terminating", ready: corev1.ConditionFalse, containers: []corev1.ContainerStatus{processor(running)}, terminating: true, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := readyPod("processor-0")
+			pod.Status.Conditions[0].Status = tt.ready
+			pod.Status.ContainerStatuses = tt.containers
+			if tt.terminating {
+				pod.DeletionTimestamp = ptr.To(metav1.Now())
+			}
+			w := &Watcher{
+				clientset:        fake.NewSimpleClientset(pod),
+				namespace:        testNamespace,
+				podLabelSelector: testSelector,
+			}
 
-	t.Run("no conditions", func(t *testing.T) {
-		pod := &corev1.Pod{}
-		if isPodReady(pod) {
-			t.Error("expected pod with no conditions to not be ready")
-		}
-	})
+			live, err := w.LivePods(context.Background())
+			if err != nil {
+				t.Fatalf("LivePods() error = %v", err)
+			}
+			if got := live["processor-0"]; got != tt.want {
+				t.Errorf("live = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }

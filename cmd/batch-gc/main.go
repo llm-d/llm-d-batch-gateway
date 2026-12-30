@@ -157,8 +157,8 @@ func run() error {
 			return fmt.Errorf("failed to create pod watcher: %w", err)
 		}
 
-		// Refresh the reconciler's live set from actual pod readiness each cycle,
-		// so a freshly-Ready replica is never a false orphan even before the
+		// Refresh the reconciler's live set from actual pod state each cycle,
+		// so a freshly started replica is never a false orphan even before the
 		// StatefulSet reports stable.
 		rec.SetLivePodRefresher(pw.LivePods)
 
