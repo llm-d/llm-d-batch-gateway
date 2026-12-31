@@ -485,6 +485,9 @@ multipartParts:
 	fileWriterDone = true
 	committedMeta, commitErr := fileWriter.Commit(ctx)
 	if commitErr != nil {
+		// storageName is unique to this request, so anything a failed commit
+		// left behind is this upload's; let the deferred cleanup delete it.
+		stored = true
 		writeStoreError(commitErr)
 		return
 	}
