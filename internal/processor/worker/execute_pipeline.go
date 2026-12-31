@@ -272,6 +272,10 @@ func (p *Processor) buildRequestDispatcher(ctx context.Context, modelMap *modelM
 	if err != nil {
 		return nil, nil, err
 	}
+	// Share the processor-wide global semaphore: a fresh one per job would
+	// make concurrency.global a per-job budget instead of the documented
+	// ceiling across all workers.
+	aimd = aimd.WithGlobalSemaphore(p.globalSem)
 	return pipeline.NewPreDispatcher(aimd).WithBeforeSubmit(fence), func() {}, nil
 }
 
