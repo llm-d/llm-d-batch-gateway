@@ -58,6 +58,7 @@ data:
     {{- if .Values.processor.config.asyncDispatch }}
     async_dispatch:
       transport: {{ default "redis-sortedset" .Values.processor.config.asyncDispatch.transport | quote }}
+      redis_payload_keys: {{ default false .Values.processor.config.asyncDispatch.redisPayloadKeys }}
       result_poll_timeout: {{ .Values.processor.config.asyncDispatch.resultPollTimeout | quote }}
       poll_interval: {{ default "1s" .Values.processor.config.asyncDispatch.pollInterval | quote }}
       max_connections: {{ .Values.processor.config.asyncDispatch.maxConnections }}

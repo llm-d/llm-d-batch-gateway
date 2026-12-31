@@ -161,6 +161,10 @@ type AsyncDispatchConfig struct {
 	// at runtime when the transport is "redis-sortedset".
 	RedisURL string `yaml:"-"`
 
+	// RedisPayloadKeys stores payloads outside Redis sorted-set queue entries.
+	// Enable only after every dispatcher on the queue supports payload references.
+	RedisPayloadKeys bool `yaml:"redis_payload_keys"`
+
 	// SQLURL is the PostgreSQL connection URL. It is populated from the shared
 	// database client configuration when the transport is "sql".
 	SQLURL string `yaml:"-"`
@@ -687,6 +691,9 @@ func (c *ProcessorConfig) validateAsyncDispatchConfig() error {
 	if transport == inference.AsyncTransportSQL && c.AsyncDispatchConfig.MaxConnections <= 0 {
 		return fmt.Errorf("async_dispatch.max_connections must be > 0")
 	}
+	if transport != inference.AsyncTransportRedisSortedSet && c.AsyncDispatchConfig.RedisPayloadKeys {
+		return fmt.Errorf("async_dispatch.redis_payload_keys requires transport redis-sortedset")
+	}
 	if c.AsyncDispatchConfig.ResultPollTimeout <= 0 {
 		return fmt.Errorf("async_dispatch.result_poll_timeout must be > 0")
 	}
@@ -875,6 +882,7 @@ func ResolveModelGateways(cfg *ProcessorConfig) (*ResolvedGateways, error) {
 		}
 		result.Async = &inference.AsyncClientConfig{
 			Transport:         cfg.AsyncDispatchConfig.Transport,
+			RedisPayloadKeys:  cfg.AsyncDispatchConfig.RedisPayloadKeys,
 			MaxConnections:    cfg.AsyncDispatchConfig.MaxConnections,
 			Models:            models,
 			ResultPollTimeout: cfg.AsyncDispatchConfig.ResultPollTimeout,

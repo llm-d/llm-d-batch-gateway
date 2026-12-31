@@ -17,6 +17,7 @@ limitations under the License.
 package inference
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -30,6 +31,94 @@ import (
 )
 
 const testAsyncConsumerID = "processor-0"
+
+func TestAsyncResolverRedisPayloadKeys(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "inline by default"
+		if enabled {
+			name = "payload references enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			mr := miniredis.RunT(t)
+			const requestQueue = "image-requests"
+			r, err := NewAsyncResolver(context.Background(), AsyncClientConfig{
+				RedisURL:          "redis://" + mr.Addr(),
+				RedisPayloadKeys:  enabled,
+				ConsumerID:        testAsyncConsumerID,
+				ResultPollTimeout: time.Second,
+				Models: map[string]AsyncModelPoolConfig{
+					"model-a": {PoolName: "pool-a", RequestQueueName: requestQueue, ResultQueueName: "image-results"},
+				},
+			}, testLogger(t))
+			if err != nil {
+				t.Fatalf("NewAsyncResolver: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			params := map[string]any{
+				"model": "model-a",
+				"messages": []any{map[string]any{
+					"role": "user",
+					"content": []any{map[string]any{
+						"type":      "image_url",
+						"image_url": map[string]any{"url": "data:image/png;base64," + strings.Repeat("A", 472*1024)},
+					}},
+				}},
+			}
+			if err := r.SharedClientFor("model-a").Submit(context.Background(), &GenerateRequest{
+				RequestID: "image-1", Endpoint: "/v1/chat/completions", Params: params,
+			}); err != nil {
+				t.Fatalf("Submit: %s", err.Message)
+			}
+			members, err := mr.ZMembers(requestQueue)
+			if err != nil || len(members) != 1 {
+				t.Fatalf("queue has %d members, error %v; want one", len(members), err)
+			}
+			var request asyncapi.InternalRequest
+			if err := json.Unmarshal([]byte(members[0]), &request); err != nil {
+				t.Fatalf("decode envelope: %v", err)
+			}
+			if request.PublicRequest == nil {
+				t.Fatal("missing public request")
+			}
+			if enabled {
+				if request.PayloadRef == "" {
+					t.Fatal("missing payload reference")
+				}
+				if len(members[0]) > 4096 {
+					t.Fatalf("scheduling envelope has %d bytes; image should be stored separately", len(members[0]))
+				}
+				payload, err := mr.Get(request.PayloadRef)
+				if err != nil {
+					t.Fatalf("load referenced payload: %v", err)
+				}
+				if err := asyncapi.AttachPayload(&request, json.RawMessage(payload)); err != nil {
+					t.Fatalf("attach payload: %v", err)
+				}
+			} else if request.PayloadRef != "" {
+				t.Fatal("default producer must keep payloads inline for older dispatchers")
+			}
+			want, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(request.PublicRequest.ReqPayload(), want) {
+				t.Fatal("queued image payload changed")
+			}
+			if request.ResultQueueName != "image-results:"+testAsyncConsumerID {
+				t.Fatalf("unexpected result route %q", request.ResultQueueName)
+			}
+		})
+	}
+}
+
+func TestAsyncResolverRejectsRedisPayloadKeysForSQL(t *testing.T) {
+	_, err := NewAsyncResolver(context.Background(), AsyncClientConfig{
+		Transport: AsyncTransportSQL, ConsumerID: testAsyncConsumerID, RedisPayloadKeys: true,
+	}, testLogger(t))
+	if err == nil || !strings.Contains(err.Error(), "redis payload keys require transport redis-sortedset") {
+		t.Fatalf("expected transport mismatch error, got %v", err)
+	}
+}
 
 func TestNormalizeAsyncTransport(t *testing.T) {
 	tests := []struct {

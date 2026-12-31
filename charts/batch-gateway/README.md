@@ -310,6 +310,31 @@ before checkpointing, the lease lapses and another Processor recovers the result
 without re-running inference. SQL requires llm-d-async v1.1.0 or later
 (migration `0002`); the gateway rejects an older schema.
 
+#### Redis payload references
+
+For large requests, set `processor.config.asyncDispatch.redisPayloadKeys: true`
+with the `redis-sortedset` transport to store request payloads in separate Redis
+keys. Queue entries contain small payload references instead of the full request.
+The default is `false`, which preserves inline payloads. This reduces payload
+handling in queue operations; it does not remove serial dispatch checks or claims.
+
+Before enabling the setting, upgrade every dispatcher consuming the affected
+queues to a version that supports payload references. Support is verified in
+llm-d-async `v0.11.0`; use a dispatcher version tested with your gateway build.
+Then deploy the processor with `redisPayloadKeys: true`. Compatible dispatchers
+can consume both inline payloads and payload references. See the
+[upstream transport documentation](https://github.com/llm-d/llm-d-async/blob/v0.11.0/docs/transports.md)
+for the wire format and compatibility requirements.
+
+Before rolling dispatchers back to a version without payload-reference support,
+disable this setting on all producers. Drain the request and retry queues and
+finish any in-flight work that can enqueue retries before starting older
+dispatchers. Older dispatchers cannot resolve payload references.
+
+Use Redis with `maxmemory-policy: noeviction` and enough capacity for payloads
+and queue state. Evicting a payload key while its queue entry still exists causes
+a missing-payload error.
+
 ### Signed GCS audio media
 
 Audio batch requests keep using `body.file`. For signed GCS media, put the signed URL in `body.file`:
