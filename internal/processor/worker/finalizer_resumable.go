@@ -91,7 +91,30 @@ func (p *Processor) finalizeResumableJob(
 		return fmt.Errorf("failed to update job status to finalizing: %w", err)
 	}
 
-	counts, outputFileID, errorFileID, err := p.assembleResumableArtifacts(ioCtx, dbJob, jobInfo, "")
+	return p.completeResumableFinalization(ctx, ioCtx, updater, dbJob, jobInfo,
+		openai.BatchStatusCompleted, "", openai.BatchStatusFinalizing)
+}
+
+// completeResumableFinalization assembles the batch's artifacts from its
+// checkpointed entries and commits the fenced terminal transition under the
+// caller's detached I/O context. Both finalizeResumableJob (after its
+// in_progress → finalizing write) and finalizeResumableAs (for terminal-bound
+// and already-finalizing resumed pickups, without rewriting finalizing) share
+// this completion body.
+func (p *Processor) completeResumableFinalization(
+	ctx context.Context,
+	ioCtx context.Context,
+	updater *StatusUpdater,
+	dbJob *db.BatchItem,
+	jobInfo *batch_types.JobInfo,
+	status openai.BatchStatus,
+	notExecutedCode batch_types.BatchErrorCode,
+	expected openai.BatchStatus,
+	modifiers ...func(*openai.BatchStatusInfo),
+) error {
+	logger := logr.FromContextOrDiscard(ctx)
+
+	counts, outputFileID, errorFileID, err := p.assembleResumableArtifacts(ioCtx, dbJob, jobInfo, notExecutedCode)
 	if err != nil {
 		// Artifact assembly is retryable work: a committed artifact is
 		// re-derived and verified on the retry, so leave the row non-terminal
@@ -102,9 +125,9 @@ func (p *Processor) finalizeResumableJob(
 
 	// Best-effort: honour a user cancel that arrived during finalization —
 	// same contract as the legacy finalizer.
-	if errors.Is(context.Cause(ctx), batchctx.ErrCancelled) {
+	if status == openai.BatchStatusCompleted && errors.Is(context.Cause(ctx), batchctx.ErrCancelled) {
 		logger.V(logging.INFO).Info("Cancel requested during finalization; finalizing as cancelled")
-		if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, openai.BatchStatusFinalizing, openai.BatchStatusCancelled, counts, outputFileID, errorFileID); err != nil {
+		if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, expected, openai.BatchStatusCancelled, counts, outputFileID, errorFileID); err != nil {
 			// The row stays non-terminal: the reconciler requeue retries the
 			// finalization, and a pickup routes a cancelling row back here.
 			return fmt.Errorf("cancelled status write failed: %w", err)
@@ -113,32 +136,33 @@ func (p *Processor) finalizeResumableJob(
 		return batchctx.ErrCancelled
 	}
 
-	// finalizing → completed
-	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, openai.BatchStatusFinalizing, openai.BatchStatusCompleted, counts, outputFileID, errorFileID); err != nil {
+	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, expected, status, counts, outputFileID, errorFileID, modifiers...); err != nil {
 		// The row stays non-terminal for the reconciler requeue: the fenced
 		// write is the only terminal transition, and re-finalization is
 		// idempotent within this epoch (deterministic keys and
 		// existing-artifact verification).
-		return fmt.Errorf("completed status write failed: %w", err)
+		return fmt.Errorf("update job status to %s: %w", status, err)
 	}
 
 	setRequestCountAttrs(ctx, counts)
-	logger.V(logging.INFO).Info("Resumable finalization completed", "outputFileID", outputFileID, "errorFileID", errorFileID)
+	logger.V(logging.INFO).Info("Resumable job terminalized", "status", status,
+		"outputFileID", outputFileID, "errorFileID", errorFileID)
 	return nil
 }
 
 // finalizeResumableAs terminalizes a durable batch that must not resume
-// execution — a requeued row that is cancelling, past its SLO, or past its
-// recovery budget, or an activated batch whose run aborted (cancel, expiry,
-// system error). It streams the checkpointed artifacts (non-terminal entries
-// become not-executed error lines) and writes the given terminal status.
-// expected is the row status the finalizer believes it is terminalizing —
-// the fenced terminal write is refused when the row disagrees, so a stale
-// belief cannot overwrite a row another writer moved. Cleanup and metrics
-// belong to the caller. Any failure — artifact assembly or the fenced
-// terminal write — returns the error with the row left non-terminal: the
-// reconciler requeues it, so the finalization is retried under a current
-// lease instead of degraded by an unfenced failed write.
+// execution — a requeued row that is cancelling, past its SLO, past its
+// recovery budget, or already finalizing, or an activated batch whose run
+// aborted (cancel, expiry, system error). It streams the checkpointed artifacts
+// (non-terminal entries become not-executed error lines when notExecutedCode is
+// non-empty; an empty code requires every entry to be terminal) and writes the
+// given terminal status without rewriting finalizing. expected is the row
+// status the finalizer believes it is terminalizing — the fenced terminal write
+// is refused when the row disagrees, so a stale belief cannot overwrite a row
+// another writer moved. Cleanup and metrics belong to the caller. Any failure —
+// artifact assembly or the fenced terminal write — returns the error with the
+// row left non-terminal: the reconciler requeues it, so the finalization is
+// retried under a current lease instead of degraded by an unfenced failed write.
 func (p *Processor) finalizeResumableAs(
 	ctx context.Context,
 	updater *StatusUpdater,
@@ -157,34 +181,18 @@ func (p *Processor) finalizeResumableAs(
 	defer ioCancel()
 	defer ioSpan.End()
 
-	resumable := true
-	dbJob.ExpectedResumable = &resumable
-
-	counts, outputFileID, errorFileID, err := p.assembleResumableArtifacts(ioCtx, dbJob, jobInfo, notExecutedCode)
-	if err != nil {
-		// Artifact assembly is retryable work: leave the row non-terminal for
-		// the reconciler requeue instead of an unfenced failed write that
-		// discards the checkpointed work.
-		return fmt.Errorf("assemble resumable artifacts: %w", err)
-	}
-
-	if err := p.finalizeResumableStatus(ioCtx, updater, dbJob, expected, status, counts, outputFileID, errorFileID, modifiers...); err != nil {
-		return fmt.Errorf("update job status to %s: %w", status, err)
-	}
-
-	setRequestCountAttrs(ctx, counts)
-	logger.V(logging.INFO).Info("Resumable job terminalized", "status", status,
-		"outputFileID", outputFileID, "errorFileID", errorFileID)
-	return nil
+	return p.completeResumableFinalization(ctx, ioCtx, updater, dbJob, jobInfo,
+		status, notExecutedCode, expected, modifiers...)
 }
 
 // finalizeResumableTerminal terminalizes a durable batch and records the
 // outcome: finalization as the given status with partial artifacts (via
-// notExecutedCode for non-terminal entries), local-artifact cleanup once the
-// row is terminal, and the per-status metrics. It is the shared tail of the
-// pickup routing and the durable runJob error branches. An error leaves the
-// row non-terminal for the reconciler requeue, so the finalization is
-// retried under a current lease.
+// notExecutedCode for non-terminal entries, or demanding all entries be
+// terminal when empty), local-artifact cleanup once the row is terminal, and
+// the per-status E2E and processed metrics (without charging inference
+// duration). It is the shared tail of the pickup routing and the durable runJob
+// error branches. An error leaves the row non-terminal for the reconciler
+// requeue, so the finalization is retried under a current lease.
 func (p *Processor) finalizeResumableTerminal(
 	ctx context.Context,
 	params *jobExecutionParams,
@@ -206,6 +214,9 @@ func (p *Processor) finalizeResumableTerminal(
 	}
 
 	switch status {
+	case openai.BatchStatusCompleted:
+		recordE2ELatency(params.jobInfo, metrics.E2EStatusCompleted)
+		metrics.RecordJobProcessed(metrics.ResultSuccess, metrics.ReasonNone)
 	case openai.BatchStatusCancelled:
 		recordE2ELatency(params.jobInfo, metrics.E2EStatusCancelled)
 		metrics.RecordCancellation(metrics.CancelPhaseInProgress)

@@ -2485,3 +2485,212 @@ func TestRunJob_Resumable_ResumeWithRejectedEntries(t *testing.T) {
 		t.Fatalf("submitted requests = %d, want 1", got)
 	}
 }
+
+type noInputFileDB struct {
+	db.FileDBClient
+	inputID string
+	reads   atomic.Int64
+}
+
+func (s *noInputFileDB) DBGet(ctx context.Context, q *db.FileQuery, static bool, start, limit int) ([]*db.FileItem, int, bool, error) {
+	for _, id := range ptr.Deref(q, db.FileQuery{}).IDs {
+		if id == s.inputID {
+			s.reads.Add(1)
+		}
+	}
+	return s.FileDBClient.DBGet(ctx, q, static, start, limit)
+}
+
+// The mock ignores cancellation. Require artifact writes to use a live, bounded context.
+func (s *noInputFileDB) DBStore(ctx context.Context, item *db.FileItem) error {
+	if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+		return errors.New("expected a live finalization context with a deadline")
+	}
+	return s.FileDBClient.DBStore(ctx, item)
+}
+
+func requireEqual[T comparable](t *testing.T, got, want T) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func writeLocalSentinel(t *testing.T, p *Processor, jobID, tenantID string) string {
+	t.Helper()
+	path := filepath.Join(createJobDir(t, p, jobID, tenantID), "sentinel")
+	requireEqual(t, os.WriteFile(path, []byte("x"), 0o600), nil)
+	return path
+}
+
+func isJobResumable(t *testing.T, env *durableJobEnv) bool {
+	t.Helper()
+	items, _, _, err := env.dbClient.DBGet(t.Context(), &db.BatchQuery{BaseQuery: db.BaseQuery{IDs: []string{env.jobItem.ID}}}, true, 0, 1)
+	requireEqual(t, err, nil)
+	requireEqual(t, len(items), 1)
+	return items[0].Resumable
+}
+
+type pickupEntry func(*testing.T, *durableJobEnv, string, string, int64) db.ResumableActivationEntry
+
+func stageResumedPickup(t *testing.T, jobID string, info openai.BatchStatusInfo, attempts int64, makeSecond pickupEntry) (*durableJobEnv, *noInputFileDB) {
+	t.Helper()
+	ctx, env := testLoggerCtx(t), setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+	batch := env.jobInfo.BatchJob
+	batch.CreatedAt, batch.BatchStatusInfo = time.Now().Unix()-600, info
+	env.jobItem.Spec, env.jobItem.Status = mustJSON(t, batch.BatchSpec), mustJSON(t, info)
+	env.jobItem.Epoch, env.jobItem.RecoveryAttempts = 2, attempts
+	requireEqual(t, env.dbClient.DBStore(ctx, env.jobItem), nil)
+	second := pendingLineEntry(jobID, "req-2", 1)
+	if makeSecond != nil {
+		second = makeSecond(t, env, jobID, "req-2", 1)
+	}
+	env.stageResumedClaim(t, 2, checkpointedLineEntry(t, env, jobID, "req-1", 0), second)
+	env.resumable.SetBatchStatus(jobID, string(info.Status))
+	folder, err := ucom.GetFolderNameByTenantID(env.jobInfo.TenantID)
+	requireEqual(t, err, nil)
+	_, err = env.fileDB.DBDelete(ctx, []string{batch.InputFileID})
+	requireEqual(t, err, nil)
+	requireEqual(t, env.filesClient.Delete(ctx, ucom.FileStorageName(batch.InputFileID, "input.jsonl"), folder), nil)
+	spy := &noInputFileDB{FileDBClient: env.fileDB, inputID: batch.InputFileID}
+	env.p.files.db = spy
+	return env, spy
+}
+
+func TestRunJob_Resumable_FinalizingPickup(t *testing.T) {
+	const jobID = "job-finalizing"
+	errKey := ucom.FileStorageName(stableFileID(jobID, 2, metrics.FileTypeError), jobErrorStorageName(jobID))
+	finalizing := openai.BatchStatusInfo{Status: openai.BatchStatusFinalizing}
+	type totals struct{ success, failed, lost float64 }
+	counters := func(t *testing.T) totals {
+		counter := func(result, reason string) float64 {
+			return findMetric(t, "jobs_processed_total", map[string]string{"result": result, "reason": reason}).GetCounter().GetValue()
+		}
+		return totals{counter(metrics.ResultSuccess, metrics.ReasonNone), counter(metrics.ResultFailed, metrics.ReasonSystemError), counter(metrics.ResultLostOwnership, metrics.ReasonNone)}
+	}
+	runAndAssertNoExec := func(t *testing.T, env *durableJobEnv, spy *noInputFileDB, slo time.Duration, want openai.BatchStatus) {
+		t.Helper()
+		env.runResumedJob(t, &db.BatchJobPriority{ID: jobID, Epoch: 2, Resumable: true, SLO: time.Now().Add(slo)})
+		assertJobStatus(t, env.dbClient, jobID, want)
+		requireEqual(t, spy.reads.Load(), 0)
+		requireEqual(t, env.asyncClient.submitCount(), 0)
+	}
+	t.Run("completes without input", func(t *testing.T) {
+		inProgAt, origFinAt := time.Now().Unix()-300, time.Now().Unix()-120
+		info := openai.BatchStatusInfo{Status: openai.BatchStatusFinalizing, InProgressAt: &inProgAt, FinalizingAt: &origFinAt}
+		env, spy := stageResumedPickup(t, jobID, info, 0, rejectedLineEntry)
+		env.p.event = nil
+		writeLocalSentinel(t, env.p, jobID, env.jobInfo.TenantID)
+		e2e, duration := map[string]string{"status": metrics.E2EStatusCompleted}, map[string]string{"size_bucket": metrics.Bucket100}
+		completed := gatherHistogramSampleCount(t, "batch_job_e2e_latency_seconds", e2e)
+		charged, want := gatherHistogramSampleCount(t, "job_processing_duration_seconds", duration), counters(t)
+		want.success++
+		runAndAssertNoExec(t, env, spy, time.Hour, openai.BatchStatusCompleted)
+		st := durableJobStatus(t, env)
+		requireEqual(t, isJobResumable(t, env), false)
+		requireEqual(t, env.dbClient.(*spyBatchDB).StatusCalls(openai.BatchStatusFinalizing), 0)
+		requireEqual(t, ptr.Deref(st.InProgressAt, 0), inProgAt)
+		requireEqual(t, ptr.Deref(st.FinalizingAt, 0), origFinAt)
+		requireEqual(t, ptr.Deref(st.CompletedAt, 0) != 0, true)
+		requireEqual(t, st.RequestCounts, openai.BatchRequestCounts{Total: 2, Completed: 1, Failed: 1})
+		out := readArtifactLines(t, env, ucom.FileStorageName(stableFileID(jobID, 2, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
+		if errs := readArtifactLines(t, env, errKey); len(out) != 1 || out[0].CustomID != "req-1" || len(errs) != 1 || errs[0].Error == nil || errs[0].Error.Code != inference.ErrCodeModelNotFound {
+			t.Fatalf("output=%+v errors=%+v", out, errs)
+		}
+		assertJobDirRemoved(t, env.p, jobID, env.jobInfo.TenantID)
+		requireEqual(t, counters(t), want)
+		requireEqual(t, gatherHistogramSampleCount(t, "batch_job_e2e_latency_seconds", e2e), completed+1)
+		requireEqual(t, gatherHistogramSampleCount(t, "job_processing_duration_seconds", duration), charged)
+	})
+	t.Run("precedence", func(t *testing.T) {
+		check := func(name string, status, want openai.BatchStatus, attempts int64, slo, delay time.Duration, second pickupEntry, code batch_types.BatchErrorCode) {
+			t.Run(name, func(t *testing.T) {
+				env, spy := stageResumedPickup(t, jobID, openai.BatchStatusInfo{Status: status}, attempts, second)
+				env.p.files.storage = &slowRetrieveFilesClient{BatchFilesClient: env.filesClient, delay: delay}
+				runAndAssertNoExec(t, env, spy, slo, want)
+				if code != "" {
+					if lines := readArtifactLines(t, env, errKey); len(lines) != 1 || lines[0].Error == nil || lines[0].Error.Code != string(code) {
+						t.Fatalf("error artifact=%+v, want %s", lines, code)
+					}
+				}
+			})
+		}
+		check("cancelling beats expired and budget", openai.BatchStatusCancelling, openai.BatchStatusCancelled, maxRecoveryAttempts+1, -time.Second, 0, nil, batch_types.ErrCodeBatchCancelled)
+		check("expired SLO beats budget and finalizing", finalizing.Status, openai.BatchStatusExpired, maxRecoveryAttempts+1, -time.Second, 0, nil, batch_types.ErrCodeBatchExpired)
+		check("exhausted budget beats finalizing", finalizing.Status, openai.BatchStatusFailed, maxRecoveryAttempts+1, time.Hour, 0, nil, batch_types.ErrCodeBatchFailed)
+		check("attempts at max boundary completes", finalizing.Status, openai.BatchStatusCompleted, maxRecoveryAttempts, time.Hour, 0, checkpointedLineEntry, "")
+		check("live SLO crossing during detached assembly completes", finalizing.Status, openai.BatchStatusCompleted, 0, 150*time.Millisecond, 350*time.Millisecond, checkpointedLineEntry, "")
+	})
+	t.Run("failures and conflict", func(t *testing.T) {
+		check := func(name string, second pickupEntry, wantLost float64, inject func(*testing.T, *durableJobEnv)) {
+			t.Run(name, func(t *testing.T) {
+				env, spy := stageResumedPickup(t, jobID, finalizing, 0, second)
+				inject(t, env)
+				sentinel, want := writeLocalSentinel(t, env.p, jobID, env.jobInfo.TenantID), counters(t)
+				want.lost += wantLost
+				runAndAssertNoExec(t, env, spy, time.Hour, openai.BatchStatusFinalizing)
+				_, err := os.Stat(sentinel)
+				requireEqual(t, err, nil)
+				requireEqual(t, counters(t), want)
+				requireEqual(t, isJobResumable(t, env), true)
+				requireEqual(t, env.dbClient.(*spyBatchDB).StatusCalls(openai.BatchStatusFailed), 0)
+			})
+		}
+		check("open pending entry", nil, 0, func(*testing.T, *durableJobEnv) {})
+		check("corrupted result digest", checkpointedLineEntry, 0, func(t *testing.T, e *durableJobEnv) {
+			entry := listEntriesByCustomID(t, e.p, jobID)["req-2"]
+			folder, err := ucom.GetFolderNameByTenantID(e.jobInfo.TenantID)
+			requireEqual(t, err, nil)
+			requireEqual(t, e.filesClient.Delete(t.Context(), entry.ResultKey, folder), nil)
+			data := bytes.Repeat([]byte("x"), int(entry.ResultBytes)-1) // Store appends a newline.
+			md, err := e.filesClient.Store(t.Context(), entry.ResultKey, folder, 0, 0, bytes.NewReader(data))
+			requireEqual(t, err, nil)
+			requireEqual(t, md.Size, entry.ResultBytes)
+		})
+		check("storage commit failure", rejectedLineEntry, 0, func(t *testing.T, e *durableJobEnv) {
+			e.p.files.storage = &failingCommitFilesClient{MockBatchFilesClient: e.filesClient, failKey: errKey}
+		})
+		check("lost lease conflict", checkpointedLineEntry, 1, func(t *testing.T, e *durableJobEnv) {
+			e.resumable.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+		})
+	})
+}
+
+func TestHandleJobError_Resumable_ExpectedStatus(t *testing.T) {
+	const jobID = "job-error"
+	ms := func(s openai.BatchStatus) []byte { return mustJSON(t, openai.BatchStatusInfo{Status: s}) }
+	origCancellingAt := time.Now().Unix() - 15
+	cancelling := openai.BatchStatusInfo{Status: openai.BatchStatusCancelling, CancellingAt: &origCancellingAt}
+	inProgress, finalizing := openai.BatchStatusInfo{Status: openai.BatchStatusInProgress}, openai.BatchStatusInfo{Status: openai.BatchStatusFinalizing}
+	check := func(name string, sink *batchResultStore, persisted openai.BatchStatusInfo, cause error, want openai.BatchStatus, snapshots ...[]byte) {
+		t.Run(name, func(t *testing.T) {
+			for _, row := range snapshots {
+				env, _ := stageResumedPickup(t, jobID, persisted, 0, nil)
+				item, task := *env.jobItem, &db.BatchJobPriority{ID: jobID, Epoch: 2, Resumable: sink == nil}
+				item.Status = row
+				env.p.handleJobError(testLoggerCtx(t), &jobExecutionParams{updater: NewStatusUpdater(env.dbClient), jobItem: &item, jobInfo: env.jobInfo, task: task, resultSink: sink}, cause)
+				st, retry := durableJobStatus(t, env), isJobResumable(t, env)
+				if st.Status != want || retry != (want == openai.BatchStatusCancelling) || (retry && ptr.Deref(st.CancellingAt, 0) != origCancellingAt) {
+					t.Fatalf("row=%s status=%+v resumable=%t, want %s", row, st, retry, want)
+				}
+			}
+		})
+	}
+	fin, validating, cancellingJSON := ms(finalizing.Status), ms(openai.BatchStatusValidating), mustJSON(t, cancelling)
+	check("resumed finalizing expired", nil, finalizing, batchctx.ErrExpired, openai.BatchStatusExpired, fin)
+	check("resumed finalizing error", nil, finalizing, errors.New("boom"), openai.BatchStatusFailed, fin)
+	check("resumed cancelling protected on expiry", nil, cancelling, batchctx.ErrExpired, openai.BatchStatusCancelling, cancellingJSON)
+	check("resumed cancelling protected on error", nil, cancelling, errors.New("io"), openai.BatchStatusCancelling, cancellingJSON)
+	check("resumed empty falls back to in_progress", nil, inProgress, batchctx.ErrExpired, openai.BatchStatusExpired, []byte("{}"))
+	check("resumed cancel uses cancelling", nil, cancelling, batchctx.ErrCancelled, openai.BatchStatusCancelled, ms(openai.BatchStatusInProgress))
+	check("fresh activated stale validating expired", &batchResultStore{}, inProgress, batchctx.ErrExpired, openai.BatchStatusExpired, validating, fin)
+	check("fresh activated stale validating error", &batchResultStore{}, inProgress, errors.New("boom"), openai.BatchStatusFailed, validating, fin)
+
+	t.Run("non-completed finalization ignores ErrCancelled ctx", func(t *testing.T) {
+		env, _ := stageResumedPickup(t, jobID, inProgress, 0, nil)
+		ctx, cancel := context.WithCancelCause(testLoggerCtx(t))
+		cancel(batchctx.ErrCancelled)
+		requireEqual(t, env.p.finalizeResumableAs(ctx, NewStatusUpdater(env.dbClient), env.jobItem, env.jobInfo, openai.BatchStatusFailed, batch_types.ErrCodeBatchFailed, openai.BatchStatusInProgress), nil)
+		assertJobStatus(t, env.dbClient, jobID, openai.BatchStatusFailed)
+	})
+}

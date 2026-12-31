@@ -36,6 +36,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
+	"github.com/llm-d/llm-d-batch-gateway/internal/util/semaphore"
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
 )
 
@@ -408,5 +409,64 @@ func TestRunJob_Resumable_FreshActivationKeepsInProgressAt(t *testing.T) {
 	}
 	if status.CompletedAt != nil && *status.CompletedAt < *status.InProgressAt {
 		t.Fatalf("completed_at (%d) < in_progress_at (%d): the activation must not stamp into the future", *status.CompletedAt, *status.InProgressAt)
+	}
+}
+
+func TestRunJob_Resumable_RequeueClaimFinalizingPG(t *testing.T) {
+	const jobID, tenantID = "job-resumable-pg-finalizing", "tenant-1"
+	p, batchDB, queue, pool := setupReEnqueueRecovery(t, jobID, 1)
+	ctx, origFinAt := testLoggerCtx(t), time.Now().Unix()-120
+	tokens, err := semaphore.New(p.cfg.NumWorkers, nil)
+	requireEqual(t, err, nil)
+	p.tokens, p.event = tokens, nil // Neither the input file nor an event client is available.
+	files := p.files.storage.(*mockfiles.MockBatchFilesClient)
+	entries := []db.ResumableActivationEntry{pendingLineEntry(jobID, "req-1", 0), pendingLineEntry(jobID, "req-2", 1)}
+	for i, e := range entries {
+		entries[i].Status = string(db.ResumableEntryCompleted)
+		entries[i].ResultKey, entries[i].ResultSHA256, entries[i].ResultBytes = storeCheckpointedResult(t, files, tenantID, jobID, e.CustomID)
+	}
+	requireEqual(t, p.resumable.ActivateResumableBatch(ctx, &db.ResumableActivation{BatchID: jobID, ProcessorID: p.processorID, Epoch: 1, LeaseTTL: time.Minute, Entries: entries}), nil)
+	item, err := p.poller.fetchJobItemByID(ctx, jobID)
+	requireEqual(t, err, nil)
+	item.ExpectedResumable = new(true)
+	requireEqual(t, p.updater.UpdatePersistentStatus(ctx, item, openai.BatchStatusFinalizing, nil, nil), nil)
+	_, err = pool.Exec(ctx, `UPDATE batch_items SET status = jsonb_set(status, '{finalizing_at}', to_jsonb($2::bigint)) WHERE id = $1`, jobID, origFinAt)
+	requireEqual(t, err, nil)
+	sentinel := writeLocalSentinel(t, p, jobID, tenantID)
+
+	claimAndRun := func(fromEpoch int64, expireLease bool) (*durableJobEnv, int64) {
+		requireEqual(t, p.resumable.RequeueResumableOrphan(ctx, jobID, p.processorID, fromEpoch, false, true), nil)
+		tasks, err := queue.PQDequeue(ctx, p.cfg.Resumable.LeaseDuration, 1)
+		if err != nil || len(tasks) != 1 || tasks[0].ID != jobID || !tasks[0].Resumable || tasks[0].Epoch != fromEpoch+2 {
+			t.Fatalf("dequeued %+v (err=%v), want resumable %s at epoch %d", tasks, err, jobID, fromEpoch+2)
+		}
+		if expireLease {
+			_, err = pool.Exec(ctx, `UPDATE batch_items SET owner_lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, jobID)
+			requireEqual(t, err, nil)
+		}
+		item, err := p.poller.fetchJobItemByID(ctx, jobID)
+		requireEqual(t, err, nil)
+		info, err := batch_utils.FromDBItemToJobInfoObject(item)
+		requireEqual(t, err, nil)
+		env := &durableJobEnv{p: p, dbClient: batchDB, filesClient: files, jobItem: item, jobInfo: info}
+		env.runResumedJob(t, tasks[0])
+		out := ucom.FileStorageName(stableFileID(jobID, tasks[0].Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID))
+		requireEqual(t, len(readArtifactLines(t, env, out)), 2)
+		var resumable, leaseNull bool
+		requireEqual(t, pool.QueryRow(ctx, `SELECT resumable, owner_lease_expires_at IS NULL FROM batch_items WHERE id = $1`, jobID).Scan(&resumable, &leaseNull), nil)
+		_, err = os.Stat(sentinel)
+		if (expireLease && (!resumable || err != nil)) || (!expireLease && (resumable || !leaseNull || !errors.Is(err, os.ErrNotExist))) {
+			t.Fatalf("epoch %d: resumable=%t leaseNull=%t sentinel=%v", item.Epoch, resumable, leaseNull, err)
+		}
+		return env, tasks[0].Epoch
+	}
+
+	_, ep := claimAndRun(1, true)
+	assertJobStatus(t, batchDB, jobID, openai.BatchStatusFinalizing)
+	env, _ := claimAndRun(ep, false)
+	st := durableJobStatus(t, env)
+	if st.Status != openai.BatchStatusCompleted || st.RequestCounts != (openai.BatchRequestCounts{Total: 2, Completed: 2}) ||
+		st.FinalizingAt == nil || *st.FinalizingAt != origFinAt || st.InProgressAt == nil || *st.InProgressAt == 0 || st.CompletedAt == nil || *st.CompletedAt == 0 {
+		t.Fatalf("unexpected terminal status: %+v", st)
 	}
 }
