@@ -98,6 +98,7 @@ type fakeAsyncInferenceClient struct {
 	submitted   []*inference.GenerateRequest
 	submittedCh chan *inference.GenerateRequest
 	results     chan *inference.GenerateResponse
+	cancelFn    func(context.Context, []string) error
 }
 
 var _ inference.AsyncInferenceClient = (*fakeAsyncInferenceClient)(nil)
@@ -124,8 +125,14 @@ func (c *fakeAsyncInferenceClient) GetResult(ctx context.Context) (*inference.Ge
 	}
 }
 
-func (c *fakeAsyncInferenceClient) Cancel(context.Context, []string) error { return nil }
-func (c *fakeAsyncInferenceClient) Close() error                           { return nil }
+func (c *fakeAsyncInferenceClient) Cancel(ctx context.Context, ids []string) error {
+	if c.cancelFn != nil {
+		return c.cancelFn(ctx, ids)
+	}
+	return nil
+}
+
+func (c *fakeAsyncInferenceClient) Close() error { return nil }
 
 func (c *fakeAsyncInferenceClient) submitCount() int {
 	c.mu.Lock()

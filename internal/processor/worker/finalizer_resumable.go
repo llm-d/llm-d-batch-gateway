@@ -193,6 +193,13 @@ func (p *Processor) finalizeResumableTerminal(
 	expected openai.BatchStatus,
 	modifiers ...func(*openai.BatchStatusInfo),
 ) error {
+	// Before dispatch, only the persisted entries identify requests queued
+	// by the previous owner. Cancel them before publishing the terminal
+	// status, whether cancellation arrived at pickup, ingestion or recovery.
+	if status == openai.BatchStatusCancelled && params.resultSink == nil && p.asyncInference != nil {
+		p.cancelResumedAsyncRequests(ctx, params.jobItem.ID)
+	}
+
 	err := p.finalizeResumableAs(ctx, params.updater, params.jobItem, params.jobInfo, status, notExecutedCode, expected, modifiers...)
 
 	// Cleanup after the terminal write: if it failed, the local files survive

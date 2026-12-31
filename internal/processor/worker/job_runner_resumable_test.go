@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -614,13 +615,16 @@ func TestRunPollingLoop_ResumableRouting(t *testing.T) {
 		const jobID = "job-resumable-poll-route"
 		ctx := testLoggerCtx(t)
 
-		env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+		env := setupDurableJob(t, jobID, []string{"test-model", "test-model", "alt-model"})
+		var cancelledIDs []string
+		env.altClient.cancelFn = func(ctx context.Context, ids []string) error {
+			cancelledIDs = append(cancelledIDs, ids...)
+			return ctx.Err()
+		}
 
-		// A requeued cancelling row whose previous incarnation checkpointed
-		// one of two results. The poll loop must not terminalize it itself —
-		// runJob's pickup routing owns the durable finalize: the completed
-		// entry's object lands in the output artifact, the pending entry
-		// becomes a not-executed cancelled line, and nothing is dispatched.
+		// The previous owner checkpointed one request and queued another.
+		// The replacement cancels the queued request and finalizes with
+		// partial artifacts without submitting any more requests.
 		env.jobItem.Spec = mustJSON(t, openai.BatchSpec{
 			InputFileID: "file-input-" + jobID,
 			Endpoint:    openai.EndpointChatCompletions,
@@ -630,9 +634,12 @@ func TestRunPollingLoop_ResumableRouting(t *testing.T) {
 		if err := env.dbClient.DBStore(ctx, env.jobItem); err != nil {
 			t.Fatalf("DBStore job item: %v", err)
 		}
+		inFlight := pendingLineEntry(jobID, "req-3", 2)
+		inFlight.Status = string(db.ResumableEntryInFlight)
 		env.stageResumedClaim(t, 2,
 			checkpointedLineEntry(t, env, jobID, "req-1", 0),
 			pendingLineEntry(jobID, "req-2", 1),
+			inFlight,
 		)
 		// markCancelling flipped the row to cancelling before the requeue;
 		// mirror it into the resumable store's fenced status.
@@ -654,11 +661,15 @@ func TestRunPollingLoop_ResumableRouting(t *testing.T) {
 		}
 		env.p.wg.Wait()
 
+		if want := []string{inFlight.RequestID}; !slices.Equal(cancelledIDs, want) {
+			t.Errorf("cancelled async requests = %v, want %v", cancelledIDs, want)
+		}
+
 		status := durableJobStatus(t, env)
 		if status.Status != openai.BatchStatusCancelled {
 			t.Fatalf("status = %s, want cancelled", status.Status)
 		}
-		wantCounts := openai.BatchRequestCounts{Total: 2, Completed: 1, Failed: 1}
+		wantCounts := openai.BatchRequestCounts{Total: 3, Completed: 1, Failed: 2}
 		if status.RequestCounts != wantCounts {
 			t.Fatalf("counts = %+v, want %+v", status.RequestCounts, wantCounts)
 		}
@@ -670,17 +681,19 @@ func TestRunPollingLoop_ResumableRouting(t *testing.T) {
 			t.Fatalf("output artifact = %+v, want the checkpointed req-1 line", outLines)
 		}
 
-		// Error artifact: the pending entry as a not-executed cancelled line.
+		// Error artifact: both unfinished requests become cancelled lines.
 		errLines := readArtifactLines(t, env,
 			ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
-		if len(errLines) != 1 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") {
-			t.Fatalf("error artifact = %+v, want the not-executed req-2 line", errLines)
+		if len(errLines) != 2 || errLines[0].ID != stableBatchRequestID(jobID, "req-2") || errLines[1].ID != inFlight.RequestID {
+			t.Fatalf("error artifact = %+v, want the not-executed req-2 and req-3 lines", errLines)
 		}
-		if errLines[0].Error == nil || errLines[0].Error.Code != string(batch_types.ErrCodeBatchCancelled) {
-			t.Fatalf("error line is not batch_cancelled: %+v", errLines[0])
+		for _, line := range errLines {
+			if line.Error == nil || line.Error.Code != string(batch_types.ErrCodeBatchCancelled) {
+				t.Errorf("error line is not batch_cancelled: %+v", line)
+			}
 		}
 
-		if got := env.asyncClient.submitCount(); got != 0 {
+		if got := env.asyncClient.submitCount() + env.altClient.submitCount(); got != 0 {
 			t.Fatalf("submitted requests = %d, want 0 (a terminal-bound pickup dispatches nothing)", got)
 		}
 	})
@@ -1794,17 +1807,41 @@ func (c *inputGateFilesClient) Retrieve(ctx context.Context, fileName, folderNam
 	}
 }
 
-// TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence
-// covers the ingestion window of a resumed pickup: the row already carries
-// its checkpointed entry set, but recoverResumable has not constructed the
-// result sink yet. A user cancel landing in that window must finalize
-// through the entry set — the fenced cancelling → cancelled transition with
-// partial artifacts — not through the legacy write, which would drop the
-// artifact IDs and strand the checkpointed output.
-func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *testing.T) {
+// Block the first entry read until the cancel event interrupts recovery.
+// The subsequent reads for queue cleanup and partial artifacts must succeed.
+type recoveryGateStore struct {
+	db.ResumableStore
+	reached chan struct{}
+	once    sync.Once
+}
+
+func (s *recoveryGateStore) ListBatchEntries(ctx context.Context, id string, after int64, limit int) ([]*db.ResumableEntry, error) {
+	s.once.Do(func() {
+		close(s.reached)
+		<-ctx.Done()
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.ResumableStore.ListBatchEntries(ctx, id, after, limit)
+}
+
+// A resumed batch already has durable entries before it has a dispatcher.
+// Cancellation must preserve checkpointed output and cancel queued work.
+func TestRunJob_Resumable_CancelBeforeDispatch(t *testing.T) {
+	t.Run("during preprocessing", func(t *testing.T) { testCancelBeforeDispatch(t, false) })
+	t.Run("during recovery", func(t *testing.T) { testCancelBeforeDispatch(t, true) })
+}
+
+func testCancelBeforeDispatch(t *testing.T, duringRecovery bool) {
 	const jobID = "job-resumable-cancel-ingest"
 
 	env := setupDurableJob(t, jobID, []string{"test-model", "test-model"})
+	var cancelledIDs []string
+	env.asyncClient.cancelFn = func(_ context.Context, ids []string) error {
+		cancelledIDs = append(cancelledIDs, ids...)
+		return nil
+	}
 
 	env.jobItem.Spec = mustJSON(t, openai.BatchSpec{
 		InputFileID: "file-input-" + jobID,
@@ -1815,19 +1852,24 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 	if err := env.dbClient.DBStore(testLoggerCtx(t), env.jobItem); err != nil {
 		t.Fatalf("DBStore job item: %v", err)
 	}
+	inFlight := pendingLineEntry(jobID, "req-2", 1)
+	inFlight.Status = string(db.ResumableEntryInFlight)
 	env.stageResumedClaim(t, 2,
 		checkpointedLineEntry(t, env, jobID, "req-1", 0),
-		pendingLineEntry(jobID, "req-2", 1),
+		inFlight,
 	)
 
-	// Hold the run in preprocessing at the input-file download.
-	gated := &inputGateFilesClient{
-		BatchFilesClient: env.p.files.storage.(*mockfiles.MockBatchFilesClient),
-		gateKey:          ucom.FileStorageName("file-input-"+jobID, "input.jsonl"),
-		reached:          make(chan struct{}),
-		release:          make(chan struct{}),
+	reached := make(chan struct{})
+	if duringRecovery {
+		env.p.resumable = &recoveryGateStore{ResumableStore: env.p.resumable, reached: reached}
+	} else {
+		env.p.files.storage = &inputGateFilesClient{
+			BatchFilesClient: env.p.files.storage,
+			gateKey:          ucom.FileStorageName("file-input-"+jobID, "input.jsonl"),
+			reached:          reached,
+			release:          make(chan struct{}),
+		}
 	}
-	env.p.files.storage = gated
 
 	done := env.runResumedJobAsync(t, &db.BatchJobPriority{
 		ID:        jobID,
@@ -1836,11 +1878,10 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 		Resumable: true,
 	})
 
-	// Preprocessing reached the input download: the sink does not exist yet.
 	select {
-	case <-gated.reached:
+	case <-reached:
 	case <-time.After(30 * time.Second):
-		t.Fatal("preprocessing never reached the input download")
+		t.Fatal("runJob never reached the cancellation point")
 	}
 
 	// The user cancels: the API flips the row to cancelling before the
@@ -1860,24 +1901,26 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 		t.Fatalf("send cancel event: %v", err)
 	}
 
-	// The abort cancels the gated download; the run finalizes through the
-	// entry set. The gate is never released — only the abort may unblock it.
+	// Only the cancel event can unblock the gated read.
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("runJob did not return after the cancel during preprocessing")
+		t.Fatal("runJob did not return after the cancel")
 	}
 
 	status := durableJobStatus(t, env)
 	if status.Status != openai.BatchStatusCancelled {
 		t.Fatalf("status = %s, want cancelled", status.Status)
 	}
+	if want := []string{inFlight.RequestID}; !slices.Equal(cancelledIDs, want) {
+		t.Errorf("cancelled async requests = %v, want %v", cancelledIDs, want)
+	}
 	wantCounts := openai.BatchRequestCounts{Total: 2, Completed: 1, Failed: 1}
 	if status.RequestCounts != wantCounts {
 		t.Fatalf("counts = %+v, want %+v", status.RequestCounts, wantCounts)
 	}
 
-	// The checkpointed entry's object is the output artifact; the pending
+	// The checkpointed entry's object is the output artifact; the in-flight
 	// entry is a not-executed cancelled line.
 	outLines := readArtifactLines(t, env,
 		ucom.FileStorageName(stableFileID(jobID, env.jobItem.Epoch, metrics.FileTypeOutput), jobOutputStorageName(jobID)))
@@ -1894,7 +1937,7 @@ func TestRunJob_Resumable_CancelDuringPreprocessingFinalizesThroughTheFence(t *t
 	}
 
 	if got := env.asyncClient.submitCount(); got != 0 {
-		t.Fatalf("submitted requests = %d, want 0 (nothing dispatched past preprocessing)", got)
+		t.Fatalf("submitted requests = %d, want 0 (nothing redispatched)", got)
 	}
 }
 
