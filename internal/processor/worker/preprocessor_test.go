@@ -2299,6 +2299,110 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 	}
 }
 
+func TestPreProcess_SignedGCSValidationFailsJob(t *testing.T) {
+	validGCSURL := signedGCSFileURL(time.Now().Add(time.Hour))
+	tests := []struct {
+		name     string
+		provider string
+		file     string
+		wantErr  string
+		wantLine int64
+	}{
+		{
+			name:     "host not allowed",
+			provider: "whisper-file",
+			file:     strings.Replace(validGCSURL, "storage.googleapis.com", "example.com", 1),
+			wantErr:  "host is not allowed",
+			wantLine: 2,
+		},
+		{
+			name:     "URL too long",
+			provider: "whisper-file",
+			file:     "https://" + strings.Repeat("a", maxSignedGCSURLTokenBytes),
+			wantErr:  "body.file URL is too long",
+			wantLine: 2,
+		},
+		{
+			name:    "model has no provider",
+			file:    validGCSURL,
+			wantErr: "has no provider",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testLoggerCtx(t)
+
+			cfg := config.NewConfig()
+			cfg.WorkDir = t.TempDir()
+			cfg.DispatchMode = config.DispatchModeAsync
+			cfg.ExtraEndpoints = []string{openai.EndpointAudioTranscriptions.String()}
+			cfg.AsyncDispatchConfig.Models = map[string]config.AsyncModelConfig{
+				"model-a": {InferencePoolName: "pool-a", Provider: tt.provider},
+			}
+
+			fileDBClient := newMockFileDBClient()
+			filesClient := mockfiles.NewMockBatchFilesClient(t.TempDir())
+
+			tenantID := "tenant__tenantA"
+			folder, _ := ucom.GetFolderNameByTenantID(tenantID)
+			filename := "input.jsonl"
+
+			var remoteBuf bytes.Buffer
+			for i, file := range []string{validGCSURL, tt.file} {
+				fmt.Fprintf(&remoteBuf,
+					`{"custom_id":"req-%d","method":"POST","url":%q,"body":{"model":"model-a","file":%q,"language":"en"}}`+"\n",
+					i+1, openai.EndpointAudioTranscriptions, file)
+			}
+
+			inputFileID := "file-gcs-invalid"
+			if _, err := filesClient.Store(ctx, ucom.FileStorageName(inputFileID, filename), folder, 0, 0, bytes.NewReader(remoteBuf.Bytes())); err != nil {
+				t.Fatalf("files.Store: %v", err)
+			}
+			fileItem := &db.FileItem{
+				BaseIndexes:  db.BaseIndexes{ID: inputFileID, TenantID: tenantID},
+				BaseContents: db.BaseContents{Spec: mustJSON(t, &openai.FileObject{Filename: filename})},
+			}
+			if err := fileDBClient.DBStore(ctx, fileItem); err != nil {
+				t.Fatalf("DBStore file item: %v", err)
+			}
+
+			clients := &clientset.Clientset{
+				BatchDB: newMockBatchDBClient(),
+				FileDB:  fileDBClient,
+				File:    filesClient,
+				AsyncInference: inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+					"model-a": func() inference.AsyncInferenceClient { return &fakeAsyncInferenceClient{} },
+				}),
+			}
+			p := mustNewProcessor(t, cfg, clients)
+
+			jobID := "job-gcs-invalid"
+			jobInfo := &batch_types.JobInfo{
+				JobID: jobID,
+				BatchJob: &openai.Batch{
+					ID:              jobID,
+					BatchSpec:       openai.BatchSpec{InputFileID: inputFileID, Endpoint: openai.EndpointAudioTranscriptions},
+					BatchStatusInfo: openai.BatchStatusInfo{Status: openai.BatchStatusInProgress},
+				},
+				TenantID: tenantID,
+			}
+
+			_, err := p.preProcessJob(ctx, jobInfo)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("preProcessJob() error = %v, want containing %q", err, tt.wantErr)
+			}
+			if tt.wantLine == 0 {
+				var lineErr *inputLineError
+				if errors.As(err, &lineErr) {
+					t.Fatalf("preProcessJob() error = %v, want a configuration error, not an input line error", err)
+				}
+				return
+			}
+			assertInputLineError(t, err, tt.wantLine, "")
+		})
+	}
+}
+
 // TestPreProcess_AllRequestsUnregistered_ExecuteJobCounts covers the edge case where every
 // line targets an unregistered model: modelToSafe is empty, no plan files are written,
 // executeJob launches zero processModel goroutines, progress is seeded from RejectedCount,
