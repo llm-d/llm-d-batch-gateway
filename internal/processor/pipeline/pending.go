@@ -48,9 +48,19 @@ func (p *PendingRequests) NumRequests() int64 {
 // the map can never hold an entry the count does not account for, so a
 // concurrent Resolve can no longer drive Wait to return while other requests
 // are still in flight.
+//
+// Only the fields a result needs are kept. A submitted request stays pending
+// until its result arrives, and a batch is submitted all at once, so keeping
+// Body and Headers would hold the whole input file in memory.
 func (p *PendingRequests) Store(msg RequestItem) {
+	entry := RequestItem{
+		RequestID:   msg.RequestID,
+		CustomID:    msg.CustomID,
+		ModelID:     msg.ModelID,
+		SubmittedAt: msg.SubmittedAt,
+	}
 	p.mu.Lock()
-	p.m[msg.RequestID] = msg
+	p.m[msg.RequestID] = entry
 	p.mu.Unlock()
 }
 

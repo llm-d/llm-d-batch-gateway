@@ -3,11 +3,17 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -1009,20 +1015,28 @@ func TestPlanFileSource_Produce_CancellationProducesAllEntries(t *testing.T) {
 // and returns the open input file plus the stable request IDs.
 func writeThreeRequestPlan(t *testing.T, batchID string) (*os.File, string, []string) {
 	t.Helper()
+	return writeRequestPlan(t, batchID, "a", "b", "c")
+}
+
+// writeRequestPlan is writeThreeRequestPlan with one request per prompt,
+// numbered c-1, c-2 and so on.
+func writeRequestPlan(t *testing.T, batchID string, prompts ...string) (*os.File, string, []string) {
+	t.Helper()
 	dir := t.TempDir()
-	requests := []batch_types.Request{
-		{CustomID: "c-1", Method: "POST", URL: "/v1/chat/completions", Body: map[string]any{"model": "m1", "prompt": "a"}},
-		{CustomID: "c-2", Method: "POST", URL: "/v1/chat/completions", Body: map[string]any{"model": "m1", "prompt": "b"}},
-		{CustomID: "c-3", Method: "POST", URL: "/v1/chat/completions", Body: map[string]any{"model": "m1", "prompt": "c"}},
-	}
 	inputPath := filepath.Join(dir, "input.jsonl")
 	var entries []planEntry
+	var ids []string
 	f, err := os.Create(inputPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, req := range requests {
-		data, _ := json.Marshal(req)
+	for i, prompt := range prompts {
+		customID := fmt.Sprintf("c-%d", i+1)
+		ids = append(ids, stableBatchRequestID(batchID, customID))
+		data, _ := json.Marshal(batch_types.Request{
+			CustomID: customID, Method: "POST", URL: "/v1/chat/completions",
+			Body: map[string]any{"model": "m1", "prompt": prompt},
+		})
 		data = append(data, '\n')
 		offset, _ := f.Seek(0, 1)
 		entries = append(entries, planEntry{Offset: offset, Length: uint32(len(data))})
@@ -1039,11 +1053,6 @@ func writeThreeRequestPlan(t *testing.T, batchID string) (*os.File, string, []st
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inputFile.Close() })
-	ids := []string{
-		stableBatchRequestID(batchID, "c-1"),
-		stableBatchRequestID(batchID, "c-2"),
-		stableBatchRequestID(batchID, "c-3"),
-	}
 	return inputFile, dir, ids
 }
 
@@ -1060,16 +1069,20 @@ func TestPlanFileSource_Produce_RecoversInFlightEntries(t *testing.T) {
 	resolver := inference.NewSingleClientResolver(client)
 	defer func() { _ = resolver.Close() }()
 
+	const window = 400 * time.Millisecond
+	start := time.Now()
+	sloDeadline := start.Add(time.Hour)
 	preStored := make(chan pipeline.RequestItem, 1)
 	source := NewPlanFileSource(PlanFileSourceConfig{
 		InputFile:      inputFile,
 		PlansDir:       filepath.Join(dir, "plans"),
-		ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "m1"}, LineCount: 3},
+		ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "org/m1"}, LineCount: 3},
 		Resolver:       resolver,
 		Cfg:            config.NewConfig(),
+		SLODeadline:    sloDeadline,
 		BatchID:        batchID,
 		Recover:        map[string]struct{}{ids[2]: {}},
-		RecoveryWindow: 400 * time.Millisecond,
+		RecoveryWindow: window,
 		PreStore:       func(item pipeline.RequestItem) { preStored <- item },
 		Logger:         logr.Discard(),
 	})
@@ -1115,8 +1128,17 @@ func TestPlanFileSource_Produce_RecoversInFlightEntries(t *testing.T) {
 	// After the window the unrecovered entry falls back to submission.
 	select {
 	case item := <-out:
-		if item.CustomID != "c-3" {
-			t.Fatalf("deferred item = %q, want c-3", item.CustomID)
+		if item.CustomID != "c-3" || item.ModelID != "org/m1" || item.Body["prompt"] != "c" {
+			t.Fatalf("deferred item = %+v, want c-3 for org/m1 with prompt c", item)
+		}
+		// The entry is read when it leaves the window, so its SLO header is the
+		// time left by then.
+		budget, err := strconv.ParseInt(item.Headers[sloTTFTMSCurrentHeader], 10, 64)
+		if err != nil {
+			t.Fatalf("deferred item SLO header: %v", err)
+		}
+		if limit := sloDeadline.Sub(start.Add(window)).Milliseconds(); budget > limit {
+			t.Fatalf("deferred item SLO header = %d ms, want at most the %d ms left after the window", budget, limit)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("recovering entry was not submitted after the recovery window")
@@ -1182,8 +1204,8 @@ func TestPlanFileSource_Produce_RecoveryWindowSLOBypass(t *testing.T) {
 // TestPlanFileSource_Produce_RecoveryWindowEarlyExit pins the happy-path
 // cost model: when the stranded delivery of every held entry is received and
 // checkpointed during the window (its pending-set entry resolves), the
-// source exits the window early instead of idling out the full duration —
-// the fence would drop the held items as terminal duplicates anyway.
+// source exits the window early instead of idling out the full duration, and
+// it neither reads nor submits the entry again.
 func TestPlanFileSource_Produce_RecoveryWindowEarlyExit(t *testing.T) {
 	const batchID = "batch-early-exit"
 	inputFile, dir, ids := writeThreeRequestPlan(t, batchID)
@@ -1237,14 +1259,16 @@ func TestPlanFileSource_Produce_RecoveryWindowEarlyExit(t *testing.T) {
 	if !pending.Resolve(&pipeline.ResultItem{RequestID: ids[2]}) {
 		t.Fatal("expected the pre-stored request to resolve")
 	}
+	if err := inputFile.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	// The window exits early: the held item is emitted well within the
-	// configured 30s window (the fence will drop it as a terminal
-	// duplicate downstream).
+	// The window exits early: the source finishes well within the configured
+	// 30s window, and the closed input file does not matter to it.
 	select {
-	case item := <-out:
-		if item.CustomID != "c-3" {
-			t.Fatalf("held item = %q, want c-3", item.CustomID)
+	case item, ok := <-out:
+		if ok {
+			t.Fatalf("checkpointed entry %q was submitted again", item.CustomID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("recovery window did not exit early after every held entry resolved")
@@ -1255,4 +1279,127 @@ func TestPlanFileSource_Produce_RecoveryWindowEarlyExit(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Produce: %v", err)
 	}
+}
+
+// TestPlanFileSource_Produce_RecoveryWindowHeldEntries covers held entries
+// leaving the recovery window. The source keeps only their position in the
+// input file and reads the ones still without a result again as they leave, so
+// a cancelled batch must still produce each of them with its own custom_id for
+// the drain, and a failed read must stop the source.
+func TestPlanFileSource_Produce_RecoveryWindowHeldEntries(t *testing.T) {
+	const batchID = "batch-held"
+	tests := []struct {
+		name string
+		// inWindow runs once while the entries are held.
+		inWindow      func(cancel context.CancelFunc, inputFile *os.File, pending *pipeline.PendingRequests)
+		wantCustomIDs []string
+		wantErr       error
+	}{
+		{
+			name: "one result recovered",
+			inWindow: func(_ context.CancelFunc, _ *os.File, pending *pipeline.PendingRequests) {
+				pending.Resolve(&pipeline.ResultItem{RequestID: stableBatchRequestID(batchID, "c-2")})
+			},
+			wantCustomIDs: []string{"c-1", "c-3"},
+		},
+		{
+			name: "cancelled",
+			inWindow: func(cancel context.CancelFunc, _ *os.File, _ *pipeline.PendingRequests) {
+				cancel()
+			},
+			wantCustomIDs: []string{"c-1", "c-2", "c-3"},
+		},
+		{
+			name: "input file unreadable",
+			inWindow: func(_ context.CancelFunc, inputFile *os.File, _ *pipeline.PendingRequests) {
+				_ = inputFile.Close()
+			},
+			wantErr: errRequestInputRead,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				inputFile, dir, ids := writeThreeRequestPlan(t, batchID)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				pending := pipeline.NewPendingRequests(3)
+				enterWindow := sync.OnceFunc(func() { tt.inWindow(cancel, inputFile, pending) })
+
+				source := NewPlanFileSource(PlanFileSourceConfig{
+					InputFile:      inputFile,
+					PlansDir:       filepath.Join(dir, "plans"),
+					ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "m1"}, LineCount: 3},
+					Cfg:            config.NewConfig(),
+					BatchID:        batchID,
+					Recover:        map[string]struct{}{ids[0]: {}, ids[1]: {}, ids[2]: {}},
+					RecoveryWindow: 5 * time.Minute,
+					PreStore:       pending.Store,
+					StillPending: func(requestID string) bool {
+						enterWindow()
+						return pending.Has(requestID)
+					},
+					Logger: logr.Discard(),
+				})
+				if err := source.PreStoreRecovering(); err != nil {
+					t.Fatalf("PreStoreRecovering: %v", err)
+				}
+
+				out := make(chan pipeline.RequestItem, len(ids))
+				if err := source.Produce(ctx, out); !errors.Is(err, tt.wantErr) {
+					t.Fatalf("Produce error = %v, want %v", err, tt.wantErr)
+				}
+				var got []string
+				for item := range out {
+					got = append(got, item.CustomID)
+				}
+				if !slices.Equal(got, tt.wantCustomIDs) {
+					t.Fatalf("produced custom_ids = %v, want %v", got, tt.wantCustomIDs)
+				}
+			})
+		})
+	}
+}
+
+// TestPlanFileSource_Produce_RecoveryWindowKeepsNoBodies guards the memory
+// bound of a resumed batch. All of its requests can be held at once, so the
+// source must not keep their bodies during the window.
+func TestPlanFileSource_Produce_RecoveryWindowKeepsNoBodies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const batchID, promptBytes = "batch-held-memory", 4 << 20
+		prompt := strings.Repeat("a", promptBytes)
+		inputFile, dir, ids := writeRequestPlan(t, batchID, prompt, prompt, prompt)
+		heap := func() int64 {
+			var m runtime.MemStats
+			runtime.GC()
+			runtime.GC() // a sync.Pool keeps its buffers through the first one
+			runtime.ReadMemStats(&m)
+			return int64(m.HeapAlloc)
+		}
+
+		var held int64
+		source := NewPlanFileSource(PlanFileSourceConfig{
+			InputFile:      inputFile,
+			PlansDir:       filepath.Join(dir, "plans"),
+			ModelMap:       &modelMapFile{SafeToModel: map[string]string{"m1": "m1"}, LineCount: 3},
+			Cfg:            config.NewConfig(),
+			BatchID:        batchID,
+			Recover:        map[string]struct{}{ids[0]: {}, ids[1]: {}, ids[2]: {}},
+			RecoveryWindow: 5 * time.Minute,
+			StillPending: func(string) bool {
+				if held == 0 {
+					held = heap()
+				}
+				return false
+			},
+			Logger: logr.Discard(),
+		})
+		before := heap()
+		if err := source.Produce(t.Context(), make(chan pipeline.RequestItem, len(ids))); err != nil {
+			t.Fatalf("Produce: %v", err)
+		}
+		if grown := held - before; grown > promptBytes {
+			t.Fatalf("heap grew by %d bytes while three %d-byte prompts were held, want less than one of them", grown, promptBytes)
+		}
+	})
 }
