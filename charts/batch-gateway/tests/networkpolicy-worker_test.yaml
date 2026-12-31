@@ -1,0 +1,81 @@
+suite: worker networkpolicies
+templates:
+  - templates/processor-networkpolicy.yaml
+  - templates/gc-networkpolicy.yaml
+set:
+  global.fileClient.fs.pvcName: "test-pvc"
+tests:
+  - it: should deny ingress by default
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+        template: templates/processor-networkpolicy.yaml
+      - equal:
+          path: spec.ingress[0].from
+          value: []
+        template: templates/processor-networkpolicy.yaml
+      - isKind:
+          of: NetworkPolicy
+        template: templates/gc-networkpolicy.yaml
+      - equal:
+          path: spec.ingress[0].from
+          value: []
+        template: templates/gc-networkpolicy.yaml
+
+  - it: should allow configured metrics peers
+    set:
+      processor.networkPolicy.from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      gc.networkPolicy.from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+    asserts:
+      - equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: monitoring
+            ports:
+              - protocol: TCP
+                port: 9090
+        template: templates/processor-networkpolicy.yaml
+      - equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: monitoring
+            ports:
+              - protocol: TCP
+                port: 9091
+        template: templates/gc-networkpolicy.yaml
+
+  - it: should not render when disabled
+    set:
+      processor.networkPolicy.enabled: false
+      gc.networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/processor-networkpolicy.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/gc-networkpolicy.yaml
+
+  - it: should not render for disabled components
+    set:
+      processor.enabled: false
+      gc.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/processor-networkpolicy.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/gc-networkpolicy.yaml

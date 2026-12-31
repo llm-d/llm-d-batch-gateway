@@ -65,6 +65,13 @@ spec:
             path: /health
             port: metrics
           periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: metrics
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         resources:
           {{- toYaml .Values.gc.resources | nindent 12 }}
         volumeMounts:

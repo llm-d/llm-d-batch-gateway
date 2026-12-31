@@ -40,6 +40,17 @@ tests:
           value: 1
         template: templates/gc-deployment.yaml
 
+  - it: should set a gc readiness probe
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /health
+        template: templates/gc-deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+          value: metrics
+        template: templates/gc-deployment.yaml
+
   - it: should set apiserver replicaCount
     set:
       apiserver.replicaCount: 3
