@@ -1921,6 +1921,13 @@ def _managed_setup(args, scenario):
         "PROMETHEUS_RELEASE": prometheus_release,
         "PROMETHEUS_NAMESPACE": getattr(args, "prometheus_namespace", "") or "",
     }
+    # --model drives the requests this run sends, so it also has to start the model
+    # server: serving one model and requesting another fails at the gateway with a
+    # model-not-found, long after setup reported success. Left out when neither is
+    # set, so setup.sh keeps its own default.
+    model = getattr(args, "model", "") or os.environ.get("MODEL", "")
+    if model:
+        env["MODEL"] = model
 
     setup_script = str(SCRIPT_DIR / "setup.sh")
     log(f"  [managed] Running setup.sh for scenario {scenario} in {namespace}")

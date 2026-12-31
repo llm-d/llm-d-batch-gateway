@@ -1,7 +1,68 @@
+import argparse
+import os
 import unittest
 from unittest import mock
 
 from benchmarks import benchmark
+
+
+class ManagedSetupEnvironmentTest(unittest.TestCase):
+    """The model server must be started with the model the run requests.
+
+    --model is what every request in the run names, so it has to reach setup.sh as
+    MODEL; before this the model server was deployed with setup.sh's own default
+    while the client asked for something else.
+    """
+
+    def _setup_env(self, extra_env=None):
+        args = argparse.Namespace(
+            context="test-context",
+            model="Qwen/Qwen3-0.6B",
+            ghcr_user="",
+            ghcr_token="",
+            router_repo="",
+            prometheus_release="",
+            prometheus_namespace="",
+        )
+        with mock.patch.dict(os.environ, extra_env or {}, clear=False), mock.patch.object(
+            benchmark.subprocess, "run"
+        ) as run:
+            run.return_value.returncode = 0
+            benchmark._managed_setup(args, 2)
+            return run.call_args.kwargs["env"]
+
+    def test_model_reaches_the_model_server(self):
+        env = self._setup_env()
+        self.assertEqual(env["MODEL"], "Qwen/Qwen3-0.6B")
+
+    def test_scenario_and_namespace_still_flow(self):
+        env = self._setup_env()
+        self.assertEqual(env["SCENARIO"], "2")
+        self.assertEqual(env["MODE"], "gpu")
+        self.assertEqual(env["KUBE_CONTEXT"], "test-context")
+
+    def test_model_revision_is_passed_through_when_set(self):
+        env = self._setup_env({"MODEL_REVISION": "c9340e6f3"})
+        self.assertEqual(env["MODEL_REVISION"], "c9340e6f3")
+
+    def test_no_model_in_the_environment_keeps_the_setup_default(self):
+        args = argparse.Namespace(
+            context="test-context",
+            model="",
+            ghcr_user="",
+            ghcr_token="",
+            router_repo="",
+            prometheus_release="",
+            prometheus_namespace="",
+        )
+        with mock.patch.dict(os.environ, {"MODEL": ""}, clear=False), mock.patch.object(
+            benchmark.subprocess, "run"
+        ) as run:
+            run.return_value.returncode = 0
+            benchmark._managed_setup(args, 2)
+            # Never a stale or invented model: empty (or absent) is what setup.sh
+            # reads as "use your default", via ${MODEL:-...}.
+            self.assertEqual(run.call_args.kwargs["env"].get("MODEL", ""), "")
 
 
 class FlowControlMetricsTest(unittest.TestCase):
