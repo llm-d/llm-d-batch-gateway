@@ -511,6 +511,63 @@ func TestClose(t *testing.T) {
 func TestOpenStream(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("finalization staging errors", func(t *testing.T) {
+		client := newTestClient(t)
+		defer func() { _ = client.Close() }()
+		batchCtx := api.WithFinalizationBatch(ctx, "job")
+		if _, err := client.OpenStream(api.WithFinalizationBatch(ctx, "../other"), "out", testFolder); err == nil {
+			t.Fatal("accepted invalid batch ID")
+		}
+		if _, err := client.Store(ctx, "results", testFolder, 0, 0, strings.NewReader("occupied")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.OpenStream(batchCtx, "out", testFolder); err == nil {
+			t.Fatal("expected staging directory creation to fail")
+		}
+	})
+
+	t.Run("purge races another batch commit", func(t *testing.T) {
+		client := newTestClient(t)
+		defer func() { _ = client.Close() }()
+		const orphan = "results/done/.tmp-123-2"
+		for _, folder := range []string{testFolder, "other-tenant"} {
+			if _, err := client.Store(ctx, orphan, folder, 0, 0, strings.NewReader("data")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := client.Store(ctx, ".tmp-123-1", testFolder, 0, 0, strings.NewReader("data")); err != nil {
+			t.Fatal(err)
+		}
+		w, err := client.OpenStream(api.WithFinalizationBatch(ctx, "active"), "out", testFolder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("data")); err != nil {
+			_ = w.Abort(ctx)
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if n, err := client.DeletePrefix(ctx, testFolder, "results/done/"); err != nil || n != 1 {
+				t.Errorf("purge: deleted=%d err=%v", n, err)
+			}
+		})
+		_, err = w.Commit(ctx)
+		wg.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.DeletePrefix(ctx, testFolder, "results/active/"); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{testFolder + "/.tmp-123-1", testFolder + "/out", "other-tenant/" + orphan} {
+			data, err := client.root.ReadFile(key)
+			if err != nil || string(data) != "data" {
+				t.Fatalf("unexpected %s: %q, %v", key, data, err)
+			}
+		}
+	})
+
 	t.Run("commit makes written data visible", func(t *testing.T) {
 		client := newTestClient(t)
 		content := []byte("line1\nline2\n")

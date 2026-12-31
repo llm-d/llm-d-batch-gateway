@@ -206,6 +206,14 @@ func (c *Client) OpenStream(ctx context.Context, fileName, folderName string) (a
 	}
 
 	dir := filepath.Dir(relPath)
+	// A killed finalizer cannot Abort. Stage its bytes with the batch's
+	// results so the fenced terminal purge reclaims abandoned streams.
+	if id := api.FinalizationBatch(ctx); id != "" {
+		if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
+			return nil, fmt.Errorf("invalid finalization batch ID %q", id)
+		}
+		dir = filepath.Join(folderName, "results", id)
+	}
 	if err := c.root.MkdirAll(dir, defaultDirPerm); err != nil {
 		return nil, err
 	}

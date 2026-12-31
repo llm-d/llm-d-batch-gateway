@@ -339,6 +339,7 @@ func (p *Processor) assembleResumableArtifacts(
 		return nil, "", "", fmt.Errorf("resolve artifact folder: %w", err)
 	}
 
+	ctx = filesapi.WithFinalizationBatch(ctx, jobID)
 	output := &artifactWriter{
 		storage: p.files.storage,
 		folder:  folder,
