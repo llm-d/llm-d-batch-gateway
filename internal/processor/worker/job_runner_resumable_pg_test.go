@@ -18,7 +18,9 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -34,6 +36,7 @@ import (
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/metrics"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/batch_utils"
 	"github.com/llm-d/llm-d-batch-gateway/internal/shared/openai"
+	batch_types "github.com/llm-d/llm-d-batch-gateway/internal/shared/types"
 	"github.com/llm-d/llm-d-batch-gateway/internal/util/clientset"
 	ucom "github.com/llm-d/llm-d-batch-gateway/internal/util/com"
 	"github.com/llm-d/llm-d-batch-gateway/pkg/clients/inference"
@@ -408,5 +411,430 @@ func TestRunJob_Resumable_FreshActivationKeepsInProgressAt(t *testing.T) {
 	}
 	if status.CompletedAt != nil && *status.CompletedAt < *status.InProgressAt {
 		t.Fatalf("completed_at (%d) < in_progress_at (%d): the activation must not stamp into the future", *status.CompletedAt, *status.InProgressAt)
+	}
+}
+
+// activationPG is a fresh batch with one rejected and one valid line on the
+// real Postgres stores.
+type activationPG struct {
+	t           *testing.T
+	ctx         context.Context
+	jobID       string
+	processorID string
+	pool        *pgxpool.Pool
+	batchDB     db.BatchProgressDBClient
+	queue       db.BatchPriorityQueueClient
+	resumable   db.ResumableStore
+	events      *mockdb.MockBatchEventChannelClient
+	files       *mockfiles.MockBatchFilesClient
+	fileDB      db.FileDBClient
+	async       *fakeAsyncInferenceClient
+	resolver    *inference.AsyncGatewayResolver
+}
+
+func newActivationPG(t *testing.T, jobID string) *activationPG {
+	t.Helper()
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL not set")
+	}
+	migratetest.Apply(t, url)
+	ctx := testLoggerCtx(t)
+	const processorID = "processor-activation-pg"
+	const tenantID = "tenant-1"
+	inputFileID := "file-input-" + jobID
+
+	filesRoot, fileDB := seedDurableInput(t, tenantID, inputFileID, []string{"unregistered-model", "test-model"})
+	cfg := &postgresql.PostgreSQLConfig{Url: url}
+	batchDB, err := postgresql.NewPostgresBatchDBClient(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPostgresBatchDBClient: %v", err)
+	}
+	t.Cleanup(func() { _ = batchDB.Close() })
+	queue, err := postgresql.NewPostgresBatchQueueClient(ctx, cfg, processorID)
+	if err != nil {
+		t.Fatalf("NewPostgresBatchQueueClient: %v", err)
+	}
+	t.Cleanup(func() { _ = queue.Close() })
+	resumable, err := postgresql.NewPostgresResumableStore(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPostgresResumableStore: %v", err)
+	}
+	t.Cleanup(func() { _ = resumable.Close() })
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatalf("pgxpool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, "TRUNCATE batch_items CASCADE"); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	if err := batchDB.DBStore(ctx, &db.BatchItem{
+		BaseIndexes: db.BaseIndexes{ID: jobID, TenantID: tenantID},
+		BaseContents: db.BaseContents{
+			Status: mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusValidating}),
+			Spec:   mustJSON(t, openai.BatchSpec{InputFileID: inputFileID, Endpoint: openai.EndpointChatCompletions}),
+		},
+		ProcessorID: processorID,
+		Priority:    time.Now().Add(1 * time.Hour).UnixMicro(),
+		Epoch:       1,
+	}); err != nil {
+		t.Fatalf("seed batch item: %v", err)
+	}
+	async := &fakeAsyncInferenceClient{
+		submittedCh: make(chan *inference.GenerateRequest),
+		results:     make(chan *inference.GenerateResponse, 64),
+	}
+	return &activationPG{
+		t: t, ctx: ctx, jobID: jobID, processorID: processorID, pool: pool,
+		batchDB: batchDB, queue: queue, resumable: resumable,
+		events: mockdb.NewMockBatchEventChannelClient(), files: mockfiles.NewMockBatchFilesClient(filesRoot),
+		fileDB: fileDB, async: async,
+		resolver: inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+			"test-model": func() inference.AsyncInferenceClient { return async },
+		}),
+	}
+}
+
+// newEnv builds one processor incarnation on the real Postgres stores.
+func (f *activationPG) newEnv(store db.ResumableStore) *durableJobEnv {
+	t := f.t
+	t.Helper()
+	pcfg := config.NewConfig()
+	pcfg.WorkDir = t.TempDir()
+	p := mustNewProcessorWithID(t, pcfg, &clientset.Clientset{
+		BatchDB:         f.batchDB,
+		BatchProgressDB: f.batchDB,
+		FileDB:          f.fileDB,
+		File:            f.files,
+		Event:           f.events,
+		Queue:           f.queue,
+		AsyncInference:  f.resolver,
+		Resumable:       store,
+	}, f.processorID)
+	bctx, bcancel := context.WithCancel(context.Background())
+	p.broadcasters = newBroadcasterRegistry(f.resolver, testLogger(t), residueGate(f.resumable, residueCheckTimeout))
+	p.broadcasters.Run(bctx)
+	t.Cleanup(func() {
+		bcancel()
+		p.broadcasters.Wait()
+	})
+	jobItem, err := p.poller.fetchJobItemByID(f.ctx, f.jobID)
+	if err != nil {
+		t.Fatalf("fetchJobItemByID: %v", err)
+	}
+	jobInfo, err := batch_utils.FromDBItemToJobInfoObject(jobItem)
+	if err != nil {
+		t.Fatalf("FromDBItemToJobInfoObject: %v", err)
+	}
+	return &durableJobEnv{
+		p: p, dbClient: f.batchDB, fileDB: f.fileDB, filesClient: f.files,
+		asyncClient: f.async, jobItem: jobItem, jobInfo: jobInfo,
+	}
+}
+
+type activationPGRow struct {
+	status    openai.BatchStatusInfo
+	resumable bool
+	leased    bool
+	epoch     int64
+	entries   int
+}
+
+func (f *activationPG) row() activationPGRow {
+	f.t.Helper()
+	var raw []byte
+	var r activationPGRow
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT status, resumable, owner_lease_expires_at IS NOT NULL, epoch,
+			(SELECT COUNT(*) FROM batch_entries WHERE batch_id = $1)
+		FROM batch_items WHERE id = $1`, f.jobID,
+	).Scan(&raw, &r.resumable, &r.leased, &r.epoch, &r.entries); err != nil {
+		f.t.Fatalf("read row: %v", err)
+	}
+	if err := json.Unmarshal(raw, &r.status); err != nil {
+		f.t.Fatalf("unmarshal status: %v", err)
+	}
+	return r
+}
+
+func waitDone(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s did not return", what)
+	}
+}
+
+func TestRunJob_Resumable_AbortDuringActivationPG(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		for _, expiry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("committed=%v/expiry=%v", commit, expiry), func(t *testing.T) {
+				f := newActivationPG(t, "job-activation-abort-pg")
+				gate := &activationReplyGate{
+					ResumableStore: f.resumable, commit: commit,
+					onReturn: func() {}, reached: make(chan struct{}),
+				}
+				env := f.newEnv(gate)
+				runAbortAtGate(t, env, gate.reached, false, expiry)
+				row := f.row()
+				want := openai.BatchStatusValidating
+				if commit {
+					want = openai.BatchStatusInProgress
+				} else if expiry {
+					want = openai.BatchStatusExpired
+				}
+				if row.status.Status != want || row.resumable != commit || row.leased != commit {
+					t.Fatalf("row = %+v, want %s, resumable/leased=%v", row, want, commit)
+				}
+				if commit && row.entries != 2 {
+					t.Errorf("entries = %d, want 2 preserved after ambiguous activation", row.entries)
+				}
+			})
+		}
+	}
+}
+
+func TestRunJob_Resumable_AbortDuringRecoveryPG(t *testing.T) {
+	for _, expiry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expiry=%v", expiry), func(t *testing.T) {
+			f := newActivationPG(t, "job-recovery-abort-pg")
+			env := f.newEnv(f.resumable)
+			manifest, err := env.p.preProcessJob(f.ctx, env.jobInfo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.p.activateResumable(f.ctx, &jobExecutionParams{jobItem: env.jobItem, jobInfo: env.jobInfo}, manifest); err != nil {
+				t.Fatal(err)
+			}
+			gate := &resumeEntryReadGate{ResumableStore: f.resumable, reached: make(chan struct{})}
+			env = f.newEnv(gate)
+			runAbortAtGate(t, env, gate.reached, true, expiry)
+			row := f.row()
+			want := openai.BatchStatusInProgress
+			if expiry {
+				want = openai.BatchStatusExpired
+			}
+			if row.status.Status != want || row.resumable == expiry || row.leased == expiry {
+				t.Errorf("row = %+v, want %s, resumable/leased=%v", row, want, !expiry)
+			}
+		})
+	}
+}
+
+func TestRunJob_Resumable_PreprocessErrorAfterPersistedCancelPG(t *testing.T) {
+	f := newActivationPG(t, "job-preprocess-cancel-pg")
+	env := f.newEnv(f.resumable)
+	now := time.Now().Unix()
+	cancelling := mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling, CancellingAt: &now})
+	env.p.files.storage = &preprocessErrorFiles{BatchFilesClient: env.p.files.storage, onRead: func() error {
+		return f.batchDB.DBUpdate(f.ctx, &db.BatchItem{
+			BaseIndexes:  db.BaseIndexes{ID: f.jobID},
+			BaseContents: db.BaseContents{Status: cancelling},
+			Epoch:        1,
+		}, env.jobItem.Status)
+	}}
+	waitDone(t, env.runResumedJobAsync(t, &db.BatchJobPriority{ID: f.jobID, Epoch: 1, SLO: time.Now().Add(time.Minute)}), "runJob")
+	row := f.row()
+	if row.status.Status != openai.BatchStatusCancelled || row.status.CancelledAt == nil ||
+		row.status.CancellingAt == nil || *row.status.CancellingAt != now || row.resumable || row.leased || row.entries != 0 {
+		t.Errorf("row = %+v, want cancelled with no activation and preserved cancelling_at", row)
+	}
+	if env.jobItem.ExpectedResumable == nil || *env.jobItem.ExpectedResumable {
+		t.Error("persisted cancel must fence legacy writes against activation")
+	}
+}
+
+// TestRunJob_Resumable_ActivationErrorAfterCommitPG runs a cancel that
+// arrives after the activation committed but before its reply. The run must
+// leave the activated row unchanged. The reconciler requeue and the next
+// claim then finalize it as cancelled from its entries.
+func TestRunJob_Resumable_ActivationErrorAfterCommitPG(t *testing.T) {
+	f := newActivationPG(t, "job-resumable-pg-activation-reply")
+	ctx, jobID := f.ctx, f.jobID
+
+	// The activation commits in Postgres, then the reply is lost to the cancel.
+	gate := &activationReplyGate{ResumableStore: f.resumable, commit: true, onReturn: func() {}, reached: make(chan struct{})}
+	done := f.newEnv(gate).runResumedJobAsync(t, &db.BatchJobPriority{ID: jobID, SLO: time.Now().Add(1 * time.Hour), Epoch: 1})
+	select {
+	case <-gate.reached:
+	case <-done:
+		t.Fatal("runJob returned before the activation")
+	case <-time.After(30 * time.Second):
+		t.Fatal("runJob did not reach the activation")
+	}
+	activated := f.row()
+	if !activated.resumable || !activated.leased || activated.status.Status != openai.BatchStatusInProgress {
+		t.Fatalf("activated row = %+v, want resumable in_progress with a lease", activated)
+	}
+
+	// The API's cancel write: fenced on status, epoch and the resumable flag.
+	cancelling := activated.status
+	cancelling.Status = openai.BatchStatusCancelling
+	cancellingAt := time.Now().Unix()
+	cancelling.CancellingAt = &cancellingAt
+	isResumable := true
+	if err := f.batchDB.DBUpdate(ctx, &db.BatchItem{
+		BaseIndexes:       db.BaseIndexes{ID: jobID},
+		BaseContents:      db.BaseContents{Status: mustJSON(t, cancelling)},
+		Epoch:             activated.epoch,
+		ExpectedResumable: &isResumable,
+	}, mustJSON(t, activated.status)); err != nil {
+		t.Fatalf("write cancelling: %v", err)
+	}
+	if _, err := f.events.ECProducerSendEvents(ctx, []db.BatchEvent{{ID: jobID, Type: db.BatchEventCancel, TTL: 60}}); err != nil {
+		t.Fatalf("send cancel event: %v", err)
+	}
+	waitDone(t, done, "runJob")
+
+	left := f.row()
+	if left.status.Status != openai.BatchStatusCancelling || !left.resumable || !left.leased {
+		t.Fatalf("after the activation error: status = %q, resumable = %v, leased = %v, want the cancelling row unchanged",
+			left.status.Status, left.resumable, left.leased)
+	}
+
+	// The lease lapses (no renewal runs), the reconciler requeues the row,
+	// and the next dequeue claims it.
+	if _, err := f.pool.Exec(ctx, `UPDATE batch_items SET owner_lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1`, jobID); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	if err := f.resumable.RequeueResumableOrphan(ctx, jobID, f.processorID, left.epoch, true, true); err != nil {
+		t.Fatalf("RequeueResumableOrphan: %v", err)
+	}
+	tasks, err := f.queue.PQDequeue(ctx, config.NewConfig().Resumable.LeaseDuration, 1)
+	if err != nil {
+		t.Fatalf("PQDequeue: %v", err)
+	}
+	if len(tasks) != 1 || tasks[0].ID != jobID || !tasks[0].Resumable {
+		t.Fatalf("dequeued tasks = %+v, want the requeued resumable %s", tasks, jobID)
+	}
+	pickup := f.newEnv(f.resumable)
+	waitDone(t, pickup.runResumedJobAsync(t, tasks[0]), "the pickup")
+
+	final := f.row()
+	if final.status.Status != openai.BatchStatusCancelled || final.status.CancelledAt == nil {
+		t.Fatalf("after pickup: status = %q, cancelled_at = %v, want cancelled", final.status.Status, final.status.CancelledAt)
+	}
+	if final.resumable || final.leased {
+		t.Errorf("after pickup: resumable = %v, leased = %v, want both cleared", final.resumable, final.leased)
+	}
+	if final.status.InProgressAt == nil || *final.status.InProgressAt != *activated.status.InProgressAt ||
+		final.status.CancellingAt == nil || *final.status.CancellingAt != cancellingAt {
+		t.Errorf("after pickup: in_progress_at = %v, cancelling_at = %v, want %d and %d",
+			final.status.InProgressAt, final.status.CancellingAt, *activated.status.InProgressAt, cancellingAt)
+	}
+	if want := (openai.BatchRequestCounts{Total: 2, Failed: 2}); final.status.RequestCounts != want {
+		t.Errorf("after pickup: counts = %+v, want %+v", final.status.RequestCounts, want)
+	}
+	errLines := readArtifactLines(t, pickup,
+		ucom.FileStorageName(stableFileID(jobID, final.epoch, metrics.FileTypeError), jobErrorStorageName(jobID)))
+	if len(errLines) != 2 || errLines[1].Error == nil || errLines[1].Error.Code != string(batch_types.ErrCodeBatchCancelled) {
+		t.Errorf("error artifact = %+v, want the rejected line and a not-executed cancelled line", errLines)
+	}
+	folder, err := ucom.GetFolderNameByTenantID(pickup.jobInfo.TenantID)
+	if err != nil {
+		t.Fatalf("GetFolderNameByTenantID: %v", err)
+	}
+	rejectedKey := resumableResultKey(jobID, stableBatchRequestID(jobID, "req-1"))
+	if _, _, err := f.files.Retrieve(ctx, rejectedKey, folder); err == nil {
+		t.Errorf("result object %s survived the finalization", rejectedKey)
+	}
+	if got := f.async.submitCount(); got != 0 {
+		t.Errorf("submitted requests = %d, want 0", got)
+	}
+}
+
+// activationAbortGate runs the real activation on a context that the test
+// aborts, as the SLO deadline aborts the run's context.
+type activationAbortGate struct {
+	db.ResumableStore
+	reached chan struct{}
+	abort   context.CancelCauseFunc
+}
+
+func (g *activationAbortGate) ActivateResumableBatch(ctx context.Context, activation *db.ResumableActivation) error {
+	ctx, g.abort = context.WithCancelCause(ctx)
+	close(g.reached)
+	return g.ResumableStore.ActivateResumableBatch(ctx, activation)
+}
+
+// TestRunJob_Resumable_ActivationBlockedByCancelPG uses real row locks: the
+// API's cancel write holds the row while the activation waits for it. The
+// activation is aborted (as by the SLO deadline), and the failed write that
+// follows also waits for the row. When the cancel commits, Postgres refuses
+// the failed write. The cancel event arrives after the run, so only a re-read
+// can finalize the cancel.
+func TestRunJob_Resumable_ActivationBlockedByCancelPG(t *testing.T) {
+	f := newActivationPG(t, "job-resumable-pg-activation-blocked")
+	ctx, jobID := f.ctx, f.jobID
+
+	// The API's cancel transaction: it holds the row lock until it commits.
+	cancellingAt := time.Now().Unix()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin cancel: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `UPDATE batch_items SET status = $2 WHERE id = $1 AND epoch = 1 AND resumable = FALSE`, jobID,
+		mustJSON(t, openai.BatchStatusInfo{Status: openai.BatchStatusCancelling, CancellingAt: &cancellingAt})); err != nil {
+		t.Fatalf("write cancelling: %v", err)
+	}
+
+	gate := &activationAbortGate{ResumableStore: f.resumable, reached: make(chan struct{})}
+	done := f.newEnv(gate).runResumedJobAsync(t, &db.BatchJobPriority{ID: jobID, SLO: time.Now().Add(1 * time.Hour), Epoch: 1})
+	select {
+	case <-gate.reached:
+	case <-done:
+		t.Fatal("runJob returned before the activation")
+	case <-time.After(30 * time.Second):
+		t.Fatal("runJob did not reach the activation")
+	}
+	// waitForLock waits until a statement with the given prefix waits for a
+	// row lock.
+	waitForLock := func(prefix string) {
+		t.Helper()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.After(30 * time.Second)
+		for {
+			var waiting bool
+			if err := f.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND left(ltrim(query), length($1)) = $1)`, prefix).Scan(&waiting); err != nil {
+				t.Fatalf("pg_stat_activity: %v", err)
+			}
+			if waiting {
+				return
+			}
+			select {
+			case <-ticker.C:
+			case <-done:
+				t.Fatalf("runJob returned before %q waited for the row lock", prefix)
+			case <-deadline:
+				t.Fatalf("%q never waited for the row lock", prefix)
+			}
+		}
+	}
+	waitForLock("WITH candidate")
+	gate.abort(context.DeadlineExceeded)
+	waitForLock("UPDATE batch_items SET")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit cancel: %v", err)
+	}
+	waitDone(t, done, "runJob")
+	// The event arrives after the run; nothing consumes it.
+	if _, err := f.events.ECProducerSendEvents(ctx, []db.BatchEvent{{ID: jobID, Type: db.BatchEventCancel, TTL: 60}}); err != nil {
+		t.Fatalf("send cancel event: %v", err)
+	}
+
+	final := f.row()
+	if final.status.Status != openai.BatchStatusCancelled || final.status.CancelledAt == nil {
+		t.Fatalf("status = %q, cancelled_at = %v, want cancelled", final.status.Status, final.status.CancelledAt)
+	}
+	if final.status.CancellingAt == nil || *final.status.CancellingAt != cancellingAt {
+		t.Errorf("cancelling_at = %v, want %d", final.status.CancellingAt, cancellingAt)
+	}
+	if final.resumable || final.leased || final.entries != 0 {
+		t.Errorf("resumable = %v, leased = %v, entries = %d, want no activation", final.resumable, final.leased, final.entries)
 	}
 }
