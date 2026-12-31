@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -727,7 +729,7 @@ func (c *FileAPIHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	// Set response headers for file download
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileObj.Filename))
+	w.Header().Set("Content-Disposition", contentDisposition(fileObj.Filename))
 	if fileMeta.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(fileMeta.Size, 10))
 	}
@@ -794,4 +796,28 @@ func (c *FileAPIHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	common.WriteJSONResponse(w, r, http.StatusOK, deleteResp)
+}
+
+// contentDisposition builds an attachment Content-Disposition header for filename.
+// mime.FormatMediaType quotes it per RFC 2045 and switches to the RFC 2231
+// filename* form for non-ASCII names; Go's %q escaping (\u00a0, \t, ...) is
+// not a valid HTTP quoted-string, so clients would read those names wrongly.
+// Clients that don't read filename* (curl, for one) get an ASCII filename in
+// front of it, as RFC 6266 section 5 recommends.
+func contentDisposition(filename string) string {
+	v := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if v == "" {
+		return "attachment"
+	}
+	extended, ok := strings.CutPrefix(v, "attachment; filename*=")
+	if !ok {
+		return v
+	}
+	fallback := strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' || r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, filename)
+	return fmt.Sprintf("attachment; filename=\"%s\"; filename*=%s", fallback, extended)
 }
