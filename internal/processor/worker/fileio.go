@@ -54,8 +54,18 @@ func (p *Processor) jobRootDir(jobID, tenantID string) (string, error) {
 	return filepath.Join(p.cfg.WorkDir, folderName, jobsDirName, jobID), nil
 }
 
-func (p *Processor) jobInputFilePath(jobID, tenantID string) (string, error) {
-	jobRootDir, err := p.jobRootDir(jobID, tenantID)
+// jobRunDir keeps local inputs and plans private to one ownership epoch.
+// A requeued batch can start on this processor before its old run exits.
+func (p *Processor) jobRunDir(jobID, tenantID string, epoch int64) (string, error) {
+	root, err := p.jobRootDir(jobID, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, fmt.Sprintf("epoch-%d", epoch)), nil
+}
+
+func (p *Processor) jobInputFilePath(jobID, tenantID string, epoch int64) (string, error) {
+	jobRootDir, err := p.jobRunDir(jobID, tenantID, epoch)
 	if err != nil {
 		return "", err
 	}
@@ -72,17 +82,9 @@ func jobErrorStorageName(jobID string) string {
 	return fmt.Sprintf(errorStorageNameFmt, jobID)
 }
 
-func (p *Processor) jobPlansDir(jobID, tenantID string) (string, error) {
-	jobRootDir, err := p.jobRootDir(jobID, tenantID)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(jobRootDir, plansDirName), nil
-}
-
 // createLocalInputFile creates or truncates the local input file for a job.
-func (p *Processor) createLocalInputFile(jobID, tenantID string) (*os.File, string, error) {
-	localInputFilePath, err := p.jobInputFilePath(jobID, tenantID)
+func (p *Processor) createLocalInputFile(jobID, tenantID string, epoch int64) (*os.File, string, error) {
+	localInputFilePath, err := p.jobInputFilePath(jobID, tenantID, epoch)
 	if err != nil {
 		return nil, "", err
 	}
@@ -94,7 +96,8 @@ func (p *Processor) createLocalInputFile(jobID, tenantID string) (*os.File, stri
 	return localInputFile, localInputFilePath, nil
 }
 
-// cleanupJobArtifacts removes the local job artifacts directory as best-effort.
+// cleanupJobArtifacts removes all epochs and any pre-upgrade files after a
+// terminal write or during startup recovery, before polling starts.
 func (p *Processor) cleanupJobArtifacts(ctx context.Context, jobID, tenantID string) {
 	logger := logr.FromContextOrDiscard(ctx)
 	jobDir, err := p.jobRootDir(jobID, tenantID)
@@ -103,6 +106,11 @@ func (p *Processor) cleanupJobArtifacts(ctx context.Context, jobID, tenantID str
 		return
 	}
 
+	removeJobDir(ctx, jobDir)
+}
+
+func removeJobDir(ctx context.Context, jobDir string) {
+	logger := logr.FromContextOrDiscard(ctx)
 	if err := os.RemoveAll(jobDir); err != nil {
 		// keep going: cleanup failure should not block status transitions.
 		logger.Error(err, "Failed to remove job directory", "path", jobDir)

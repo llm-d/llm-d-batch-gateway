@@ -108,12 +108,12 @@ func TestPreProcess_BuildsPlansAndModelMap_OffsetsCorrect(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	if _, err := p.preProcessJob(ctx, jobInfo); err != nil {
+	if _, err := p.preProcessJob(ctx, jobInfo, 1); err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
 
 	// 1) local input exists and equals remoteBuf
-	localInput, err := p.jobInputFilePath(jobID, tenantID)
+	localInput, err := p.jobInputFilePath(jobID, tenantID, 1)
 	if err != nil {
 		t.Fatalf("jobInputFilePath: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestPreProcess_BuildsPlansAndModelMap_OffsetsCorrect(t *testing.T) {
 	}
 
 	// 2) model_map.json exists and is consistent
-	jobRootDir, err := p.jobRootDir(jobID, tenantID)
+	jobRootDir, err := p.jobRunDir(jobID, tenantID, 1)
 	if err != nil {
 		t.Fatalf("jobRootDir: %v", err)
 	}
@@ -258,11 +258,11 @@ func TestPreProcess_SystemPrompts_PrefixHashAndSortOrder(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	if _, err := p.preProcessJob(ctx, jobInfo); err != nil {
+	if _, err := p.preProcessJob(ctx, jobInfo, 1); err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
 
-	jobRootDir, err := p.jobRootDir(jobID, tenantID)
+	jobRootDir, err := p.jobRunDir(jobID, tenantID, 1)
 	if err != nil {
 		t.Fatalf("jobRootDir: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestPreProcess_SystemPrompts_PrefixHashAndSortOrder(t *testing.T) {
 	hashBySpec := make([]uint32, len(specs))
 	for i, e := range entries {
 		// Read actual line from local input to identify which spec it corresponds to
-		localInput, err := p.jobInputFilePath(jobID, tenantID)
+		localInput, err := p.jobInputFilePath(jobID, tenantID, 1)
 		if err != nil {
 			t.Fatalf("jobInputFilePath: %v", err)
 		}
@@ -482,7 +482,7 @@ func TestPreProcess_CancelFlag_ReturnsErrCancelled(t *testing.T) {
 
 	cancelCtx, cancel := context.WithCancelCause(ctx)
 	cancel(batchctx.ErrCancelled)
-	_, err = p.preProcessJob(cancelCtx, jobInfo)
+	_, err = p.preProcessJob(cancelCtx, jobInfo, 1)
 	if !errors.Is(err, batchctx.ErrCancelled) {
 		t.Fatalf("expected batchctx.ErrCancelled, got: %v", err)
 	}
@@ -506,7 +506,7 @@ func TestPreProcess_GenuineErrorNotMaskedByCancel(t *testing.T) {
 		BatchJob: &openai.Batch{BatchSpec: openai.BatchSpec{InputFileID: ""}},
 	}
 
-	_, err := p.preProcessJob(ctx, jobInfo)
+	_, err := p.preProcessJob(ctx, jobInfo, 1)
 	if err == nil {
 		t.Fatal("expected an error for empty input file ID")
 	}
@@ -590,7 +590,7 @@ func TestPreProcess_CancelBeforeSIGTERM_ReturnsErrCancelled(t *testing.T) {
 	cancelUser(batchctx.ErrCancelled)  // user cancel first
 	tripShutdown(batchctx.ErrShutdown) // SIGTERM second — no-op on the already-cancelled inner layer
 
-	_, err = p.preProcessJob(cancelCtx, jobInfo)
+	_, err = p.preProcessJob(cancelCtx, jobInfo, 1)
 	if !errors.Is(err, batchctx.ErrCancelled) {
 		t.Fatalf("expected batchctx.ErrCancelled when user cancel is recorded before SIGTERM, got: %v", err)
 	}
@@ -661,7 +661,7 @@ func TestPreProcess_SLOExpiredDuringIngestion_ReturnsErrExpired(t *testing.T) {
 	sloCtx, sloCancel := context.WithDeadline(ctx, time.Now().Add(-1*time.Second))
 	defer sloCancel()
 
-	_, err = p.preProcessJob(sloCtx, jobInfo)
+	_, err = p.preProcessJob(sloCtx, jobInfo, 1)
 	if !errors.Is(err, batchctx.ErrExpired) {
 		t.Fatalf("expected batchctx.ErrExpired, got: %v", err)
 	}
@@ -1787,7 +1787,7 @@ func TestPreProcess_StreamTrue_FailsJob(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	_, err = p.preProcessJob(ctx, jobInfo)
+	_, err = p.preProcessJob(ctx, jobInfo, 1)
 	if err == nil {
 		t.Fatal("expected preProcessJob to fail for input with stream: true")
 	}
@@ -1856,7 +1856,7 @@ func TestPreProcess_DuplicateCustomID_FailsJob(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	_, err = p.preProcessJob(ctx, jobInfo)
+	_, err = p.preProcessJob(ctx, jobInfo, 1)
 	if err == nil {
 		t.Fatal("expected preProcessJob to fail for duplicate custom_id")
 	}
@@ -1928,7 +1928,7 @@ func TestPreProcess_UniqueCustomIDs_Succeeds(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	if _, err := p.preProcessJob(ctx, jobInfo); err != nil {
+	if _, err := p.preProcessJob(ctx, jobInfo, 1); err != nil {
 		t.Fatalf("expected preProcessJob to succeed with unique custom_ids, got: %v", err)
 	}
 }
@@ -2010,7 +2010,7 @@ func TestPreProcess_UnregisteredModel_RejectedToErrorFile(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	manifest, err := p.preProcessJob(ctx, jobInfo)
+	manifest, err := p.preProcessJob(ctx, jobInfo, 1)
 	if err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
@@ -2034,7 +2034,7 @@ func TestPreProcess_UnregisteredModel_RejectedToErrorFile(t *testing.T) {
 	}
 
 	// model_map.json should record 1 rejected request
-	jobRootDir, _ := p.jobRootDir(jobID, tenantID)
+	jobRootDir, _ := p.jobRunDir(jobID, tenantID, 1)
 	mm, err := readModelMap(jobRootDir)
 	if err != nil {
 		t.Fatalf("readModelMap: %v", err)
@@ -2134,7 +2134,7 @@ func TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	manifest, err := p.preProcessJob(ctx, jobInfo)
+	manifest, err := p.preProcessJob(ctx, jobInfo, 1)
 	if err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
@@ -2161,7 +2161,7 @@ func TestPreProcess_UnregisteredModel_AsyncSignedGCSRejected(t *testing.T) {
 	}
 
 	// The model map mirrors the sync behavior: one rejection, model-b absent.
-	jobRootDir, _ := p.jobRootDir(jobID, tenantID)
+	jobRootDir, _ := p.jobRunDir(jobID, tenantID, 1)
 	mm, err := readModelMap(jobRootDir)
 	if err != nil {
 		t.Fatalf("readModelMap: %v", err)
@@ -2253,7 +2253,7 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	manifest, err := p.preProcessJob(ctx, jobInfo)
+	manifest, err := p.preProcessJob(ctx, jobInfo, 1)
 	if err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
@@ -2275,7 +2275,7 @@ func TestPreProcess_SignedGCSExpiryRejectedPerLine(t *testing.T) {
 		t.Fatalf("error line missing expiry message: %s", rejected.ErrLine)
 	}
 
-	jobRootDir, _ := p.jobRootDir(jobID, tenantID)
+	jobRootDir, _ := p.jobRunDir(jobID, tenantID, 1)
 	mm, err := readModelMap(jobRootDir)
 	if err != nil {
 		t.Fatalf("readModelMap: %v", err)
@@ -2375,11 +2375,11 @@ func TestPreProcess_AllRequestsUnregistered_ExecuteJobCounts(t *testing.T) {
 		TenantID: tenantID,
 	}
 
-	if _, err := p.preProcessJob(ctx, jobInfo); err != nil {
+	if _, err := p.preProcessJob(ctx, jobInfo, 1); err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}
 
-	jobRootDir, _ := p.jobRootDir(jobID, tenantID)
+	jobRootDir, _ := p.jobRunDir(jobID, tenantID, 1)
 	mm, err := readModelMap(jobRootDir)
 	if err != nil {
 		t.Fatalf("readModelMap: %v", err)

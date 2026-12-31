@@ -51,7 +51,7 @@ import (
 // It also accumulates a requestManifest: the per-line metadata (stable
 // request IDs, rejected-line error objects) that resumable activation
 // persists as batch entries.
-func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobInfo) (manifest *requestManifest, err error) {
+func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobInfo, epoch int64) (manifest *requestManifest, err error) {
 	logger := logr.FromContextOrDiscard(ctx)
 	logger.V(logging.INFO).Info("Pre-processing job") // job id is in the logger already
 
@@ -73,7 +73,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 		return nil, fmt.Errorf("input file ID is empty")
 	}
 
-	jobRootDir, err := p.jobRootDir(jobID, jobInfo.TenantID)
+	jobRootDir, err := p.jobRunDir(jobID, jobInfo.TenantID, epoch)
 	if err != nil {
 		return nil, fmt.Errorf("resolve job root directory: %w", err)
 	}
@@ -100,7 +100,7 @@ func (p *Processor) preProcessJob(ctx context.Context, jobInfo *batch_types.JobI
 	}
 
 	// create local input file
-	localInputFile, localInputFilePath, err := p.createLocalInputFile(jobID, jobInfo.TenantID)
+	localInputFile, localInputFilePath, err := p.createLocalInputFile(jobID, jobInfo.TenantID, epoch)
 	if err != nil {
 		return nil, fmt.Errorf("create local input file: %w", err)
 	}

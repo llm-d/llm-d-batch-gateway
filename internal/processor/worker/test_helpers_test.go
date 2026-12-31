@@ -582,7 +582,7 @@ func setupExecutionJob(
 	jobID := "test-job"
 	tenantID := "tenant-1"
 
-	jobRootDir, err := env.p.jobRootDir(jobID, tenantID)
+	jobRootDir, err := env.p.jobRunDir(jobID, tenantID, 1)
 	if err != nil {
 		t.Fatalf("jobRootDir: %v", err)
 	}

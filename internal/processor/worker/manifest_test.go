@@ -107,7 +107,7 @@ func runPreProcessOnce(t *testing.T, jobID string) *requestManifest {
 		TenantID: tenantID,
 	}
 
-	manifest, err := p.preProcessJob(ctx, jobInfo)
+	manifest, err := p.preProcessJob(ctx, jobInfo, 1)
 	if err != nil {
 		t.Fatalf("preProcessJob: %v", err)
 	}

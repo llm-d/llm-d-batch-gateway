@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -84,7 +85,7 @@ func (p *Processor) executeJob(ctx context.Context, params *jobExecutionParams) 
 	logger := logr.FromContextOrDiscard(ctx)
 	logger.V(logging.INFO).Info("Starting execution (v2 pipeline)")
 
-	jobRootDir, err := p.jobRootDir(params.jobInfo.JobID, params.jobInfo.TenantID)
+	jobRootDir, err := p.jobRunDir(params.jobInfo.JobID, params.jobInfo.TenantID, params.jobItem.Epoch)
 	if err != nil {
 		return nil, fmt.Errorf("resolve job root directory: %w", err)
 	}
@@ -100,10 +101,7 @@ func (p *Processor) executeJob(ctx context.Context, params *jobExecutionParams) 
 	}
 	defer inputFile.Close()
 
-	plansDir, err := p.jobPlansDir(params.jobInfo.JobID, params.jobInfo.TenantID)
-	if err != nil {
-		return nil, err
-	}
+	plansDir := filepath.Join(jobRootDir, plansDirName)
 
 	// A zero SLODeadline means "no SLO"; the source treats it accordingly.
 	var sloDeadline time.Time
@@ -117,19 +115,12 @@ func (p *Processor) executeJob(ctx context.Context, params *jobExecutionParams) 
 		progressInterval = 15 * time.Second
 	}
 
-	// jobItem is always set on the production path (the polling loop skips
-	// jobs with no DB item); the guard only covers test constructions.
-	jobEpoch := int64(0)
-	if params.jobItem != nil {
-		jobEpoch = params.jobItem.Epoch
-	}
-
 	tracker := pipeline.NewProgressTracker(
 		modelMap.LineCount,
 		jobProgressUpdater{
 			inner:        params.updater,
 			jobID:        params.jobInfo.JobID,
-			epoch:        jobEpoch,
+			epoch:        params.jobItem.Epoch,
 			onFencedOut:  params.onOwnershipLost,
 			onCancelling: params.cancelUser,
 		},
@@ -315,7 +306,7 @@ func recoveryPlan(seed *db.ResumableResumeState, self string, canRecoverResults 
 // to the result store and finalization streams the artifacts from there —
 // no local output files are kept.
 func (p *Processor) openInputFile(params *jobExecutionParams) (*os.File, error) {
-	inputPath, err := p.jobInputFilePath(params.jobInfo.JobID, params.jobInfo.TenantID)
+	inputPath, err := p.jobInputFilePath(params.jobInfo.JobID, params.jobInfo.TenantID, params.jobItem.Epoch)
 	if err != nil {
 		return nil, err
 	}

@@ -289,15 +289,15 @@ Directory layout:
 └── <tenantHash>/
     └── jobs/
         └── <job_id>/
-            ├── input.jsonl        # downloaded from shared storage; read-only during execution
-            ├── output.jsonl       # written during execution; contains successful responses
-            ├── error.jsonl        # written during execution; contains failed responses
-            ├── model_map.json
-            └── plans/
-                ├── <safe_model_id_1>.plan
-                ├── <safe_model_id_2>.plan
-                └── ...
+            └── epoch-<epoch>/
+                ├── input.jsonl        # downloaded from shared storage; read-only during execution
+                ├── model_map.json
+                └── plans/
+                    ├── <safe_model_id_1>.plan
+                    ├── <safe_model_id_2>.plan
+                    └── ...
 ```
+-   Each run stages its input and plans under its ownership epoch. If the batch is requeued on the same processor, the previous run removes only its own directory when it loses ownership.
 -   `input.jsonl` is append-only. Each line is an inference request in json format.
 -   `model_map.json` provides bidirectional mapping between original model IDs and sanitized (safe) file names, plus the total request line count.
 ```json
@@ -334,7 +334,7 @@ For each `input.jsonl` line:
 
 Each model has its own plan file:
 
-    <WorkDir>/<tenantHash>/jobs/<job_id>/plans/<safe_model_id>.plan
+    <WorkDir>/<tenantHash>/jobs/<job_id>/epoch-<epoch>/plans/<safe_model_id>.plan
 
 Incomplete files are written as:
 
