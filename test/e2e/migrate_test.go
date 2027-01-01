@@ -57,8 +57,8 @@ func doTestMigrateInitContainers(t *testing.T) {
 
 func doTestDeployedDatabaseMigrated(t *testing.T) {
 	out := psqlExec(t, "SELECT count(*) || ',' || max(version) FROM schema_migrations")
-	if out != "1,1" {
-		t.Fatalf("schema_migrations count,max = %q, want %q", out, "1,1")
+	if out != "2,2" {
+		t.Fatalf("schema_migrations count,max = %q, want %q", out, "2,2")
 	}
 	for _, table := range []string{"batch_items", "file_items"} {
 		if got := psqlExec(t, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {
@@ -159,8 +159,8 @@ spec:
 	}
 
 	versions := psqlExecIn(t, dbName, "SELECT string_agg(version::text, ',' ORDER BY version) FROM schema_migrations")
-	if versions != "1" {
-		t.Fatalf("schema_migrations versions after %d concurrent runs = %q, want %q", migrateJobParallelism, versions, "1")
+	if versions != "1,2" {
+		t.Fatalf("schema_migrations versions after %d concurrent runs = %q, want %q", migrateJobParallelism, versions, "1,2")
 	}
 	for _, table := range []string{"batch_items", "file_items"} {
 		if got := psqlExecIn(t, dbName, fmt.Sprintf("SELECT to_regclass('%s') IS NOT NULL", table)); got != "t" {

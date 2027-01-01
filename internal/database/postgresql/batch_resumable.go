@@ -70,7 +70,7 @@ func (c *PostgresResumableStore) Close() error {
 // row serializes the two: whichever commits first wins. It cannot deadlock —
 // the batch row is the first lock every writer takes.
 var ownerLockCTE = `WITH owner AS (
-	SELECT b.id FROM batch_items b
+	SELECT b.id, b.published_seq FROM batch_items b
 	WHERE b.id = $1 AND b.processor_id = $3 AND b.epoch = $4
 	  AND b.owner_lease_expires_at > NOW() AND b.resumable = TRUE
 	  AND ` + buildNonTerminalCondition("b."+colStatus) + `
@@ -107,20 +107,29 @@ func (c *PostgresResumableStore) ActivateResumableBatch(ctx context.Context, act
 			  AND status::jsonb->>'status' = 'validating' AND resumable = FALSE
 			  AND NOT EXISTS (SELECT 1 FROM batch_entries WHERE batch_id = $1)
 			FOR UPDATE
+		), staged AS (
+			SELECT r.request_id, r.ordinal, r.custom_id, r.status,
+				r.error_code, r.result_key, r.result_bytes, r.result_sha256,
+				CASE WHEN r.status = 'failed'
+					THEN ROW_NUMBER() OVER (PARTITION BY (r.status = 'failed') ORDER BY r.ordinal ASC)
+				END AS publication_seq
+			FROM candidate, jsonb_to_recordset($4::jsonb) AS r(request_id TEXT, ordinal BIGINT,
+				custom_id TEXT, status TEXT, error_code TEXT, result_key TEXT, result_bytes BIGINT,
+				result_sha256 TEXT)
 		), inserted AS (
 			INSERT INTO batch_entries (batch_id, request_id, ordinal, custom_id, status, attempts,
-				result_key, result_bytes, result_sha256, error_code, completed_at)
-			SELECT $1, r.request_id, r.ordinal, r.custom_id, r.status,
+				result_key, result_bytes, result_sha256, error_code, completed_at, publication_seq)
+			SELECT $1, request_id, ordinal, custom_id, status,
 				-- attempts counts dispatch attempts; an activation-rejected
 				-- line is never dispatched, so it seeds 0 — the manifest
 				-- integrity check relies on this to tell a rejection (failed
 				-- with zero attempts) from an attempted failure.
 				0,
-				r.result_key, r.result_bytes, r.result_sha256, r.error_code,
-				CASE WHEN r.status = 'failed' THEN NOW() END
-			FROM candidate, jsonb_to_recordset($4::jsonb) AS r(request_id TEXT, ordinal BIGINT,
-				custom_id TEXT, status TEXT, error_code TEXT, result_key TEXT, result_bytes BIGINT,
-				result_sha256 TEXT)
+				result_key, result_bytes, result_sha256, error_code,
+				CASE WHEN status = 'failed' THEN NOW() END,
+				publication_seq
+			FROM staged
+			RETURNING publication_seq
 		), activated AS (
 			UPDATE batch_items
 			SET status = jsonb_set(
@@ -131,7 +140,8 @@ func (c *PostgresResumableStore) ActivateResumableBatch(ctx context.Context, act
 					-- later in the same wall-clock second.
 					'{in_progress_at}', to_jsonb(FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint)),
 				resumable = TRUE,
-				owner_lease_expires_at = NOW() + make_interval(secs => $5)
+				owner_lease_expires_at = NOW() + make_interval(secs => $5),
+				published_seq = COALESCE((SELECT MAX(publication_seq) FROM inserted), 0)
 			FROM candidate WHERE batch_items.id = candidate.id
 			RETURNING batch_items.id
 		)
@@ -243,7 +253,18 @@ func (c *PostgresResumableStore) FinalizeResumableBatch(ctx context.Context, fin
 
 	result, err := c.pool.Exec(ctx,
 		`UPDATE batch_items
-		SET status = $5, resumable = FALSE, owner_lease_expires_at = NULL
+		SET status = CASE
+				WHEN results_retention_seconds IS NOT NULL AND results_retention_seconds > 0 THEN
+					jsonb_set($5::jsonb, '{results_expires_at}',
+						to_jsonb(COALESCE(results_expires_at, FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint + results_retention_seconds)))
+				ELSE $5::jsonb
+			END,
+			results_expires_at = CASE
+				WHEN results_retention_seconds IS NOT NULL AND results_retention_seconds > 0
+					THEN COALESCE(results_expires_at, FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint + results_retention_seconds)
+				ELSE results_expires_at
+			END,
+			resumable = FALSE, owner_lease_expires_at = NULL
 		WHERE id = $1 AND processor_id = $2 AND epoch = $3
 		  AND resumable = TRUE AND owner_lease_expires_at > NOW()
 		  AND status::jsonb->>'status' = $4`,
@@ -276,7 +297,7 @@ func (c *PostgresResumableStore) FinalizeResumableBatch(ctx context.Context, fin
 		// caller retries the finalization rather than abandoning one it may
 		// still hold.
 		return fmt.Errorf("FinalizeResumableBatch: verify committed status of %s: %w", fin.BatchID, err)
-	case jsonEqual(committed, fin.Status):
+	case finalizeStatusEqual(committed, fin.Status):
 		logr.FromContextOrDiscard(ctx).V(logging.INFO).Info("FinalizeResumableBatch: already finalized",
 			"batchId", fin.BatchID, "epoch", fin.Epoch)
 		return nil
@@ -285,17 +306,21 @@ func (c *PostgresResumableStore) FinalizeResumableBatch(ctx context.Context, fin
 		fin.BatchID, fin.ProcessorID, fin.Epoch, fin.ExpectedStatus, api.ErrConflict)
 }
 
-// jsonEqual reports whether two JSON documents hold the same value,
-// ignoring key order and whitespace.
-func jsonEqual(a, b []byte) bool {
-	var av, bv any
-	if err := json.Unmarshal(a, &av); err != nil {
+// finalizeStatusEqual compares committed and requested terminal status JSON,
+// ignoring results_expires_at when the caller did not supply it (it is stamped
+// atomically from the database clock).
+func finalizeStatusEqual(committed, requested []byte) bool {
+	var cv, rv map[string]any
+	if err := json.Unmarshal(committed, &cv); err != nil {
 		return false
 	}
-	if err := json.Unmarshal(b, &bv); err != nil {
+	if err := json.Unmarshal(requested, &rv); err != nil {
 		return false
 	}
-	return reflect.DeepEqual(av, bv)
+	if _, hasReq := rv["results_expires_at"]; !hasReq {
+		delete(cv, "results_expires_at")
+	}
+	return reflect.DeepEqual(cv, rv)
 }
 
 // MarkEntryInFlight records an imminent submission. It returns false when the
@@ -350,12 +375,23 @@ func (c *PostgresResumableStore) CheckpointEntryResult(ctx context.Context, batc
 	}
 
 	updated, err := c.pool.Exec(ctx,
-		ownerLockCTE+`UPDATE batch_entries e
-		SET status = $5, result_key = $6, result_bytes = $7, result_sha256 = $8,
-		    error_code = $9, completed_at = NOW(), updated_at = NOW()
-		FROM owner
-		WHERE e.batch_id = $1 AND e.request_id = $2
-		  AND e.status IN ('pending','in_flight')`,
+		ownerLockCTE+`, updated_entry AS (
+			UPDATE batch_entries e
+			SET status = $5, result_key = $6, result_bytes = $7, result_sha256 = $8,
+			    error_code = $9, completed_at = NOW(), updated_at = NOW(),
+			    publication_seq = owner.published_seq + 1
+			FROM owner
+			WHERE e.batch_id = $1 AND e.request_id = $2
+			  AND e.status IN ('pending','in_flight')
+			RETURNING e.publication_seq
+		), bumped AS (
+			UPDATE batch_items b
+			SET published_seq = u.publication_seq
+			FROM updated_entry u
+			WHERE b.id = $1
+			RETURNING b.id
+		)
+		SELECT u.publication_seq FROM updated_entry u JOIN bumped ON TRUE`,
 		batchID, requestID, processorID, epoch,
 		string(result.Status), resultKey, resultBytes, resultSHA256, errorCode,
 	)
@@ -434,16 +470,16 @@ func (c *PostgresResumableStore) EntryResumeState(ctx context.Context, batchID s
 }
 
 const entrySelectColumns = `request_id, ordinal, custom_id, status, attempts, submitted_by,
-	result_key, result_bytes, result_sha256, error_code`
+	result_key, result_bytes, result_sha256, error_code, publication_seq`
 
 // scanEntryRow scans one batch_entries row; scan is rows.Scan or QueryRow.Scan.
 func scanEntryRow(scan func(dest ...any) error, batchID string) (*api.ResumableEntry, error) {
 	var entry api.ResumableEntry
 	var resultKey, resultSHA256, errorCode, submittedBy *string
-	var resultBytes *int64
+	var resultBytes, publicationSeq *int64
 	if err := scan(
 		&entry.RequestID, &entry.Ordinal, &entry.CustomID, &entry.Status, &entry.Attempts, &submittedBy,
-		&resultKey, &resultBytes, &resultSHA256, &errorCode,
+		&resultKey, &resultBytes, &resultSHA256, &errorCode, &publicationSeq,
 	); err != nil {
 		return nil, err
 	}
@@ -462,6 +498,9 @@ func scanEntryRow(scan func(dest ...any) error, batchID string) (*api.ResumableE
 	}
 	if resultBytes != nil {
 		entry.ResultBytes = *resultBytes
+	}
+	if publicationSeq != nil {
+		entry.PublicationSeq = *publicationSeq
 	}
 	return &entry, nil
 }
@@ -530,4 +569,160 @@ func (c *PostgresResumableStore) HasOpenEntryByRequest(ctx context.Context, requ
 		return false, fmt.Errorf("HasOpenEntryByRequest: %w", err)
 	}
 	return open, nil
+}
+
+type pgQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// GetBatchResultsMeta reads batch metadata and DB-clock expiry state scoped to (batchID, tenantID).
+func (c *PostgresResumableStore) GetBatchResultsMeta(ctx context.Context, batchID, tenantID string) (*api.BatchResultsMeta, error) {
+	return getBatchResultsMeta(ctx, c.pool, batchID, tenantID)
+}
+
+func getBatchResultsMeta(ctx context.Context, q pgQuerier, batchID, tenantID string) (*api.BatchResultsMeta, error) {
+	var meta api.BatchResultsMeta
+	var retention, expiresAt *int64
+	err := q.QueryRow(ctx,
+		`SELECT tenant_id, spec, status, results_retention_seconds, results_expires_at,
+		        (results_purged_at IS NOT NULL OR (results_expires_at IS NOT NULL AND FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT >= results_expires_at))
+		 FROM batch_items
+		 WHERE id = $1 AND tenant_id = $2`,
+		batchID, tenantID,
+	).Scan(&meta.TenantID, &meta.Spec, &meta.Status, &retention, &expiresAt, &meta.ResultsExpired)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("GetBatchResultsMeta: %w", err)
+	}
+	if retention != nil {
+		meta.ResultsRetentionSeconds = *retention
+	}
+	if expiresAt != nil {
+		meta.ResultsExpiresAt = *expiresAt
+	}
+	return &meta, nil
+}
+
+// ReadBatchResultsPage reads batch metadata, invokes resolve, and (when requested)
+// resolves the cursor and lists published entries within a single REPEATABLE READ
+// READ ONLY transaction that finishes before any object-store I/O begins.
+func (c *PostgresResumableStore) ReadBatchResultsPage(
+	ctx context.Context, batchID, tenantID string,
+	resolve func(meta *api.BatchResultsMeta) (api.BatchResultsPageQuery, error),
+) (*api.BatchResultsPage, error) {
+	if resolve == nil {
+		return nil, fmt.Errorf("ReadBatchResultsPage: nil resolve callback")
+	}
+	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ReadBatchResultsPage: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	meta, err := getBatchResultsMeta(ctx, tx, batchID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if meta == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("ReadBatchResultsPage: commit: %w", err)
+		}
+		return nil, nil
+	}
+	plan, err := resolve(meta)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.List {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("ReadBatchResultsPage: commit: %w", err)
+		}
+		return &api.BatchResultsPage{Meta: meta}, nil
+	}
+	entries, hasMore, err := listPublishedEntries(ctx, tx, batchID, plan.AfterRequestID, plan.Limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("ReadBatchResultsPage: commit: %w", err)
+	}
+	return &api.BatchResultsPage{
+		Meta:    meta,
+		Entries: entries,
+		HasMore: hasMore,
+	}, nil
+}
+
+func listPublishedEntries(ctx context.Context, q pgQuerier, batchID, afterRequestID string, limit int) ([]*api.ResumableEntry, bool, error) {
+	if limit <= 0 {
+		return nil, false, fmt.Errorf("listPublishedEntries: limit must be > 0")
+	}
+	var cursorSeq int64
+	if afterRequestID != "" {
+		err := q.QueryRow(ctx,
+			`SELECT publication_seq FROM batch_entries
+			 WHERE batch_id = $1 AND request_id = $2 AND publication_seq IS NOT NULL`,
+			batchID, afterRequestID,
+		).Scan(&cursorSeq)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, false, api.ErrInvalidCursor
+			}
+			return nil, false, fmt.Errorf("listPublishedEntries: resolve cursor: %w", err)
+		}
+	}
+
+	rows, err := q.Query(ctx,
+		`SELECT `+entrySelectColumns+` FROM batch_entries
+		 WHERE batch_id = $1 AND publication_seq > $2
+		 ORDER BY publication_seq ASC LIMIT $3`,
+		batchID, cursorSeq, limit+1,
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("listPublishedEntries: %w", err)
+	}
+	defer rows.Close()
+
+	var entries []*api.ResumableEntry
+	for rows.Next() {
+		entry, err := scanEntryRow(rows.Scan, batchID)
+		if err != nil {
+			return nil, false, fmt.Errorf("listPublishedEntries: scan: %w", err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("listPublishedEntries: rows: %w", err)
+	}
+	hasMore := len(entries) > limit
+	if hasMore {
+		entries = entries[:limit]
+	}
+	return entries, hasMore, nil
+}
+
+// DeleteBatchEntries removes all batch_entries rows for batchID.
+func (c *PostgresResumableStore) DeleteBatchEntries(ctx context.Context, batchID string) error {
+	if _, err := c.pool.Exec(ctx, `DELETE FROM batch_entries WHERE batch_id = $1`, batchID); err != nil {
+		return fmt.Errorf("DeleteBatchEntries: %w", err)
+	}
+	return nil
+}
+
+// MarkBatchResultsPurged stamps results_purged_at using the DB clock while keeping batch_items retained.
+func (c *PostgresResumableStore) MarkBatchResultsPurged(ctx context.Context, batchID string) error {
+	if _, err := c.pool.Exec(ctx,
+		`UPDATE batch_items SET results_purged_at = FLOOR(EXTRACT(EPOCH FROM NOW()))::BIGINT
+		 WHERE id = $1 AND results_purged_at IS NULL`,
+		batchID,
+	); err != nil {
+		return fmt.Errorf("MarkBatchResultsPurged: %w", err)
+	}
+	return nil
 }

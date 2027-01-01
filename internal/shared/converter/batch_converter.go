@@ -87,6 +87,10 @@ func DBItemToBatch(item *api.BatchItem) (*openai.Batch, error) {
 			return nil, fmt.Errorf("failed to unmarshal batch status: %w", err)
 		}
 	}
+	if item.ResultsExpiresAt > 0 {
+		exp := item.ResultsExpiresAt
+		batch.ResultsExpiresAt = &exp
+	}
 
 	return batch, nil
 }

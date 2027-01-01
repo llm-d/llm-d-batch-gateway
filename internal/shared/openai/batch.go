@@ -212,6 +212,9 @@ type BatchSpec struct {
 
 	// required. The Unix timestamp (in seconds) for when the batch was created.
 	CreatedAt int64 `json:"created_at"`
+
+	// optional. When true, committed request results may be polled before completion.
+	PartialResults bool `json:"partial_results,omitempty"`
 }
 
 type BatchStatusInfo struct {
@@ -260,6 +263,9 @@ type BatchStatusInfo struct {
 	// optional, nullable. Represents token usage details including input tokens, output tokens, a
 	// breakdown of output tokens, and the total tokens used.
 	Usage *BatchUsage `json:"usage"`
+
+	// optional. The Unix timestamp (in seconds) when retained partial results expire.
+	ResultsExpiresAt *int64 `json:"results_expires_at,omitempty"`
 }
 
 type Batch struct {

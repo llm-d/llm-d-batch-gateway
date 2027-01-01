@@ -477,4 +477,126 @@ func TestMockResumableStore_Queries(t *testing.T) {
 			t.Fatalf("find missing: err=%v entry=%v", err, entry)
 		}
 	})
+
+	check := func(t *testing.T, ok bool, detail ...any) {
+		t.Helper()
+		if !ok {
+			t.Fatal(detail...)
+		}
+	}
+	bindTestBatchDB := func(t *testing.T, store *MockResumableStore, clock *frozenClock, id string, retention int64) *MockDBClient[api.BatchItem, api.BatchQuery] {
+		t.Helper()
+		db := NewMockDBClient(func(b *api.BatchItem) string { return b.ID }, func(q *api.BatchQuery) *api.BaseQuery { return &q.BaseQuery })
+		db.Now = clock.Now
+		store.BindBatchDB(db)
+		err := db.DBStore(ctx, &api.BatchItem{
+			BaseIndexes: api.BaseIndexes{ID: id, TenantID: "t1"}, ResultsRetentionSeconds: retention,
+			BaseContents: api.BaseContents{Spec: []byte(`{"partial_results":true}`), Status: []byte(`{"status":"in_progress"}`)},
+		})
+		check(t, err == nil, err)
+		return db
+	}
+	checkPage := func(t *testing.T, store *MockResumableStore, id, after string, firstSeq int64, want ...string) {
+		t.Helper()
+		page, err := store.ReadBatchResultsPage(ctx, id, "t1", func(*api.BatchResultsMeta) (api.BatchResultsPageQuery, error) {
+			return api.BatchResultsPageQuery{List: true, Limit: 10, AfterRequestID: after}, nil
+		})
+		if firstSeq == 0 {
+			check(t, errors.Is(err, api.ErrInvalidCursor), "unpublished cursor", err)
+			return
+		}
+		check(t, err == nil && page != nil && !page.HasMore && len(page.Entries) == len(want), "page after", after, page, err)
+		for i, req := range want {
+			e := page.Entries[i]
+			check(t, e.RequestID == req && e.PublicationSeq == firstSeq+int64(i), "entry", e, "want", req, firstSeq+int64(i))
+		}
+	}
+	fin := api.ResumableFinalization{BatchID: "job-1", ProcessorID: "proc-1", Epoch: activationEpoch,
+		ExpectedStatus: "finalizing", Status: []byte(`{"status":"completed"}`)}
+	t.Run("publication order, duplicate no-gap, expiry stability and cleanup", func(t *testing.T) {
+		store, clock := seedActivated(t)
+		db := bindTestBatchDB(t, store, clock, "job-1", 3600)
+		checkPage(t, store, "job-1", "", 1, "r-3")
+		checkPage(t, store, "job-1", "r-1", 0)
+		for i, id := range []string{"r-2", "r-2", "r-1"} {
+			result := &api.ResumableResult{Status: api.ResumableEntryCompleted, ResultKey: "results/job-1/" + id + ".jsonl", ResultBytes: 10, ResultSHA256: id}
+			ok, err := store.CheckpointEntryResult(ctx, "job-1", id, "proc-1", activationEpoch, result)
+			check(t, err == nil && ok == (i != 1), "checkpoint", i, id, ok, err)
+		}
+		checkPage(t, store, "job-1", "", 1, "r-3", "r-2", "r-1")
+		checkPage(t, store, "job-1", "r-2", 3, "r-1")
+		get := func(t *testing.T) api.BatchItem {
+			rows, _, _, err := db.DBGet(ctx, &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{"job-1"}, TenantID: "t1"}}, true, 0, 1)
+			check(t, err == nil && len(rows) == 1, "DBGet", rows, err)
+			return *rows[0]
+		}
+		t.Run("finalize expiry stability and DBUpdate non-overwrite", func(t *testing.T) {
+			store.SetBatchStatus("job-1", "finalizing")
+			wantExp := clock.Now().Unix() + 3600
+			for _, advance := range []time.Duration{0, 120 * time.Second} {
+				clock.Advance(advance)
+				err := store.FinalizeResumableBatch(ctx, &fin)
+				check(t, err == nil && get(t).ResultsExpiresAt == wantExp, "finalize after", advance, "want expiry", wantExp, err)
+			}
+			up := get(t)
+			up.ResultsExpiresAt = wantExp + 9999
+			err := db.DBUpdate(ctx, &up, nil)
+			check(t, err == nil, err)
+			meta, err := store.GetBatchResultsMeta(ctx, "job-1", "t1")
+			check(t, err == nil && meta != nil && !meta.ResultsExpired && meta.ResultsExpiresAt == wantExp, "expiry", meta, err)
+		})
+		t.Run("DeleteBatchEntries and MarkBatchResultsPurged", func(t *testing.T) {
+			err := errors.Join(store.DeleteBatchEntries(ctx, "job-1"), store.MarkBatchResultsPurged(ctx, "job-1"))
+			check(t, err == nil && get(t).ResultsPurgedAt > 0, "purge timestamp", err)
+			meta, err := store.GetBatchResultsMeta(ctx, "job-1", "t1")
+			check(t, err == nil && meta != nil && meta.ResultsExpired, "after purge", meta, err)
+		})
+	})
+
+	t.Run("activation preserves caller slice, orders rejections and scopes deletion", func(t *testing.T) {
+		const id = "job-multi-rej"
+		store := NewMockResumableStore()
+		bindTestBatchDB(t, store, &frozenClock{now: time.Now()}, id, 0)
+		store.SeedBatch(id, "proc-1", 1)
+		entries := [...]api.ResumableActivationEntry{
+			{RequestID: "r-2", Ordinal: 2, CustomID: "c-2", Status: "failed", ResultKey: "k2"},
+			{RequestID: "r-1", Ordinal: 1, CustomID: "c-1", Status: "pending"},
+			{RequestID: "r-0", Ordinal: 0, CustomID: "c-0", Status: "failed", ResultKey: "k0"},
+		}
+		before := entries
+		err := store.ActivateResumableBatch(ctx, &api.ResumableActivation{
+			BatchID: id, ProcessorID: "proc-1", Epoch: 1, LeaseTTL: time.Minute, Entries: entries[:],
+		})
+		check(t, err == nil && entries == before, "activation", entries, err)
+		checkPage(t, store, id, "", 1, "r-0", "r-2")
+		err = store.DeleteBatchEntries(ctx, "other-job")
+		check(t, err == nil, err)
+		checkPage(t, store, id, "", 1, "r-0", "r-2")
+	})
+
+	t.Run("finalize propagates bound batchDB errors", func(t *testing.T) {
+		failErr := errors.New("injected batchDB failure")
+		rows := []*api.BatchItem{{BaseIndexes: api.BaseIndexes{ID: "job-1"}, ResultsRetentionSeconds: 3600}}
+		for _, tc := range []failingMockBatchDB{{getErr: failErr}, {rows: rows, updateErr: failErr}} {
+			store, _ := seedActivated(t)
+			store.BindBatchDB(&tc)
+			store.SetBatchStatus("job-1", "finalizing")
+			err := store.FinalizeResumableBatch(ctx, &fin)
+			check(t, errors.Is(err, failErr), "finalize", tc, err)
+		}
+	})
+}
+
+type failingMockBatchDB struct {
+	api.BatchDBClient
+	rows              []*api.BatchItem
+	getErr, updateErr error
+}
+
+func (f *failingMockBatchDB) DBGet(context.Context, *api.BatchQuery, bool, int, int) ([]*api.BatchItem, int, bool, error) {
+	return f.rows, 0, false, f.getErr
+}
+
+func (f *failingMockBatchDB) DBUpdate(context.Context, *api.BatchItem, []byte) error {
+	return f.updateErr
 }

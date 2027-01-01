@@ -36,9 +36,19 @@ type MockDBClient[T any, Q any] struct {
 	idGetter        func(*T) string
 	baseQueryGetter func(*Q) *api.BaseQuery
 
+	// Now resolves the current time for expiry checks; defaults to time.Now.
+	Now func() time.Time
+
 	// QueryFilter is an optional callback for query-specific filtering beyond BaseQuery.
 	// When set, it is called for each item during DBGet. Return true to include the item.
 	QueryFilter func(item *T, query *Q) bool
+}
+
+func (m *MockDBClient[T, Q]) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
 }
 
 // NewMockDBClient creates a new mock DB client.
@@ -74,6 +84,13 @@ func (m *MockDBClient[T, Q]) DBGet(
 	matchesAll := func(item *T) bool {
 		if !m.matchesFilters(*item, bq) {
 			return false
+		}
+		if batchQuery, ok := any(query).(*api.BatchQuery); ok && batchQuery.ResultsExpired {
+			batchItem, ok := any(item).(*api.BatchItem)
+			if !ok || batchItem.ResultsExpiresAt <= 0 || batchItem.ResultsPurgedAt > 0 ||
+				batchItem.ResultsExpiresAt > m.now().Unix() || !batchStatusIsTerminal(batchItem.Status) {
+				return false
+			}
 		}
 		if m.QueryFilter != nil && !m.QueryFilter(item, query) {
 			return false
@@ -196,10 +213,59 @@ func (m *MockDBClient[T, Q]) DBUpdate(ctx context.Context, item *T, expectedStat
 				reflect.ValueOf(item).Elem().FieldByName("Resumable").SetBool(existingResumable.Bool())
 			}
 		}
+
+		// Mirror Postgres sparse UPDATE semantics for BatchItem and stamp
+		// results_expires_at on terminal transition when retention is set.
+		if existingBatch, ok := any(existingItem).(*api.BatchItem); ok {
+			if updateBatch, ok := any(item).(*api.BatchItem); ok {
+				copyItem := *updateBatch
+				if copyItem.TenantID == "" {
+					copyItem.TenantID = existingBatch.TenantID
+				}
+				if len(copyItem.Spec) == 0 {
+					copyItem.Spec = existingBatch.Spec
+				}
+				if copyItem.PublishedSeq == 0 {
+					copyItem.PublishedSeq = existingBatch.PublishedSeq
+				}
+				if copyItem.ResultsRetentionSeconds == 0 {
+					copyItem.ResultsRetentionSeconds = existingBatch.ResultsRetentionSeconds
+				}
+				if existingBatch.ResultsExpiresAt > 0 {
+					copyItem.ResultsExpiresAt = existingBatch.ResultsExpiresAt
+				}
+				if copyItem.ResultsPurgedAt == 0 {
+					copyItem.ResultsPurgedAt = existingBatch.ResultsPurgedAt
+				}
+				if copyItem.ResultsRetentionSeconds > 0 && copyItem.ResultsExpiresAt == 0 && batchStatusIsTerminal(copyItem.Status) {
+					copyItem.ResultsExpiresAt = m.now().Unix() + copyItem.ResultsRetentionSeconds
+				}
+				m.items.Store(id, any(&copyItem).(*T))
+				return nil
+			}
+		}
 	}
 
 	m.items.Store(id, item)
 	return nil
+}
+
+func batchStatusIsTerminal(status []byte) bool {
+	if len(status) == 0 {
+		return false
+	}
+	var st struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(status, &st); err != nil {
+		return false
+	}
+	switch st.Status {
+	case "completed", "failed", "expired", "cancelled":
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *MockDBClient[T, Q]) DBDelete(ctx context.Context, ids []string) (deletedIDs []string, err error) {
@@ -286,7 +352,7 @@ func (m *MockDBClient[T, Q]) matchesFilters(item T, query *api.BaseQuery) bool {
 		expiryField := val.FieldByName("Expiry")
 		if expiryField.IsValid() && expiryField.Kind() == reflect.Int64 {
 			expiry := expiryField.Int()
-			if expiry == 0 || expiry > time.Now().Unix() {
+			if expiry == 0 || expiry > m.now().Unix() {
 				return false
 			}
 		}

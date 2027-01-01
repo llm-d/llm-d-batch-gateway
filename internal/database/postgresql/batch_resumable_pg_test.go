@@ -24,10 +24,12 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/llm-d/llm-d-batch-gateway/internal/database/api"
@@ -924,6 +926,7 @@ func TestSchemaBackfillSkipsRequeuedRows(t *testing.T) {
 
 	// Adopting a database created before migrations were versioned runs
 	// the whole schema over the live tables, backfill included.
+	downgradeToPreV2Schema(t, env.ctx, env.pool)
 	migratetest.Adopt(t, env.url)
 
 	// The waiting row was not stamped and remains claimable by the queue.
@@ -1058,6 +1061,7 @@ func TestOpenEntriesIndexPG(t *testing.T) {
 
 			// Adopting a database created before migrations were versioned
 			// runs the whole schema over the existing tables.
+			downgradeToPreV2Schema(t, env.ctx, env.pool)
 			migratetest.Adopt(t, env.url)
 
 			rows, err := env.pool.Query(env.ctx,
@@ -1092,4 +1096,243 @@ func TestOpenEntriesIndexPG(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Start Adopt from pre-v2, failing if any migration 0002 object is missing.
+func downgradeToPreV2Schema(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `
+		DROP INDEX idx_batch_entries_publication_seq, idx_batch_items_results_expiry;
+		ALTER TABLE batch_items DROP CONSTRAINT chk_batch_items_results_expiry,
+			DROP COLUMN published_seq, DROP COLUMN results_retention_seconds,
+			DROP COLUMN results_expires_at, DROP COLUMN results_purged_at;
+		ALTER TABLE batch_entries DROP COLUMN publication_seq;`)
+	requireNoError(t, err)
+}
+
+func TestPartialResultsPG(t *testing.T) {
+	env := newResumablePgEnv(t)
+	ctx, pool, store := env.ctx, env.pool, env.store
+	failEntry := func(id string, ord int64) api.ResumableActivationEntry {
+		return api.ResumableActivationEntry{RequestID: id, Ordinal: ord, CustomID: "c-" + id,
+			Status: "failed", ResultKey: "k/" + id, ResultBytes: 10, ResultSHA256: "s/" + id}
+	}
+	pendEntries := func(prefix string, n int) []api.ResumableActivationEntry {
+		entries := make([]api.ResumableActivationEntry, n)
+		for i := range entries {
+			id := fmt.Sprintf("%s%d", prefix, i)
+			entries[i] = api.ResumableActivationEntry{RequestID: id, Ordinal: int64(i), CustomID: "c-" + id, Status: "pending"}
+		}
+		return entries
+	}
+	activate := func(t *testing.T, id string, entries ...api.ResumableActivationEntry) int64 {
+		t.Helper()
+		epoch := env.claimFreshBatch(t, id)
+		requireNoError(t, store.ActivateResumableBatch(ctx, testActivation(id, epoch, entries...)))
+		return epoch
+	}
+	checkPublished := func(t *testing.T, id string, want int64) {
+		t.Helper()
+		var seq int64
+		requireNoError(t, pool.QueryRow(ctx, "SELECT published_seq FROM batch_items WHERE id = $1", id).Scan(&seq))
+		require(t, seq == want, "%s: published_seq = %d, want %d", id, seq, want)
+	}
+
+	testActivationSeq := func(id string, wantMax int64, want map[string]int64, entries ...api.ResumableActivationEntry) {
+		t.Run("activation seq assignment/"+id, func(t *testing.T) {
+			activate(t, id, entries...)
+			checkPublished(t, id, wantMax)
+			rows, err := store.ListBatchEntries(ctx, id, -1, 10)
+			requireNoError(t, err)
+			got := map[string]int64{}
+			for _, row := range rows {
+				got[row.RequestID] = row.PublicationSeq
+			}
+			require(t, reflect.DeepEqual(got, want), "publication_seq = %v, want %v", got, want)
+		})
+	}
+	testActivationSeq("mixed", 2, map[string]int64{"r0": 1, "r1": 0, "r2": 2}, failEntry("r2", 2), pendEntries("r", 2)[1], failEntry("r0", 0))
+	testActivationSeq("all pending", 0, map[string]int64{"p0": 0, "p1": 0}, pendEntries("p", 2)...)
+	testActivationSeq("all failed", 2, map[string]int64{"f0": 1, "f1": 2}, failEntry("f1", 1), failEntry("f0", 0))
+
+	readPage := func(id, after string, limit int) (*api.BatchResultsPage, error) {
+		return store.ReadBatchResultsPage(ctx, id, testTenantID, func(*api.BatchResultsMeta) (api.BatchResultsPageQuery, error) {
+			return api.BatchResultsPageQuery{AfterRequestID: after, Limit: limit, List: true}, nil
+		})
+	}
+	t.Run("reverse-ordinal listing, duplicates, cursor and concurrent checkpoints", func(t *testing.T) {
+		const n = 8
+		entries := pendEntries("req-", n)
+		runCheckpoints := func(t *testing.T, id string) {
+			t.Helper()
+			epoch := activate(t, id, entries...)
+			var wg sync.WaitGroup
+			for i := n - 1; i >= 0; i-- {
+				wg.Go(func() {
+					rid := entries[i].RequestID
+					result := &api.ResumableResult{Status: api.ResumableEntryCompleted, ResultKey: "k/" + rid, ResultBytes: 10, ResultSHA256: "s/" + rid}
+					for _, want := range []bool{true, false} {
+						ok, err := store.CheckpointEntryResult(ctx, id, rid, testProcessorID, epoch, result)
+						if err != nil || ok != want {
+							t.Errorf("%s checkpoint %s: got %v, %v, want %v, nil", id, rid, ok, err, want)
+						}
+					}
+				})
+				if id == "reverse" {
+					wg.Wait()
+				}
+			}
+			wg.Wait()
+			checkPublished(t, id, n)
+			page, err := readPage(id, "", 20)
+			require(t, err == nil && page != nil && !page.HasMore && len(page.Entries) == n, "%s page = %+v, %v", id, page, err)
+			for i, row := range page.Entries {
+				require(t, row.PublicationSeq == int64(i+1), "%s publication gap at %d: %+v", id, i, row)
+				require(t, id == "race" || row.RequestID == entries[n-1-i].RequestID, "reverse order at %d: %+v", i, row)
+			}
+		}
+		runCheckpoints(t, "reverse")
+		t.Run("concurrent 8-goroutine checkpoints", func(t *testing.T) { runCheckpoints(t, "race") })
+		t.Run("cursor continuation and invalid cursor", func(t *testing.T) {
+			page, err := readPage("reverse", "req-7", 2)
+			require(t, err == nil && page != nil && page.HasMore && len(page.Entries) == 2 &&
+				page.Entries[0].RequestID == "req-6" && page.Entries[1].RequestID == "req-5", "continuation = %+v, %v", page, err)
+			_, err = readPage("reverse", "nonexistent", 10)
+			require(t, errors.Is(err, api.ErrInvalidCursor), "invalid cursor: %v", err)
+		})
+	})
+
+	exec := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, sql, args...)
+		requireNoError(t, err)
+	}
+	getMeta := func(t *testing.T, id string) *api.BatchResultsMeta {
+		t.Helper()
+		meta, err := store.GetBatchResultsMeta(ctx, id, testTenantID)
+		require(t, err == nil && meta != nil, "%s metadata: %+v, %v", id, meta, err)
+		return meta
+	}
+	t.Run("finalize retry normalization, DBUpdate/PQDelete expiry stamping and non-extension", func(t *testing.T) {
+		epoch := activate(t, "fin", pendEntries("fr-", 1)...)
+		exec(t, `UPDATE batch_items SET results_retention_seconds = 3600, status = '{"status":"finalizing"}' WHERE id = 'fin'`)
+		finalize := func(output string) error {
+			doc := []byte(fmt.Sprintf(`{"status":"completed","output_file_id":%q}`, output))
+			return store.FinalizeResumableBatch(ctx, &api.ResumableFinalization{BatchID: "fin", ProcessorID: testProcessorID,
+				Epoch: epoch, ExpectedStatus: "finalizing", Status: doc})
+		}
+		requireNoError(t, finalize("file_out_1"))
+		requireNoError(t, finalize("file_out_1")) // retry omits server-stamped expiry
+		err := finalize("file_out_2")
+		require(t, errors.Is(err, api.ErrConflict), "changed output_file_id: %v", err)
+
+		for _, id := range []string{"fail", "cancel"} {
+			item := newTestBatchItem(id, testTenantID)
+			item.Spec, item.ResultsRetentionSeconds = []byte(`{"partial_results":true}`), 3600
+			requireNoError(t, env.batchDB.DBStore(ctx, item))
+		}
+		t.Run("DBUpdate expiry stamping and non-extension", func(t *testing.T) {
+			failed := &api.BatchItem{BaseIndexes: api.BaseIndexes{ID: "fail"}, BaseContents: api.BaseContents{Status: []byte(`{"status":"failed"}`)}}
+			requireNoError(t, env.batchDB.DBUpdate(ctx, failed, nil))
+			expiry := getMeta(t, "fail").ResultsExpiresAt
+			require(t, expiry > 0, "DBUpdate expiry = %d", expiry)
+			exec(t, `UPDATE batch_items SET results_expires_at = results_expires_at - 100 WHERE id = 'fail'`)
+			requireNoError(t, env.batchDB.DBUpdate(ctx, failed, nil))
+			after := getMeta(t, "fail").ResultsExpiresAt
+			require(t, after == expiry-100, "DBUpdate extended expiry: %d, want %d", after, expiry-100)
+		})
+		t.Run("PQDelete expiry stamping", func(t *testing.T) {
+			deleted, err := env.queue.PQDelete(ctx, &api.BatchJobPriority{ID: "cancel"})
+			require(t, err == nil && deleted == 1, "PQDelete: deleted=%d, err=%v", deleted, err)
+			for _, id := range []string{"fin", "cancel"} {
+				var stamped int64
+				requireNoError(t, pool.QueryRow(ctx, `SELECT (status->>'results_expires_at')::bigint FROM batch_items WHERE id = $1`, id).Scan(&stamped))
+				got := getMeta(t, id).ResultsExpiresAt
+				require(t, got > 0 && got == stamped, "%s expiry: %d, status expiry=%d", id, got, stamped)
+			}
+		})
+	})
+
+	checkExpired := func(t *testing.T, id string, purged bool) {
+		t.Helper()
+		require(t, getMeta(t, id).ResultsExpired, "%s: expected expired meta", id)
+		q := &api.BatchQuery{BaseQuery: api.BaseQuery{IDs: []string{id}, TenantID: testTenantID}}
+		rows, _, _, err := env.batchDB.DBGet(ctx, q, false, 0, 1)
+		require(t, err == nil && len(rows) == 1 && rows[0].ResultsPurgedAt >= 0 && (rows[0].ResultsPurgedAt > 0) == purged,
+			"%s: expected purged=%v, got %+v, %v", id, purged, rows, err)
+	}
+	t.Run("REPEATABLE READ snapshot isolates poll from concurrent GC expiry and purge", func(t *testing.T) {
+		const id = "snap"
+		activate(t, id, failEntry("sr-0", 0), failEntry("sr-1", 1))
+		exec(t, "UPDATE batch_items SET results_retention_seconds = 3600 WHERE id = $1", id)
+		page, err := store.ReadBatchResultsPage(ctx, id, testTenantID, func(meta *api.BatchResultsMeta) (api.BatchResultsPageQuery, error) {
+			require(t, !meta.ResultsExpired, "snapshot unexpectedly expired")
+			exec(t, "UPDATE batch_items SET results_expires_at = 1 WHERE id = $1", id)
+			requireNoError(t, store.DeleteBatchEntries(ctx, id))
+			requireNoError(t, store.MarkBatchResultsPurged(ctx, id))
+			return api.BatchResultsPageQuery{AfterRequestID: "sr-0", Limit: 10, List: true}, nil
+		})
+		require(t, err == nil && page != nil && len(page.Entries) == 1 && page.Entries[0].RequestID == "sr-1", "snapshot broken: %+v, %v", page, err)
+		checkExpired(t, id, true)
+	})
+
+	for _, tc := range []struct{ id, after, want string }{{"first", "", "pr-0"}, {"continuation", "pr-0", "pr-1"}} {
+		t.Run("pre-SELECT barrier expires "+tc.id+" page without purge marker", func(t *testing.T) {
+			activate(t, tc.id, failEntry("pr-0", 0), failEntry("pr-1", 1))
+			var expiresAt int64
+			requireNoError(t, pool.QueryRow(ctx, `UPDATE batch_items SET status = '{"status":"completed"}',
+				results_retention_seconds = 2, results_expires_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::bigint + 2,
+				resumable = FALSE, owner_lease_expires_at = NULL WHERE id = $1 RETURNING results_expires_at`, tc.id).Scan(&expiresAt))
+			warm, err := readPage(tc.id, tc.after, 10)
+			require(t, err == nil && warm != nil && warm.Meta != nil && !warm.Meta.ResultsExpired &&
+				len(warm.Entries) > 0 && warm.Entries[0].RequestID == tc.want, "warmup page = %+v, %v", warm, err)
+
+			// Delete the entries on another connection after BEGIN, before the first SELECT.
+			barrier := &preSelectBarrierPool{pgxPool: pool, afterBegin: func(tx pgx.Tx) {
+				t.Cleanup(func() { _ = tx.Rollback(ctx) }) // also releases the connection on setup failure
+				requireNoError(t, waitDBClockPast(ctx, pool, expiresAt))
+				checkExpired(t, tc.id, false)
+				requireNoError(t, store.DeleteBatchEntries(ctx, tc.id))
+			}}
+			reader := &PostgresResumableStore{pgCore: &pgCore{pool: barrier, desc: batchDescriptor{}}}
+			resolvedExpired := false
+			page, err := reader.ReadBatchResultsPage(ctx, tc.id, testTenantID, func(meta *api.BatchResultsMeta) (api.BatchResultsPageQuery, error) {
+				resolvedExpired = meta.ResultsExpired
+				return api.BatchResultsPageQuery{AfterRequestID: tc.after, Limit: 10, List: !meta.ResultsExpired}, nil
+			})
+			require(t, err == nil && resolvedExpired && page != nil && page.Meta != nil && page.Meta.ResultsExpired && len(page.Entries) == 0,
+				"pre-SELECT barrier: resolvedExpired=%v, page=%+v, err=%v", resolvedExpired, page, err)
+		})
+	}
+
+	t.Run("v1 writer compatibility and chk_batch_items_results_expiry guard", func(t *testing.T) {
+		exec(t, `INSERT INTO batch_items (id, tenant_id, expiry, tags, spec, status)
+			VALUES ('v1', $1, 0, '{}', '{}', '{"status":"completed"}')`, testTenantID)
+		exec(t, `INSERT INTO batch_items (id, tenant_id, expiry, tags, spec, status, results_retention_seconds)
+			VALUES ('opt', $1, 0, '{}', '{"partial_results":true}', '{"status":"in_progress"}', 3600)`, testTenantID)
+		_, err := pool.Exec(ctx, `UPDATE batch_items SET status = '{"status":"completed"}' WHERE id = 'opt'`)
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		require(t, ok && pgErr.Code == "23514" && pgErr.ConstraintName == "chk_batch_items_results_expiry",
+			"expected SQLSTATE 23514 from chk_batch_items_results_expiry, got %v", err)
+	})
+}
+
+func waitDBClockPast(ctx context.Context, pool *pgxpool.Pool, target int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := pool.Exec(ctx, `SELECT pg_sleep(GREATEST(0, $1::bigint - EXTRACT(EPOCH FROM clock_timestamp()) + 0.05))`, target)
+	return err
+}
+
+type preSelectBarrierPool struct {
+	pgxPool
+	afterBegin func(pgx.Tx)
+}
+
+func (p *preSelectBarrierPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.pgxPool.BeginTx(ctx, opts)
+	if err == nil {
+		p.afterBegin(tx)
+	}
+	return tx, err
 }
