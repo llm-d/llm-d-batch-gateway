@@ -101,8 +101,26 @@ func TestResumableStoreInputValidation(t *testing.T) {
 		if _, err := store.ListBatchEntries(ctx, "batch-1", 0, 0); err == nil {
 			t.Fatal("expected error for zero limit")
 		}
+		t.Run("partial results input validation", func(t *testing.T) {
+			_, err := store.ReadBatchResultsPage(ctx, "batch-1", "tenant-1", nil)
+			require(t, err != nil, "expected error for nil resolve callback in ReadBatchResultsPage")
+			_, _, err = listPublishedEntries(ctx, mock, "batch-1", "", 0)
+			require(t, err != nil, "expected error for zero limit in listPublishedEntries")
+		})
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("validation must reject before issuing SQL: %v", err)
 		}
 	})
+}
+
+func require(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	require(t, err == nil, "%v", err)
 }
