@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 
 	db "github.com/llm-d/llm-d-batch-gateway/internal/database/api"
 	"github.com/llm-d/llm-d-batch-gateway/internal/processor/batchctx"
@@ -174,6 +175,96 @@ func TestAsyncEndToEnd(t *testing.T) {
 	lines := countLines(outputData)
 	if lines != 3 {
 		t.Errorf("output lines = %d, want 3", lines)
+	}
+}
+
+// TestAsyncPersistenceFailure_InflightMetrics verifies that a request whose
+// result arrived but could not be checkpointed leaves the in-flight gauge once:
+// it stays pending, so the dispatcher emits it again when dispatch is aborted.
+func TestAsyncPersistenceFailure_InflightMetrics(t *testing.T) {
+	const model = "async-persistence-failure"
+	readMetrics := func() (inflight float64, samples uint64) {
+		families, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatalf("Gather: %v", err)
+		}
+		for _, mf := range families {
+			for _, m := range mf.GetMetric() {
+				if len(m.GetLabel()) != 1 || m.GetLabel()[0].GetValue() != model {
+					continue
+				}
+				switch mf.GetName() {
+				case "model_inflight_requests":
+					inflight = m.GetGauge().GetValue()
+				case "model_request_execution_duration_seconds":
+					samples = m.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+		return inflight, samples
+	}
+	inflightBefore, samplesBefore := readMetrics()
+
+	client := newFakeAsyncClient()
+	client.submittedCh = make(chan struct{})
+	resolver := inference.NewTestAsyncResolver(map[string]func() inference.AsyncInferenceClient{
+		model: func() inference.AsyncInferenceClient { return client },
+	})
+	defer func() { _ = resolver.Close() }()
+
+	broadcaster := NewResultBroadcaster(client, logr.Discard())
+	broadcasterCtx, broadcasterCancel := context.WithCancel(context.Background())
+	broadcasterDone := make(chan struct{})
+	defer func() {
+		broadcasterCancel()
+		<-broadcasterDone
+	}()
+	go func() {
+		defer close(broadcasterDone)
+		broadcaster.Run(broadcasterCtx)
+	}()
+
+	items := makeItems(3, model)
+	sink := &fakeSink{fn: func(*ResultItem) (bool, error) { return false, errors.New("write failed") }}
+	pending := NewPendingRequests(0)
+	tracker := NewProgressTracker(int64(len(items)), nil, "test-job", 0, logr.Discard())
+	executor := NewJobExecutor(JobExecutorConfig{
+		Source: &sliceSource{items: items},
+		Dispatcher: NewPreDispatcher(NewAsyncDispatcher(resolver,
+			NewBroadcasterGroup([]*ResultBroadcaster{broadcaster}), pending, logr.Discard())),
+		Collector: NewResultCheckpointer(sink, pending, tracker, 1, logr.Discard()),
+		Tracker:   tracker,
+		Logger:    logr.Discard(),
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	deliveryDone := make(chan struct{})
+	defer func() {
+		cancel()
+		<-deliveryDone
+	}()
+	go func() {
+		defer close(deliveryDone)
+		for range items {
+			select {
+			case <-client.submittedCh:
+			case <-ctx.Done():
+				return
+			}
+		}
+		client.deliver(items[0].RequestID, map[string]any{"ok": true})
+	}()
+
+	if _, err := executor.Execute(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("Execute() error = %v (ctx: %v), want the persistence failure", err, ctx.Err())
+	}
+
+	inflightAfter, samplesAfter := readMetrics()
+	if got := inflightAfter - inflightBefore; got != 0 {
+		t.Errorf("model_inflight_requests changed by %v over the job, want 0", got)
+	}
+	if got := samplesAfter - samplesBefore; got != uint64(len(items)) {
+		t.Errorf("execution duration samples = %d, want %d (one per request)", got, len(items))
 	}
 }
 

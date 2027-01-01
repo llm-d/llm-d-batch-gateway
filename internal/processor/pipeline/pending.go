@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // PendingRequests tracks in-flight requests by RequestID.
@@ -82,12 +83,18 @@ func (p *PendingRequests) signalDone() {
 // The durable pipeline calls this on arrival and Resolve only after the
 // result's checkpoint succeeded, so a failed checkpoint leaves the request
 // pending for a later resume.
+//
+// SubmittedAt is handed out once: it makes the caller end the request's
+// in-flight metrics, and a request that stays pending can surface again as a
+// redelivery or through DrainUnresolved.
 func (p *PendingRequests) Enrich(result *ResultItem) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if result.Error != nil {
 		if msg, ok := p.m[result.RequestID]; ok {
 			fillMissingResultMetadata(result, msg)
+			msg.SubmittedAt = time.Time{}
+			p.m[result.RequestID] = msg
 			return true
 		}
 		return result.CustomID != ""
@@ -99,6 +106,8 @@ func (p *PendingRequests) Enrich(result *ResultItem) bool {
 		result.CustomID = msg.CustomID
 		result.ModelID = msg.ModelID
 		result.SubmittedAt = msg.SubmittedAt
+		msg.SubmittedAt = time.Time{}
+		p.m[result.RequestID] = msg
 		return true
 	}
 	return false
