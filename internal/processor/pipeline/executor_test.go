@@ -711,6 +711,76 @@ func TestDirectDispatcher_MetricsNotDoubleCounted(t *testing.T) {
 	}
 }
 
+// TestJobExecutor_TokenUsageMetrics verifies that the token counters include
+// every usage shape of the default batch endpoints.
+func TestJobExecutor_TokenUsageMetrics(t *testing.T) {
+	tests := []struct {
+		name           string
+		endpoint       string
+		usage          map[string]any
+		wantPrompt     float64
+		wantGeneration float64
+	}{
+		{
+			name:           "chat completions",
+			endpoint:       "/v1/chat/completions",
+			usage:          map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			wantPrompt:     10,
+			wantGeneration: 5,
+		},
+		{
+			name:           "responses",
+			endpoint:       "/v1/responses",
+			usage:          map[string]any{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+			wantPrompt:     10,
+			wantGeneration: 5,
+		},
+		{
+			name:       "embeddings",
+			endpoint:   "/v1/embeddings",
+			usage:      map[string]any{"prompt_tokens": 10, "total_tokens": 10},
+			wantPrompt: 10,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			respBody, err := json.Marshal(map[string]any{"usage": tc.usage})
+			if err != nil {
+				t.Fatalf("marshal response: %v", err)
+			}
+			resolver := inference.NewSingleClientResolver(&mockInferenceClientForE2E{
+				generateFn: func(_ context.Context, req *inference.GenerateRequest) (*inference.GenerateResponse, *inference.ClientError) {
+					return &inference.GenerateResponse{RequestID: req.RequestID, Response: respBody}, nil
+				},
+			})
+			defer func() { _ = resolver.Close() }()
+
+			model := "token-usage" + tc.endpoint
+			promptBefore := getCounterValue(t, "batch_request_prompt_tokens_total", model)
+			generationBefore := getCounterValue(t, "batch_request_generation_tokens_total", model)
+
+			tracker := NewProgressTracker(1, nil, "test-job", 0, logr.Discard())
+			executor := NewJobExecutor(JobExecutorConfig{
+				Source:     &sliceSource{items: []RequestItem{{RequestID: "req-1", CustomID: "c-1", ModelID: model, Endpoint: tc.endpoint}}},
+				Dispatcher: NewDirectDispatcher(resolver, logr.Discard()),
+				Collector:  NewResultCheckpointer(&fakeSink{}, NewPendingRequests(0), tracker, 1, logr.Discard()),
+				Tracker:    tracker,
+				Logger:     logr.Discard(),
+			})
+			if _, err := executor.Execute(context.Background()); err != nil {
+				t.Fatalf("Execute() error: %v", err)
+			}
+
+			if got := getCounterValue(t, "batch_request_prompt_tokens_total", model) - promptBefore; got != tc.wantPrompt {
+				t.Errorf("prompt tokens delta = %v, want %v", got, tc.wantPrompt)
+			}
+			if got := getCounterValue(t, "batch_request_generation_tokens_total", model) - generationBefore; got != tc.wantGeneration {
+				t.Errorf("generation tokens delta = %v, want %v", got, tc.wantGeneration)
+			}
+		})
+	}
+}
+
 func getCounterValue(t *testing.T, name, model string) float64 {
 	t.Helper()
 	mfs, err := prometheus.DefaultGatherer.Gather()
